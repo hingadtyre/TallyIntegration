@@ -92,7 +92,7 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           to refresh. Once you confirm starting stock, it checks orders and the units reserved for
           unbilled sales. With company sync on, eligible listings can update across the company’s
           seller accounts. You can browse the saved inventory during the refresh. The result tells
-          you which checks succeeded and which need attention. Choose Retry refresh to run them
+          you which checks succeeded and which need attention. Choose Refresh inventory to run them
           again.
         </p>
         <p>

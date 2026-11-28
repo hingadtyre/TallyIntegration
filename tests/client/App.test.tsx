@@ -1471,7 +1471,8 @@ test('failed inventory refresh retains stock and retries the selected company an
   assert.ok(screen.getByText('SAMPLE-BRANCH-1'));
   assert.ok(within(screen.getByRole('row', { name: /SAMPLE-BRANCH-1/ })).getByText('20'));
 
-  fireEvent.click(screen.getByRole('button', { name: 'Retry refresh' }));
+  assert.equal(screen.queryByRole('button', { name: 'Retry refresh' }), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh inventory' }));
   await screen.findByText('Stock and listings refreshed.');
   assert.equal(refreshes, 2);
   assert.equal(screen.queryByRole('alert'), null);
@@ -1497,7 +1498,8 @@ test('first inventory discovery keeps its partial result and can retry for the d
   fireEvent.click(await screen.findByRole('button', { name: 'Refresh inventory' }));
   const alert = await screen.findByRole('alert');
   assert.ok(within(alert).getByText('Tally discovered the company. Listings need attention.'));
-  fireEvent.click(within(alert).getByRole('button', { name: 'Retry refresh' }));
+  assert.equal(screen.queryByRole('button', { name: 'Retry refresh' }), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh inventory' }));
   await screen.findByText('Stock and listings refreshed.');
   const accountId = discovered.accounts[0].id;
   assert.deepEqual(submitted, [
@@ -1535,7 +1537,12 @@ test('inventory refresh feedback stays with the initiating company and seller', 
   fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: 'demo-a' } });
   const alert = screen.getByRole('alert');
   assert.ok(within(alert).getByText('Seller catalogue unavailable.'));
-  assert.ok(within(alert).getByRole('button', { name: 'Retry refresh' }));
+  assert.equal(screen.queryByRole('button', { name: 'Retry refresh' }), null);
+  const dismiss = within(alert).getByRole('button', { name: 'Dismiss refresh result' });
+  dismiss.focus();
+  fireEvent.click(dismiss);
+  assert.equal(screen.queryByRole('alert'), null);
+  assert.equal(document.activeElement, screen.getByRole('button', { name: 'Refresh inventory' }));
   assert.equal(requests, 1);
 });
 

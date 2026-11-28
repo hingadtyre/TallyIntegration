@@ -291,18 +291,6 @@ export function InventoryScreen({
               ? refreshFeedback.result.value
               : refreshFeedback.result.error}
           </span>
-          {!refreshFeedback.result.ok && (
-            <button
-              className="button secondary"
-              disabled={!!busy}
-              onClick={() => {
-                refreshButton.current?.focus();
-                void refreshInventory();
-              }}
-            >
-              Retry refresh
-            </button>
-          )}
           <button
             type="button"
             className="icon-button"
