@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import type { AutomationPreview, AutomationPreviewRow } from '../../shared/automation.js';
 import type { InventoryPublishRow } from '../../shared/contracts.js';
 import { Modal } from '../components.js';
+import { formatStockWait } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
 
 const outcomes: Record<InventoryPublishRow['status'], string> = {
@@ -215,7 +216,9 @@ export function AutomationDialog({
         )}
         {result && (
           <div role="status">
-            <strong>{outcomes[result.status]}</strong>
+            <strong>
+              {result.waitingFor ? formatStockWait(result.waitingFor) : outcomes[result.status]}
+            </strong>
             <p>{result.message}</p>
           </div>
         )}
@@ -224,7 +227,7 @@ export function AutomationDialog({
             {error}
           </p>
         )}
-        {((selected && error) || result?.status === 'uncertain') && (
+        {((selected && error) || (result?.status === 'uncertain' && !result.waitingFor)) && (
           <p>
             Open this SKU in Marketplaces and check its saved result before trying another update.
           </p>

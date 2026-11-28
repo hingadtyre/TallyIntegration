@@ -115,18 +115,29 @@ function describeStockPass(pass: StockPass) {
   const rows = [...pass.updates.values()];
   const confirmed = rows.filter((row) => row.status === 'confirmed').length;
   const unchanged = rows.filter((row) => row.status === 'unchanged').length;
-  const attention = rows.length - confirmed - unchanged;
+  const waiting = rows.filter((row) => row.waitingFor === 'listing').length;
+  const awaitingConfirmation = rows.filter((row) => row.waitingFor === 'confirmation').length;
+  const attention = rows.length - confirmed - unchanged - waiting - awaitingConfirmation;
   if (confirmed)
     messages.push(
       `${confirmed} stock ${confirmed === 1 ? 'update confirmed' : 'updates confirmed'}.`,
     );
   if (unchanged) messages.push(`${unchanged} already at the calculated stock.`);
+  if (waiting)
+    messages.push(
+      `${waiting} waiting for a Flipkart listing check. Stockbridge will retry automatically.`,
+    );
+  if (awaitingConfirmation)
+    messages.push(`${awaitingConfirmation} sent to Flipkart and awaiting stock confirmation.`);
   if (attention)
     messages.push(
       `${attention} stock ${attention === 1 ? 'update needs' : 'updates need'} attention. See Activity.`,
     );
   if (!rows.length) messages.push('No eligible stock updates were queued.');
-  return { message: messages.join(' '), partial: pass.orderFailures > 0 || attention > 0 };
+  return {
+    message: messages.join(' '),
+    partial: pass.orderFailures > 0 || attention > 0 || waiting > 0 || awaitingConfirmation > 0,
+  };
 }
 
 /** Application commands own inventory transactions; collaborators own external work. */
@@ -137,6 +148,7 @@ export class InventoryService {
   private readonly polling: PollingLoop;
   private readonly catalogPolling: PollingLoop;
   private readonly orderPolling: PollingLoop;
+  private readonly confirmationPolling: PollingLoop;
   private readonly draftPolling: PollingLoop;
   private readonly draftClock: () => number;
   private readonly blockedDrafts = new Map<string, { inputs: string; retryAt: number }>();
@@ -193,6 +205,17 @@ export class InventoryService {
       enabled: () => !!this.marketplaces && store.read().mode === 'live',
       nextRunChanged: () => {},
       unexpectedError: (error) => this.diagnostics.error('order-sync', error),
+      timers: dependencies.timers,
+    });
+    this.confirmationPolling = new PollingLoop({
+      task: async () => {
+        await this.marketplaces?.recheckStockSubmissions(this.draftClock());
+        return true;
+      },
+      intervalMilliseconds: () => 30_000,
+      enabled: () => !!this.marketplaces && store.read().mode === 'live',
+      nextRunChanged: () => {},
+      unexpectedError: (error) => this.diagnostics.error('stock-confirmation', error),
       timers: dependencies.timers,
     });
     this.draftPolling = new PollingLoop({
@@ -1363,6 +1386,7 @@ export class InventoryService {
       this.wakeForOrders();
     });
     this.catalogPolling.start();
+    this.confirmationPolling.start();
     this.orderPolling.start();
     if (this.marketplaces && this.store.read().mode === 'live')
       void this.catalogPolling
@@ -1378,6 +1402,7 @@ export class InventoryService {
     this.pendingOrderWakes.clear();
     this.polling.stop();
     this.catalogPolling.stop();
+    this.confirmationPolling.stop();
     this.orderPolling.stop();
     this.draftPolling.stop();
   }
@@ -1386,6 +1411,7 @@ export class InventoryService {
     await Promise.all([
       this.polling.idle(),
       this.catalogPolling.idle(),
+      this.confirmationPolling.idle(),
       this.orderPolling.idle(),
       this.draftPolling.idle(),
     ]);

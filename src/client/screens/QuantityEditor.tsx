@@ -119,7 +119,7 @@ export function QuantityEditor({
   } else if (calculatedStockMatchesObservation(listing, proposal)) {
     description = 'Matches the last Flipkart check';
   } else if (proposal && (listing.observed === null || !listing.observedAt)) {
-    description = 'Needs a Flipkart stock check';
+    description = 'Publish will check Flipkart stock';
   } else if (proposal) {
     description = 'Calculated draft';
   } else if (listing.orderProposalPending) {

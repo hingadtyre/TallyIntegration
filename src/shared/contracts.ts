@@ -206,6 +206,7 @@ export interface InventoryPublishRow {
   listingId: string;
   sku: string;
   status: 'confirmed' | 'unchanged' | 'blocked' | 'failed' | 'uncertain';
+  waitingFor?: 'listing' | 'confirmation';
   message: string;
   /** A changed calculated quantity saved for a fresh, listing-scoped review. */
   latestQuantity?: number;

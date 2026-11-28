@@ -149,9 +149,17 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Publishing a manual quantity pauses sync there. Publishing a verified calculation for a
           paused listing resumes it, even if its stock already matches. A matching active listing
           needs no update. Discard clears that row’s saved proposal. Closing review keeps the other
-          drafts. If stock changes before Publish, check the new quantity in the results. Other
-          eligible listings can still publish. If Calculate reports a changed package count, use Fix
-          Set of on that listing or review the ready drafts.
+          drafts. If the calculation changes before Publish, review the new quantity before sending
+          it. Other eligible listings can still publish. If Calculate reports a changed package
+          count, use Fix Set of on that listing or review the ready drafts.
+        </p>
+        <p>
+          For a Tally stock change or a reviewed calculation on an unpaused listing, Flipkart can
+          confirm the active listing and enabled pickup location while leaving stock blank.
+          Stockbridge checks once more before sending a positive quantity. If only the quantity is
+          still missing, it can send the verified number of packs. It can send a calculated zero on
+          the first verified check. If the listing or pickup cannot be verified, automatic sync
+          waits and tries again.
         </p>
       </details>
       <details className="guide-topic">
@@ -193,8 +201,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           before billing. Confirm the earlier sales, sellers, mapped pack sizes and stock balance.
           If other order types draw on that balance, continue using bill matching while you verify
           their stock source. With company sync on, eligible listings sharing the item can publish a
-          lower available quantity when a covered order arrives. An unmapped sale can temporarily
-          leave too many units available on another listing.
+          lower available quantity when a covered order arrives. A sale alone triggers a check of
+          current Flipkart stock. If that quantity is missing, Stockbridge waits. If it is already
+          at or below the new calculation, Stockbridge leaves it in place. An unmapped sale can
+          temporarily leave too many units available on another listing.
         </p>
         <p>
           A verified cancellation before pickup releases an unbilled reservation. After pickup,
@@ -217,11 +227,16 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Resume sync beside the lock. Resume replaces that location’s draft with a fresh proposed
           quantity. If Stockbridge cannot verify the stock, the row shows what needs attention. With
           company sync on, the next eligible update can publish. Existing sales allowances require
-          an explicit policy change before a conflicting edit. If an update is uncertain, choose
-          Check result. When the earlier stock request can no longer take effect, choose Review
-          current stock. Compare listing stock with the freshly calculated quantity and approve the
-          value for that location. If the two match, approval completes the review without sending
-          stock. Settlement editing opens Flipkart Seller Hub.
+          an explicit policy change before a conflicting edit. Settlement editing opens Flipkart
+          Seller Hub.
+        </p>
+        <p>
+          If Flipkart accepted a stock update but the pickup quantity is missing or differs,
+          Stockbridge automatically checks the listing again. Choose Check result to check sooner.
+          When Review current stock is available, compare the latest Flipkart quantity with the
+          fresh calculation. If they match, choose Approve and keep. To send the newly reviewed
+          quantity, choose Approve and send. If Flipkart may still apply an earlier request, contact
+          support for its outcome.
         </p>
       </details>
       <p>

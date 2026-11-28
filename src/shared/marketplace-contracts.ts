@@ -114,6 +114,8 @@ export interface MarketplaceChange {
 export interface MarketplaceApplyResult {
   change: MarketplaceChange;
   listing: MarketplaceListingView;
+  /** Flipkart accepted the stock request but the fresh check did not supply its quantity. */
+  waitingForStockReadback?: true;
 }
 
 export const marketplaceEditLimits = {

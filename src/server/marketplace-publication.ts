@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   FlipkartListingError,
+  FlipkartListingReadUnavailable,
   type FlipkartListingsClient,
 } from '../adapters/flipkart-listings.js';
 import type { Snapshot } from '../shared/contracts.js';
@@ -62,8 +64,11 @@ type PublicationEvidence = {
   available?: number;
   verify: () => void;
   keepBack?: Awaited<ReturnType<typeof checkManualKeepBack>>;
+  /** A second, seller-verified detail read whose only missing field was stock. */
+  stockRecheck?: { destination?: MarketplaceListing };
 };
 type RecheckedQuantity = { latestQuantity: number; alreadyCurrent: boolean };
+type StockRecheck = { recheckStock: MarketplaceListing };
 type ReviewedResume = { intent: InventoryIntent; evidence?: PublicationEvidence };
 
 export function blocksListing(change: MarketplaceChange, accountId: string, listingId: string) {
@@ -244,7 +249,7 @@ export function automaticRetryAt(
 export class MarketplacePublication {
   private readonly observationRevisions = new Map<string, number>();
 
-  /** Called after a successful transaction, only for numeric observation changes. */
+  /** Quantity-only observations can change without invalidating the seller's stock setup. */
   recordQuantityChanges(ids: string[]) {
     for (const id of ids)
       this.observationRevisions.set(id, (this.observationRevisions.get(id) ?? 0) + 1);
@@ -308,7 +313,14 @@ export class MarketplacePublication {
           if (!(error instanceof InputError)) throw error;
         }
       }
-      const updated = { ...listing, version: current.version + 1 };
+      // Identical reads refresh the observation time without invalidating a seller's
+      // open edit or recovery review on every background confirmation check.
+      const observed = { ...listing, observedAt: current.observedAt, version: current.version };
+      if (observed.productUrl === undefined) delete observed.productUrl;
+      const updated = {
+        ...listing,
+        version: current.version + (isDeepStrictEqual(current, observed) ? 0 : 1),
+      };
       data.listings[data.listings.indexOf(current)] = updated;
       updateInventoryObservations(state, updated, quantityChanges);
       return resumed;
@@ -326,6 +338,8 @@ export class MarketplacePublication {
   ): MarketplaceChange {
     return this.store.updateMarketplace((data, state) => {
       const change = data.changes.find((row) => row.id === id)!;
+      if (status === 'uncertain' && change.state === status && change.message === message)
+        return { ...change };
       change.state = status;
       if (change.edit.kind === 'stock' && status === 'sending') delete change.stockRequestFinality;
       if (change.edit.kind === 'stock' && finality) change.stockRequestFinality = finality;
@@ -375,6 +389,13 @@ export class MarketplacePublication {
     accountId: string,
     input: Record<string, unknown>,
     token: string | null,
+    intent: InventoryIntent,
+    evidence: PublicationEvidence & { stockRecheck: { destination?: MarketplaceListing } },
+  ): Promise<MarketplaceApplyResult | RecheckedQuantity | StockRecheck | null>;
+  apply(
+    accountId: string,
+    input: Record<string, unknown>,
+    token: string | null,
     intent: InventoryIntent & { calculatedReview?: undefined },
     evidence?: PublicationEvidence,
   ): Promise<MarketplaceApplyResult | null>;
@@ -391,7 +412,7 @@ export class MarketplacePublication {
     token: string | null,
     intent?: InventoryIntent,
     evidence?: PublicationEvidence,
-  ): Promise<MarketplaceApplyResult | RecheckedQuantity | null> {
+  ): Promise<MarketplaceApplyResult | RecheckedQuantity | StockRecheck | null> {
     const data = this.store.readMarketplace();
     const listing = findMarketplaceListing(
       data,
@@ -437,46 +458,107 @@ export class MarketplacePublication {
             this.availableStock,
           )
         : evidence?.keepBack;
-    const before =
-      token === null
-        ? listing
-        : await this.client.getListing(token, listing, { requireCurrentStatus: !!intent });
-    if (
-      before.id !== listing.id ||
-      before.accountId !== accountId ||
-      before.sellerId !== listing.sellerId ||
-      before.productId !== listing.productId ||
-      before.sku !== listing.sku
-    )
-      throw new InputError(
-        'The marketplace returned a different listing identity. Refresh the account.',
-        409,
-      );
-    let firstPickupWrite = false;
-    if (intent) {
-      const target = inventoryTarget(this.store.read(), intent, before, evidence?.available);
-      firstPickupWrite = hasConfirmedPickup(target.listing, before);
-      if (
-        target.listing.packSource === 'packages' &&
-        before.packageCount !== target.listing.packSize
-      ) {
-        this.saveObservation(before);
+    const readListing = async () => {
+      const current =
+        token === null
+          ? listing
+          : await this.client.getListing(token, listing, { requireCurrentStatus: !!intent });
+      if (!sameListingIdentity(listing, current))
         throw new InputError(
-          'Reported package count changed or is unavailable. Review Set of before publishing.',
+          'The marketplace returned a different listing identity. Refresh the account.',
           409,
         );
+      return current;
+    };
+    let before = evidence?.stockRecheck?.destination ?? (await readListing());
+    let firstPickupWrite = false;
+    let quantityRetried = false;
+    let missingBaseline = false;
+    if (intent) {
+      if (edit.kind !== 'stock') throw new InputError('Choose a stock update for Inventory.', 409);
+      const verifyTarget = (current: MarketplaceListing) => {
+        const target = inventoryTarget(this.store.read(), intent, current, evidence?.available);
+        if (
+          target.listing.packSource === 'packages' &&
+          current.packageCount !== target.listing.packSize
+        ) {
+          this.saveObservation(current);
+          throw new InputError(
+            'Reported package count changed or is unavailable. Review Set of before publishing.',
+            409,
+          );
+        }
+        if (
+          (!intent.orderOnly && target.quantity !== edit.quantity) ||
+          target.listing.location !== edit.locationId
+        )
+          throw new InputError('The stock target changed. Review the new calculation.', 409);
+        return target;
+      };
+      const target = verifyTarget(before);
+      firstPickupWrite = hasConfirmedPickup(target.listing, before);
+      const location = (current: MarketplaceListing) => {
+        const matching = current.locations.filter((row) => row.id === edit.locationId);
+        return matching.length === 1 && matching[0].status === 'ENABLED' ? matching[0] : undefined;
+      };
+      const cached = location(listing);
+      let current = location(before);
+      const ordinaryStock =
+        token !== null &&
+        !!evidence?.stockRecheck &&
+        !target.listing.paused &&
+        !intent.orderOnly &&
+        !intent.trial &&
+        (!intent.draft ||
+          (!!intent.calculatedReview && !intent.draft.edited && !intent.draft.resumeOnPublish));
+      if (!firstPickupWrite && current?.quantity == null) {
+        if (!ordinaryStock || !cached || current?.quantity !== null || !before.observedAt)
+          throw new InputError(
+            'The current stock quantity for this location is unavailable. Refresh and review.',
+            409,
+          );
+        if (policyRows(this.store.read(), before, edit.locationId).length !== 1)
+          throw new InputError(
+            'Check the conflicting stock mappings for this pickup in Inventory.',
+            409,
+          );
+        if (edit.quantity > 0 && !evidence?.stockRecheck?.destination) {
+          before = await readListing();
+          verifyTarget(before);
+          current = location(before);
+          if (!current || !before.observedAt)
+            throw new InputError(
+              'The pickup location changed. Refresh and review before publishing.',
+              409,
+            );
+          if (current.quantity === null) return { recheckStock: before };
+          quantityRetried = true;
+        }
       }
       if (
-        edit.kind !== 'stock' ||
-        (!intent.orderOnly && target.quantity !== edit.quantity) ||
-        target.listing.location !== edit.locationId ||
-        (!firstPickupWrite &&
-          before.locations.find((l) => l.id === edit.locationId)?.quantity == null)
+        evidence?.stockRecheck?.destination &&
+        (evidence.available === undefined ||
+          !ordinaryStock ||
+          !cached ||
+          current?.quantity !== null)
       )
         throw new InputError(
-          'The stock target changed or its current quantity is unavailable. Refresh and review.',
+          'The listing or its stock settings changed during the fresh stock check. Refresh and review.',
           409,
         );
+      const reviewedQuantity = intent.calculatedReview?.observed;
+      // A missing live value cannot erase a known stock change since this review.
+      missingBaseline = !!(
+        ordinaryStock &&
+        cached &&
+        current &&
+        (current.quantity === null
+          ? reviewedQuantity == null ||
+            cached.quantity == null ||
+            reviewedQuantity === cached.quantity
+          : cached.quantity === null &&
+            (reviewedQuantity == null || reviewedQuantity === current.quantity))
+      );
       if (intent.orderOnly) {
         edit.quantity = target.quantity;
         // A read may turn the update into a no-op or change the quantity that
@@ -506,11 +588,12 @@ export class MarketplacePublication {
         intent.draft?.listingVersion !== intent.listingVersion);
     const quantityChanged =
       calculatedReview && edit.kind === 'stock' && intent.draft?.quantity !== edit.quantity;
-    const alreadyCurrent = !!intent?.draft && matchesEdit(before, edit);
+    const alreadyCurrent = (!!intent?.draft || quantityRetried) && matchesEdit(before, edit);
     const resume =
       calculatedReview && intent.draft?.resumeOnPublish ? { intent, evidence } : undefined;
     if (
       !orderStockDrift &&
+      !missingBaseline &&
       !alreadyCurrent &&
       !quantityChanged &&
       (!baselineMatches || reviewedBaselineChanged)
@@ -785,20 +868,58 @@ export class MarketplacePublication {
     token: string | null,
     fallback: MarketplaceListing,
     resume?: ReviewedResume,
+    verifySeller?: () => void,
   ): Promise<MarketplaceApplyResult> {
-    let confirmed = false;
-    let resumeMessage = '';
+    let listing: MarketplaceListing | undefined;
+    let readProblem: string | undefined;
     try {
-      const listing =
+      const observed =
         token === null
           ? { ...fallback, observedAt: new Date().toISOString() }
-          : await this.client.getListing(token, fallback, { requireCurrentStatus: !!resume });
-      if (!sameListingIdentity(fallback, listing))
-        throw new InputError('The listing identity changed.', 409);
-      const matches = matchesEdit(listing, change.edit);
-      const verified =
-        matches && (change.edit.kind !== 'stock' || change.stockRequestFinality === 'completed');
-      let eligibleResume = verified ? resume : undefined;
+          : await this.client.getListing(token, fallback, {
+              requireCurrentStatus: change.edit.kind === 'stock',
+            });
+      if (observed.sku !== change.sku || !sameListingIdentity(fallback, observed))
+        readProblem = 'The listing identity changed. Verify the seller and listing.';
+      else if (observed.observedAt) {
+        listing = observed;
+        const edit = change.edit;
+        if (edit.kind === 'stock') {
+          const pickup = observed.locations.find((location) => location.id === edit.locationId);
+          if (!pickup)
+            readProblem = `Flipkart did not return pickup ${edit.locationId}. Check the listing location in Seller Hub.`;
+          else if (!isKnownMarketplaceLocationStatus(pickup.status))
+            readProblem = `Flipkart did not verify the status of pickup ${edit.locationId}. Check the listing location in Seller Hub.`;
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof FlipkartListingReadUnavailable))
+        readProblem =
+          error instanceof FlipkartListingError
+            ? error.message
+            : 'The listing could not be verified. Check the seller account and listing.';
+    }
+    verifySeller?.();
+    const data = this.store.readMarketplace();
+    const saved = data.changes.find((row) => row.id === change.id)!;
+    const current = findMarketplaceListing(data, change.accountId, change.listingId);
+    // Background reads run outside the seller's command queue. A newer read,
+    // recovery or credential change takes priority over their in-flight result.
+    if (
+      change.state === 'uncertain' &&
+      (current.version !== fallback.version ||
+        saved.state !== change.state ||
+        saved.updatedAt !== change.updatedAt)
+    )
+      return { change: saved, listing: listingView(current, this.store.read()) };
+    const confirmed =
+      !readProblem &&
+      !!listing &&
+      matchesEdit(listing, change.edit) &&
+      (change.edit.kind !== 'stock' || change.stockRequestFinality === 'completed');
+    let resumeMessage = '';
+    if (listing) {
+      let eligibleResume = confirmed ? resume : undefined;
       try {
         eligibleResume?.evidence?.verify();
       } catch (error) {
@@ -806,13 +927,35 @@ export class MarketplacePublication {
         eligibleResume = undefined;
       }
       const resumed = this.saveObservation(listing, eligibleResume);
-      if (verified && resume)
+      if (confirmed && resume)
         resumeMessage = resumed
           ? ' Tally sync resumed for this location.'
           : ' The review changed during publication. Its requested sync change was skipped.';
-      confirmed = verified;
-    } catch {
-      // A read failure cannot prove that the preceding write failed.
+    }
+    let waitingForStockReadback = false;
+    let pendingMessage =
+      'The marketplace has not confirmed the price update. Check result before making another change.';
+    if (change.edit.kind === 'stock') {
+      const edit = change.edit;
+      const quantity = listing?.locations.find(
+        (location) => location.id === edit.locationId,
+      )?.quantity;
+      if (change.stockRequestFinality === 'completed') {
+        waitingForStockReadback = quantity == null && !readProblem;
+        pendingMessage =
+          `Flipkart accepted the update to ${edit.quantity}. ` +
+          (readProblem ??
+            (quantity == null
+              ? 'Stock at this location could not be verified.'
+              : `The latest check found ${quantity} at this location.`)) +
+          ' Stockbridge will check again automatically.';
+      } else if (change.stockRequestFinality === 'not-sent')
+        pendingMessage = 'The stock request was never sent. Review current stock to resolve it.';
+      else
+        pendingMessage =
+          'Flipkart may still apply this request. ' +
+          (readProblem ? readProblem + ' ' : '') +
+          'Stockbridge will recheck the quantity automatically. Contact seller support to establish the submission outcome.';
     }
     const result = this.finish(
       change.id,
@@ -821,10 +964,11 @@ export class MarketplacePublication {
         ? (token === null
             ? 'Sample value updated. No marketplace was contacted.'
             : 'Updated value confirmed by a fresh listing check.') + resumeMessage
-        : 'The marketplace has not confirmed the stock or price outcome. Check result before making another change.',
+        : pendingMessage,
     );
     return {
       change: result,
+      ...(waitingForStockReadback && { waitingForStockReadback: true }),
       listing: listingView(
         findMarketplaceListing(this.store.readMarketplace(), change.accountId, change.listingId),
         this.store.read(),
@@ -929,6 +1073,7 @@ export class MarketplacePublication {
     accountId: string,
     changeId: string,
     token: string | null,
+    verifySeller?: () => void,
   ): Promise<MarketplaceApplyResult> {
     const data = this.store.readMarketplace();
     const change = data.changes.find((row) => row.accountId === accountId && row.id === changeId);
@@ -941,6 +1086,12 @@ export class MarketplacePublication {
           this.store.read(),
         ),
       };
-    return this.observe(change, token, findMarketplaceListing(data, accountId, change.listingId));
+    return this.observe(
+      change,
+      token,
+      findMarketplaceListing(data, accountId, change.listingId),
+      undefined,
+      verifySeller,
+    );
   }
 }

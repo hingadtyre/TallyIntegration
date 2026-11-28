@@ -28,6 +28,8 @@ export class FlipkartListingError extends Error {
   }
 }
 
+export class FlipkartListingReadUnavailable extends FlipkartListingError {}
+
 class ProductSearchUnavailable extends FlipkartListingError {}
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -217,7 +219,11 @@ export class FlipkartListingsClient {
     }
     const detailed: MarketplaceListing[] = [];
     for (let start = 0; start < listings.length; start += 10) {
-      detailed.push(...(await this.details(token, listings.slice(start, start + 10), false, true)));
+      detailed.push(
+        ...(await this.details(token, listings.slice(start, start + 10), {
+          requireCurrentStatus: true,
+        })),
+      );
     }
     return detailed;
   }
@@ -295,7 +301,11 @@ export class FlipkartListingsClient {
 
     const detailed: MarketplaceListing[] = [];
     for (let start = 0; start < listings.length; start += 10) {
-      detailed.push(...(await this.details(token, listings.slice(start, start + 10), true)));
+      detailed.push(
+        ...(await this.details(token, listings.slice(start, start + 10), {
+          allowSearchPrices: true,
+        })),
+      );
     }
     return detailed;
   }
@@ -306,7 +316,12 @@ export class FlipkartListingsClient {
     options: { requireCurrentStatus?: boolean } = {},
   ): Promise<MarketplaceListing> {
     validateListing(listing);
-    return (await this.details(token, [listing], false, options.requireCurrentStatus))[0];
+    return (
+      await this.details(token, [listing], {
+        ...options,
+        validateInventory: options.requireCurrentStatus,
+      })
+    )[0];
   }
 
   async updateStock(
@@ -376,8 +391,15 @@ export class FlipkartListingsClient {
   private async details(
     token: string,
     listings: MarketplaceListing[],
-    allowSearchPrices: boolean,
-    requireCurrentStatus = false,
+    {
+      allowSearchPrices,
+      requireCurrentStatus,
+      validateInventory,
+    }: {
+      allowSearchPrices?: boolean;
+      requireCurrentStatus?: boolean;
+      validateInventory?: boolean;
+    },
   ): Promise<MarketplaceListing[]> {
     const response = await this.post(token, '/details', {
       sku_ids: listings.map((row) => row.sku),
@@ -435,9 +457,14 @@ export class FlipkartListingsClient {
           throw invalidResponse();
         }
         locationIds.add(location.id);
+        const quantity = observedNumber(location.inventory);
+        if (validateInventory && location.inventory != null && quantity === null)
+          throw new FlipkartListingError(
+            'Flipkart returned an invalid stock quantity. Check this listing in Seller Hub.',
+          );
         locations.push({
           id: location.id,
-          quantity: observedNumber(location.inventory),
+          quantity,
           status:
             location.status === 'ENABLED' || location.status === 'DISABLED'
               ? location.status
@@ -545,10 +572,12 @@ export class FlipkartListingsClient {
         timer = setTimeout(() => {
           controller.abort();
           reject(
-            new FlipkartListingError(
-              'Flipkart did not respond in time. Check the result before retrying.',
-              write,
-            ),
+            write
+              ? new FlipkartListingError(
+                  'Flipkart did not respond in time. Check the result before retrying.',
+                  true,
+                )
+              : new FlipkartListingReadUnavailable('Flipkart did not respond in time.'),
           );
         }, this.timeoutMs);
       });
@@ -577,8 +606,15 @@ export class FlipkartListingsClient {
             );
           }
           if (response.status === 429) {
-            throw new FlipkartListingError('Flipkart is limiting requests. Try again later.');
+            const message = 'Flipkart is limiting requests. Try again later.';
+            throw write
+              ? new FlipkartListingError(message)
+              : new FlipkartListingReadUnavailable(message);
           }
+          if (!write && (response.status === 408 || response.status >= 500))
+            throw new FlipkartListingReadUnavailable(
+              'Flipkart could not complete the listing check.',
+            );
           if (path === '/update/inventory' && response.status === 400) {
             throw new FlipkartListingError(
               'Flipkart rejected the stock request (HTTP 400). Check the SKU and location in Seller Hub. If the rejection repeats, contact Stockbridge support.',
@@ -605,11 +641,13 @@ export class FlipkartListingsClient {
     } catch (error) {
       if (error instanceof FlipkartListingError) throw error;
       // Neither upstream bodies nor transport error text are safe for the public response.
+      if (!write)
+        throw new FlipkartListingReadUnavailable(
+          'Could not read Flipkart listings. Check the connection and try again.',
+        );
       throw new FlipkartListingError(
-        write
-          ? 'Could not confirm the Flipkart update. Check the marketplace before retrying.'
-          : 'Could not read Flipkart listings. Check the connection and try again.',
-        write,
+        'Could not confirm the Flipkart update. Check the marketplace before retrying.',
+        true,
       );
     } finally {
       if (timer !== undefined) clearTimeout(timer);

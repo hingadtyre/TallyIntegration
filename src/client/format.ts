@@ -1,4 +1,4 @@
-import type { Company, Listing } from '../shared/contracts.js';
+import type { Company, InventoryPublishRow, Listing } from '../shared/contracts.js';
 
 const indiaDay = new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium',
@@ -25,6 +25,10 @@ export function formatDateTime(value: string | null | undefined): string {
 
 export function formatStockMatches(count: number): string {
   return `${count} ${count === 1 ? 'matches' : 'match'} the last Flipkart check`;
+}
+
+export function formatStockWait(reason: NonNullable<InventoryPublishRow['waitingFor']>) {
+  return reason === 'listing' ? 'Waiting for Flipkart' : 'Submitted · awaiting stock confirmation';
 }
 
 export function formatQuantity(value: number | null): string {

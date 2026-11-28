@@ -10,19 +10,23 @@ import type {
 } from '../../shared/contracts.js';
 import type { ActionResult } from '../api.js';
 import { ActivityList, Icon, Modal } from '../components.js';
-import { formatDateTime, formatQuantity, formatStockMatches } from '../format.js';
+import { formatDateTime, formatQuantity, formatStockMatches, formatStockWait } from '../format.js';
 
 function publicationSummary(result: InventoryPublishResult) {
   const counts = {
     confirmed: 0,
     'already matched': 0,
     'changed since review': 0,
+    'waiting for Flipkart': 0,
+    'awaiting stock confirmation': 0,
     blocked: 0,
     failed: 0,
     uncertain: 0,
   };
   for (const row of result.rows) {
-    if (row.status === 'blocked' && row.latestQuantity !== undefined)
+    if (row.waitingFor === 'listing') counts['waiting for Flipkart']++;
+    else if (row.waitingFor === 'confirmation') counts['awaiting stock confirmation']++;
+    else if (row.status === 'blocked' && row.latestQuantity !== undefined)
       counts['changed since review']++;
     else if (row.status === 'unchanged') counts['already matched']++;
     else counts[row.status]++;
@@ -200,9 +204,7 @@ export function ReviewDialog({
                     <span className="review-cell-label" aria-hidden="true">
                       Observed
                     </span>
-                    {row.observed === null
-                      ? 'Needs a Flipkart stock check'
-                      : formatQuantity(row.observed)}
+                    {row.observed === null ? 'Quantity unavailable' : formatQuantity(row.observed)}
                   </td>
                   <td className="review-quantity">
                     <span className="review-cell-label" aria-hidden="true">
@@ -237,9 +239,11 @@ export function ReviewDialog({
                         Publication result
                       </span>
                       <strong>
-                        {outcome?.latestQuantity !== undefined
-                          ? 'Changed since review'
-                          : (outcome?.status ?? 'Unknown')}
+                        {outcome?.waitingFor
+                          ? formatStockWait(outcome.waitingFor)
+                          : outcome?.latestQuantity !== undefined
+                            ? 'Changed since review'
+                            : (outcome?.status ?? 'Unknown')}
                       </strong>
                       {outcome?.latestQuantity !== undefined && (
                         <small>

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { FlipkartListingError, FlipkartListingsClient } from '../adapters/flipkart-listings.js';
+import {
+  FlipkartListingError,
+  FlipkartListingReadUnavailable,
+  FlipkartListingsClient,
+} from '../adapters/flipkart-listings.js';
 import type {
   FlipkartConnectionStatus,
   InventoryPublishRow,
@@ -12,6 +16,7 @@ import type {
 import { checkAutomationDestination, indexAutomationCatalog } from './automation-preview.js';
 import {
   inventoryTarget,
+  WaitingForListingStock,
   type CalculatedReview,
   type InventoryIntent,
 } from './inventory-publication.js';
@@ -100,6 +105,7 @@ export class MarketplaceService {
   private readonly trackedBilling: TrackedBillingService;
   private readonly orderListeners = new Set<(companyId: string, batch?: object) => void>();
   private readonly recovery: MarketplaceStockRecovery;
+  private readonly stockRechecks = new Map<string, { due: number; delay: number }>();
   private stopped = false;
   private readonly mode: 'live' | 'demo';
 
@@ -155,7 +161,13 @@ export class MarketplaceService {
         if (['pending', 'sending', 'checking'].includes(change.state)) {
           change.state = 'uncertain';
           change.message =
-            'Stockbridge restarted before confirming this update. Refresh the account and check result; it will not be replayed.';
+            change.edit.kind !== 'stock'
+              ? 'Stockbridge restarted before confirming this update. Refresh the account and check result.'
+              : change.stockRequestFinality === 'not-sent'
+                ? 'Stockbridge restarted before sending this stock update. Review current stock to resolve it.'
+                : change.stockRequestFinality === 'completed'
+                  ? 'Flipkart accepted the stock update. Stockbridge will recheck the quantity after seller verification.'
+                  : 'Stockbridge restarted before recording the submission outcome. The request could still take effect. Contact seller support.';
           change.updatedAt = new Date().toISOString();
         }
       }
@@ -741,6 +753,7 @@ export class MarketplaceService {
             catalog,
             this.catalogVerified(row.accountId),
             item,
+            'ongoing',
           );
           const positive = desiredStock(state, row, 'current', undefined, item) > 0;
           const needsOrderCheck = positive || row.orderProposalPending;
@@ -764,13 +777,13 @@ export class MarketplaceService {
             (queued && this.blockedSyncReasons.get(row.id)) ||
             (row.orderProposalPending && row.proposalIssue) ||
             (needsOrderCheck && this.blockedSyncReasons.get('orders:' + company.id));
-          row.automationStatus = lastBlocker
-            ? 'Last check blocked. ' + lastBlocker
-            : queued
+          row.automationStatus =
+            lastBlocker ||
+            (queued
               ? 'Queued for a stock check'
               : trackingIssues.get(company.id)
                 ? 'Ready for the next Tally change. ' + trackingIssues.get(company.id)
-                : 'Ready for the next Tally change or verified sale';
+                : 'Ready for the next Tally change or verified sale');
         } catch (error) {
           if (!(error instanceof InputError)) throw error;
           row.automationStatus = 'Waiting. ' + error.message;
@@ -1025,9 +1038,15 @@ export class MarketplaceService {
     const identity = { listingId: intent.listingId, sku: row?.sku ?? '' };
     try {
       if (!row) throw new InputError('The listing is no longer mapped.', 409);
-      const marketplace = this.store
+      const destinations = this.store
         .readMarketplace()
-        .listings.find((entry) => entry.accountId === row.accountId && entry.sku === row.sku);
+        .listings.filter((entry) => entry.accountId === row.accountId && entry.sku === row.sku);
+      if (destinations.length > 1)
+        throw new InputError(
+          'Refresh the seller account to verify a unique listing for this SKU.',
+          409,
+        );
+      const [marketplace] = destinations;
       if (!marketplace)
         throw new InputError('Refresh the seller account to locate this listing.', 409);
       if (intent.calculatedReview) {
@@ -1046,7 +1065,7 @@ export class MarketplaceService {
         !intent.draft?.edited &&
         (this.mode === 'live' || this.store.readStockCoverage(intent.companyId)) &&
         (row.orderProposalPending || desiredStock(state, row) > 0);
-      const evidence = protectedStock
+      let evidence = protectedStock
         ? await this.availableStock(intent.companyId, row.itemId!, batch)
         : undefined;
       const keepBack =
@@ -1055,40 +1074,55 @@ export class MarketplaceService {
               this.availableStock(company, item, batch, true),
             )
           : null;
-      return await this.serial(row.accountId, async () => {
-        const verifySeller = this.sellerGuard(row.accountId);
-        const token = await this.verifiedToken(row.accountId);
-        const { listing, quantity } = inventoryTarget(
-          this.store.read(),
-          intent,
-          marketplace,
-          evidence?.available,
-        );
-        const result = await this.publisher.apply(
-          row.accountId,
-          {
-            listingId: marketplace.id,
-            version: marketplace.version,
-            edit: { kind: 'stock', locationId: listing.location, quantity, automation: 'once' },
-          },
-          token,
-          intent,
-          {
-            available: evidence?.available,
-            keepBack,
-            verify: () => {
-              verifyReview?.();
-              verifySeller();
-              evidence?.verify();
+      const verifySeller = this.sellerGuard(row.accountId);
+      let destination: MarketplaceListing | undefined;
+      for (;;) {
+        const result = await this.serial(row.accountId, async () => {
+          verifySeller();
+          const token = await this.verifiedToken(row.accountId);
+          const { listing, quantity } = inventoryTarget(
+            this.store.read(),
+            intent,
+            marketplace,
+            evidence?.available,
+            true,
+          );
+          return this.publisher.apply(
+            row.accountId,
+            {
+              listingId: marketplace.id,
+              version: marketplace.version,
+              edit: { kind: 'stock', locationId: listing.location, quantity, automation: 'once' },
             },
-          },
-        );
+            token,
+            intent,
+            {
+              available: evidence?.available,
+              stockRecheck: { destination },
+              keepBack,
+              verify: () => {
+                verifyReview?.();
+                verifySeller();
+                evidence?.verify();
+              },
+            },
+          );
+        });
+        if (result && 'recheckStock' in result) {
+          // The detailed listing twice identified this enabled pickup but omitted its
+          // inventory. Release the seller queue for the independent order and Tally reads.
+          destination = result.recheckStock;
+          verifySeller();
+          verifyReview?.();
+          evidence = await this.availableStock(intent.companyId, row.itemId!);
+          continue;
+        }
         if (!result)
           return {
             ...identity,
             status: 'unchanged',
             message: intent.draft?.edited
-              ? `Stock is already ${quantity === 0 ? 'zero' : quantity}. Tally sync paused for this location.`
+              ? `Stock is already ${intent.draft.quantity === 0 ? 'zero' : intent.draft.quantity}. Tally sync paused for this location.`
               : intent.calculatedReview && intent.draft?.resumeOnPublish
                 ? 'The current marketplace quantity already matches. Tally sync resumed for this location.'
                 : 'The current marketplace quantity already matches.',
@@ -1113,17 +1147,33 @@ export class MarketplaceService {
         return {
           ...identity,
           status,
+          ...(result.waitingForStockReadback && { waitingFor: 'confirmation' as const }),
           message: intent.draft?.edited
             ? result.change.message + ' Tally sync paused for this location.'
             : result.change.message,
         };
-      });
+      }
     } catch (error) {
+      if (
+        error instanceof FlipkartListingReadUnavailable ||
+        error instanceof WaitingForListingStock
+      )
+        return {
+          ...identity,
+          status: 'blocked',
+          waitingFor: 'listing',
+          message:
+            error instanceof WaitingForListingStock
+              ? error.message
+              : intent.draft || intent.trial
+                ? 'Flipkart’s listing details are temporarily unavailable. Retry when the listing can be checked.'
+                : 'Waiting for Flipkart listing details. The next automatic stock check will retry.',
+        };
       return {
         ...identity,
         status: 'blocked',
         message:
-          error instanceof InputError
+          error instanceof InputError || error instanceof FlipkartListingError
             ? error.message
             : 'Could not verify the seller account or listing. Refresh and retry.',
       };
@@ -1179,6 +1229,53 @@ export class MarketplaceService {
     return (await this.refreshInventoryCatalogues()).every((result) => result.status !== 'failed');
   }
 
+  /** Read exact stock destinations without occupying the seller's command queue or sending stock. */
+  async recheckStockSubmissions(now: number): Promise<void> {
+    if (this.mode !== 'live' || this.stopped) return;
+    const unresolved = this.store
+      .readMarketplace()
+      .changes.filter(
+        (change) =>
+          change.state === 'uncertain' &&
+          change.edit.kind === 'stock' &&
+          change.stockRequestFinality !== 'not-sent',
+      );
+    const remaining = new Set(unresolved.map((change) => change.id));
+    for (const id of this.stockRechecks.keys()) {
+      if (!remaining.has(id)) this.stockRechecks.delete(id);
+    }
+    const due = unresolved
+      .filter((change) => this.catalogVerified(change.accountId))
+      .map((change) => ({
+        change,
+        due: this.stockRechecks.get(change.id)?.due ?? Date.parse(change.updatedAt),
+      }))
+      .filter((entry) => entry.due <= now)
+      .sort((a, b) => a.due - b.due)
+      .slice(0, 4);
+    await Promise.all(
+      due.map(async ({ change }) => {
+        const delay = Math.min((this.stockRechecks.get(change.id)?.delay ?? 15_000) * 2, 600_000);
+        this.stockRechecks.set(change.id, { due: now + delay, delay });
+        const verify = this.sellerGuard(change.accountId);
+        let token: string | null;
+        try {
+          token = await this.verifiedToken(change.accountId);
+          verify();
+        } catch {
+          // Access can expire after catalogue verification. Keep this attempt blocked.
+          return;
+        }
+        try {
+          await this.publisher.reconcile(change.accountId, change.id, token, verify);
+        } catch (error) {
+          if (!(error instanceof InputError)) throw error;
+          // The account, listing or request changed during this read.
+        }
+      }),
+    );
+  }
+
   reconcile(input: Record<string, unknown>) {
     const account = this.account(input.accountId);
     return this.serial(account.id, async () => {
@@ -1186,6 +1283,7 @@ export class MarketplaceService {
         account.id,
         requireText(input.changeId, 'Update'),
         await this.verifiedToken(account.id),
+        this.sellerGuard(account.id),
       );
       return { ...result, listing: this.currentListingView(result.listing) };
     });

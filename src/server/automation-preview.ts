@@ -17,7 +17,11 @@ function waiting(message: string): never {
   throw new InputError(message, 409);
 }
 
-function checkLocation(listing: Listing, remote: MarketplaceListing): number | null {
+function checkLocation(
+  listing: Listing,
+  remote: MarketplaceListing,
+  requireQuantity = true,
+): number | null {
   if (!listing.location) waiting('Choose a pickup location in Edit Set of before publishing.');
   if (listing.packSource === 'packages' && listing.packSize !== remote.packageCount)
     waiting('Review Set of. The reported package count changed or is unavailable.');
@@ -25,7 +29,7 @@ function checkLocation(listing: Listing, remote: MarketplaceListing): number | n
   const locations = remote.locations.filter((location) => location.id === listing.location);
   if (remote.status !== 'ACTIVE' || locations.length !== 1 || locations[0].status !== 'ENABLED')
     waiting('Verify the active listing and its enabled stock location.');
-  if (locations[0].quantity === null || !remote.observedAt)
+  if ((requireQuantity && locations[0].quantity === null) || !remote.observedAt)
     waiting('Refresh the seller account to verify the stock at this location.');
   return locations[0].quantity;
 }
@@ -59,6 +63,7 @@ export function checkAutomationDestination(
   catalog: ReturnType<typeof indexAutomationCatalog>,
   sellerVerified: boolean,
   item: StockItem,
+  purpose: 'preview' | 'ongoing' = 'preview',
 ): MarketplaceListing {
   requireStockSource(state, listing, item);
   if (state.mode === 'live' && listing.sourceScope !== 'company')
@@ -68,11 +73,20 @@ export function checkAutomationDestination(
   if (matches.length !== 1 || !matches[0].observedAt)
     waiting('Refresh the seller account to verify a unique listing for this SKU.');
   const remote = matches[0];
-  if (
-    catalog.changesFor(remote).some((change) => blocksListing(change, remote.accountId, remote.id))
-  )
+  const previous = catalog
+    .changesFor(remote)
+    .find((change) => blocksListing(change, remote.accountId, remote.id));
+  if (previous) {
+    if (purpose === 'ongoing' && previous.edit.kind === 'stock' && previous.state === 'uncertain') {
+      if (previous.stockRequestFinality === 'completed') waiting(previous.message);
+      if (previous.stockRequestFinality !== 'not-sent')
+        waiting(
+          'Check the previous update result. Flipkart has not confirmed whether it applied the request.',
+        );
+    }
     waiting('Check the previous update result before publishing this listing.');
-  checkLocation(listing, remote);
+  }
+  checkLocation(listing, remote, purpose === 'preview');
   return remote;
 }
 

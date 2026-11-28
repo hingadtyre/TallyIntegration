@@ -78,6 +78,8 @@ Price-only changes should leave stock automation unchanged. All stock writers mu
 
 ## Implementation boundaries
 
+After a stock write, Stockbridge checks the exact seller, listing and pickup again. Missing readback leaves the original submission in history and schedules a read-only check. A later matching quantity can confirm an acknowledged write. A lost submission reply still needs proof that the request finished before another write is safe. The seller can review recovery when an acknowledged write and current stock disagree. [Stock recovery decision](../adr/0005-recover-uncertain-stock-updates.md)
+
 - Account-scoped connection management uses separate protected credentials and seller bindings. Fresh import must verify the bound seller after restart or credential operations; different-seller replacement and duplicate sellers are rejected. Empty accounts cannot establish a new binding. Bind credentials and observations to verified seller identity; do not use a friendly tile name or SKU text as identity. Preserve the existing local credential protections described in [ADR 0004](../adr/0004-seller-owned-flipkart-self-access.md).
 - Share account/listing/location identities between Inventory and Marketplaces. Add marketplace management commands separate from Tally-dependent calculation and proposal validation.
 - Keep Flipkart transport, search pagination, field conversion, supported operations and per-SKU error handling in the Flipkart adapter. Other marketplace adapters can expose their supported fields without pretending that every platform has a Flipkart settlement control.

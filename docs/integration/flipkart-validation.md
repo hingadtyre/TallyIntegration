@@ -1,6 +1,10 @@
 # Flipkart connection and listing validation
 
-**Updated 2026-11-28.** Local fixtures cover all five tracked billing checks. The authenticated read on 23 November confirmed an ordinary forward sale awaiting dispatch with no value for the courier-return flag. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
+**Updated 2026-11-29.** Local fixtures cover all five tracked billing checks. The authenticated read on 23 November confirmed an ordinary forward sale awaiting dispatch with no value for the courier-return flag. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
+
+## Stock publication with a missing quantity on 29 November 2026
+
+Local tests simulate a listing detail response that identifies the enabled pickup but omits its inventory. They exercise the positive retry, a calculated zero, a reviewed quantity that changes, and a new order that lowers the available stock after publication. Separate cases cover a failed listing request, a malformed inventory value and missing confirmation after a write. Live acceptance of this fallback on a seller’s listing is still pending.
 
 ## Order evidence for Tally billing review
 

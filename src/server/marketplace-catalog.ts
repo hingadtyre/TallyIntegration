@@ -147,8 +147,7 @@ export function updateInventoryObservations(
       if (existing.observed !== location.quantity || packChanged) existing.version++;
       if (
         !packChanged &&
-        existing.observed !== null &&
-        location.quantity !== null &&
+        (!existing.paused || (existing.observed !== null && location.quantity !== null)) &&
         existing.observed !== location.quantity
       ) {
         quantityOnlyChanges?.push(existing.id);

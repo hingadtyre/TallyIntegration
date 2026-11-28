@@ -19,7 +19,7 @@ export type MarketplaceEditorTarget = { listing: MarketplaceListingView } & (
   { kind: 'stock'; locationId: string } | { kind: 'price'; field: 'mrp' | 'sellingPrice' }
 );
 
-export const changeLabels: Record<MarketplaceChange['state'], string> = {
+const changeLabels: Record<MarketplaceChange['state'], string> = {
   pending: 'Waiting to apply',
   sending: 'Applying',
   checking: 'Checking result',
@@ -29,9 +29,24 @@ export const changeLabels: Record<MarketplaceChange['state'], string> = {
   reconciled: 'Recovery approved',
 };
 
+export function changeLabel(change: MarketplaceChange): string {
+  if (
+    change.edit.kind === 'stock' &&
+    (change.state === 'uncertain' || change.state === 'checking')
+  ) {
+    if (change.stockRequestFinality === 'completed')
+      return 'Submitted · awaiting stock confirmation';
+    if (change.stockRequestFinality === 'not-sent') return 'Stock update was not sent';
+    return 'Submission uncertain';
+  }
+  return changeLabels[change.state];
+}
+
 export function MarketplaceListingEditor({
   target,
   account,
+  savedChanges,
+  savedListing,
   demo,
   onResult,
   onClose,
@@ -43,6 +58,8 @@ export function MarketplaceListingEditor({
 }: {
   target: MarketplaceEditorTarget;
   account: MarketplaceAccount;
+  savedChanges?: MarketplaceChange[];
+  savedListing?: MarketplaceListingView;
   demo: boolean;
   onResult: (result: MarketplaceApplyResult) => void;
   onClose: () => void;
@@ -53,7 +70,18 @@ export function MarketplaceListingEditor({
   onReviewRecovery: (change: MarketplaceChange) => void;
 }) {
   const provider = marketplaceName(account.marketplace);
-  const [listing, setListing] = useState(target.listing);
+  const [returnedListing, setListing] = useState(target.listing);
+  const [submittedChange, setChange] = useState<MarketplaceChange | null>(null);
+  const savedChange =
+    submittedChange?.state === 'uncertain' &&
+    savedChanges?.find(
+      (saved) => saved.id === submittedChange.id && saved.updatedAt >= submittedChange.updatedAt,
+    );
+  const change = savedChange || submittedChange;
+  const listing =
+    savedChange && savedListing && savedListing.version >= returnedListing.version
+      ? savedListing
+      : returnedListing;
   const [policyConfirmation, setPolicyConfirmation] = useState(false);
   const requestId = useRef('');
   const [lostResponse, setLostResponse] = useState(false);
@@ -70,7 +98,6 @@ export function MarketplaceListingEditor({
   const [value, setValue] = useState(original == null ? '' : String(original));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [change, setChange] = useState<MarketplaceChange | null>(null);
   const [currentVersion, setCurrentVersion] = useState(listing.version);
   const [reviewRevision, setReviewRevision] = useState(0);
   const [keepBackCheck, setKeepBackCheck] = useState<{
@@ -430,7 +457,7 @@ export function MarketplaceListingEditor({
         )}
         {change && (
           <div role="status" className={`marketplace-result result-${change.state}`}>
-            <strong>{changeLabels[change.state]}</strong>
+            <strong>{changeLabel(change)}</strong>
             <p>{change.message}</p>
             <StockRecoveryAction
               provider={provider}

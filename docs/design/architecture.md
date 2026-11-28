@@ -175,6 +175,10 @@ Purchases, cancellations and returns never replenish allowance automatically. Sh
 
 An imported seller SKU can be mapped before Flipkart returns a stock location. The seller can confirm an enabled pickup location from that account’s catalogue during mapping or later. Until chosen, the SKU mapping retains its Set of and publication waits. An absent location carries unknown stock. The first stock update uses the confirmed pickup ID and requires the usual identity, policy and readback checks.
 
+For an active, unpaused mapping, a successful Flipkart listing check can identify the enabled pickup while omitting its current quantity. A full Tally-driven update or an explicitly published calculated draft can then send a verified zero immediately. For a positive target, read the listing once more. If the quantity is still missing, independently refresh Tally balances, bills and covered orders, then apply the current calculation. If a reviewed draft now calls for a different quantity, show that quantity for fresh approval. A failed listing request keeps automatic work queued. A malformed value or a change to the destination requires attention. Direct edits, company trials and proposed resumes retain their existing verification rules.
+
+When a sale arrives after publication, the next successful marketplace order check reserves its unbilled units and queues the affected destinations, including the sold listing. A check triggered only by an order can lower a freshly observed quantity to the calculated target. It waits when the quantity is unavailable and leaves a lower observed quantity in place.
+
 Parent rows show unique Tally stock items. Each child shows a mapped listing and its location-specific inventory. Display source quantity, title/SKU, the **Set of** column, observed quantity/time, proposed quantity and row actions. Low-stock highlighting defaults to five or fewer physical base units, configurable per item.
 
 When Flipkart supplies a public product URL for a matched listing, show an external-link icon beside the child row’s SKU. Open the supplied product page in a new tab. Demo rows and listings awaiting a product URL show the SKU alone.

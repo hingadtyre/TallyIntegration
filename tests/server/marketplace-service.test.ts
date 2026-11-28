@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { FlipkartListingError } from '../../src/adapters/flipkart-listings.js';
+import {
+  FlipkartListingError,
+  FlipkartListingReadUnavailable,
+} from '../../src/adapters/flipkart-listings.js';
 import {
   FlipkartBillingClient,
   type FlipkartBillingOrder,
@@ -84,7 +87,7 @@ function fixture(t: TestContext, mode: 'live' | 'demo' = 'live', billingSources?
     async getListing(token, listing, options) {
       transportCalls.push('getListing');
       listingReadStatusChecks.push(options?.requireCurrentStatus === true);
-      if (failRead) throw new FlipkartListingError('Read failed.');
+      if (failRead) throw new FlipkartListingReadUnavailable('Read failed.');
       const result = remote.get(token)?.find((row) => row.id === listing.id);
       if (!result) throw new FlipkartListingError('Listing unavailable.');
       const observed = afterRead;
@@ -803,7 +806,18 @@ test('Inventory and Marketplaces report the same automatic stock state as setup 
   assert.match(status(), /setup changed.*Change tracking date/);
   s.f.store.saveStockCoverage(coverage);
   s.f.store.updateMarketplace((market) => {
-    market.changes[0].state = 'uncertain';
+    market.listings.find((entry) => entry.id === s.remote.id)!.locations[0].quantity = null;
+  });
+  assert.equal(status(), 'Ready for the next Tally change or verified sale');
+  s.f.store.updateMarketplace((market) => {
+    const previous = market.changes[0];
+    previous.state = 'uncertain';
+    previous.stockRequestFinality = 'completed';
+    previous.message = 'Flipkart accepted the update. Stockbridge will check again automatically.';
+  });
+  assert.match(status(), /Flipkart accepted the update/);
+  s.f.store.updateMarketplace((market) => {
+    delete market.changes[0].stockRequestFinality;
   });
   assert.match(status(), /previous update result/);
 });
@@ -1007,8 +1021,8 @@ test('reviewed Inventory publication sends only the captured destination, confir
   assert.equal(sent.rows[0].status, 'confirmed');
   assert.deepEqual(
     s.f.listingReadStatusChecks,
-    [true, false],
-    'the Inventory preflight requires current listing status',
+    [true, true],
+    'the Inventory preflight and stock readback require fresh, validated listing details',
   );
   assert.deepEqual(
     s.f.writes.map((write) => write.quantity),
@@ -1348,6 +1362,19 @@ test('a sale changing both the calculated and remote quantities offers the verif
   }
 });
 
+test('a missing live quantity cannot erase a known Flipkart stock change after review', async (t) => {
+  const s = await mappedInventory(t);
+  const review = s.prepare();
+  assert.deepEqual([review.rows[0].observed, review.rows[0].quantity], [5, 7]);
+  s.remote.locations[0].quantity = 3;
+  await s.f.service.refresh(s.account.id);
+  s.remote.locations[0].quantity = null;
+  const [result] = (await s.service.publish(review.id)).rows;
+  assert.equal(result.status, 'blocked');
+  assert.match(result.message, /listing changed/i);
+  assert.deepEqual(s.f.writes, []);
+});
+
 test('an unchanged calculation cannot refill remotely changed stock or publish without fresh order evidence', async (t) => {
   const s = await mappedInventory(t);
   const review = s.prepare();
@@ -1412,6 +1439,262 @@ test('restocking from four to six publishes five until the Flipkart order is bil
     s.service.snapshot().listings.find((row) => row.id === s.listing.id)!.syncPendingItemVersion,
     null,
   );
+});
+
+function recordMappedSale(s: Awaited<ReturnType<typeof mappedInventory>>, quantity = 1) {
+  s.orders.push({
+    orderItemId: 'sale-line',
+    orderId: 'sale',
+    invoiceNumber: null,
+    listingId: s.remote.id,
+    sku: s.remote.sku,
+    locationId: s.listing.location,
+    quantity,
+    orderDate: new Date().toISOString(),
+  });
+}
+
+test('Tally sync retries a missing Flipkart quantity once and uses the available pack count', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 10, packSize: 1, tyreFloor: false });
+  s.service.automation(s.item.companyId, true);
+  s.setPhysical(9);
+  recordMappedSale(s);
+  s.remote.locations[0].quantity = null;
+  s.f.transportCalls.length = 0;
+  await s.service.refresh();
+  assert.deepEqual(s.f.transportCalls, ['getListing', 'getListing', 'updateStock', 'getListing']);
+  assert.deepEqual(s.f.listingReadStatusChecks.slice(-3, -1), [true, true]);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [8],
+  );
+  assert.equal(s.f.store.readMarketplace().changes[0].state, 'confirmed');
+});
+
+test('a zero Tally target can be sent on the first verified listing read with no quantity', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 0, coverage: false });
+  s.remote.locations[0].quantity = null;
+  await s.f.service.refresh(s.account.id);
+  s.service.automation(s.item.companyId, true);
+  s.f.transportCalls.length = 0;
+  await s.service.refresh();
+  assert.deepEqual(s.f.transportCalls, ['getListing', 'updateStock', 'getListing']);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [0],
+  );
+});
+
+test('Tally sync includes a sale first reported during the second listing check', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 1, tyreFloor: false });
+  s.service.automation(s.item.companyId, true);
+  s.remote.locations[0].quantity = null;
+  s.f.onNextRead(() => s.f.onNextRead(() => recordMappedSale(s)));
+  s.f.transportCalls.length = 0;
+  await s.service.refresh();
+  assert.deepEqual(s.f.transportCalls, ['getListing', 'getListing', 'updateStock', 'getListing']);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [7],
+  );
+  assert.equal(s.f.store.readMarketplace().changes[0].state, 'confirmed');
+});
+
+test('a second listing read already matching the available stock completes Tally work without a write', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 1, tyreFloor: false });
+  s.service.automation(s.item.companyId, true);
+  s.remote.locations[0].quantity = null;
+  s.f.onNextRead(() =>
+    s.f.onNextRead(() => {
+      s.remote.locations[0].quantity = 8;
+    }),
+  );
+  s.f.transportCalls.length = 0;
+  await s.service.refresh();
+  const row = s.service.snapshot().listings.find((entry) => entry.id === s.listing.id)!;
+  assert.equal(row.syncPendingItemVersion, null);
+  assert.equal(row.observed, 8);
+  assert.deepEqual(s.f.transportCalls, ['getListing', 'getListing']);
+  assert.deepEqual(s.f.store.readMarketplace().changes, []);
+});
+
+test('an unavailable listing read keeps Tally work queued until its destination can be verified', async (t) => {
+  for (const failFirstRead of [true, false]) {
+    await t.test(failFirstRead ? 'first read fails' : 'retry fails', async (t) => {
+      const s = await mappedInventory(t);
+      s.service.automation(s.item.companyId, true);
+      s.remote.locations[0].quantity = null;
+      if (failFirstRead) s.f.setFailRead(true);
+      else s.f.onNextRead(() => s.f.setFailRead(true));
+      s.f.transportCalls.length = 0;
+      await s.service.refresh();
+      assert.deepEqual(
+        s.f.transportCalls,
+        failFirstRead ? ['getListing'] : ['getListing', 'getListing'],
+      );
+      assert.deepEqual(s.f.store.readMarketplace().changes, []);
+      const row = s.service.snapshot().listings.find((entry) => entry.id === s.listing.id)!;
+      assert.ok(row.syncPendingItemVersion);
+      assert.match(row.automationStatus!, /waiting for Flipkart listing details/i);
+      assert.match(row.automationStatus!, /automatic stock check will retry/i);
+      s.f.setFailRead(false);
+      await s.service.refresh();
+      assert.deepEqual(
+        s.f.writes.map((write) => write.quantity),
+        [7],
+      );
+    });
+  }
+});
+
+test('a missing quantity never excuses a changed listing, pickup status or package count on retry', async (t) => {
+  const changes: Record<string, (remote: MarketplaceListing) => void> = {
+    'different product': (remote) => {
+      remote.productId = 'another-product';
+    },
+    'inactive listing': (remote) => {
+      remote.status = 'INACTIVE';
+    },
+    'removed pickup': (remote) => {
+      remote.locations.shift();
+    },
+    'disabled pickup': (remote) => {
+      remote.locations[0].status = 'DISABLED';
+    },
+    'changed Set of': (remote) => {
+      remote.packageCount = 3;
+    },
+  };
+  for (const [description, change] of Object.entries(changes)) {
+    await t.test(description, async (t) => {
+      const s = await mappedInventory(t, 'packages');
+      s.service.automation(s.item.companyId, true);
+      s.remote.locations[0].quantity = null;
+      s.f.onNextRead(() => s.f.onNextRead(() => change(s.remote)));
+      s.f.transportCalls.length = 0;
+      await s.service.refresh();
+      assert.deepEqual(s.f.transportCalls, ['getListing', 'getListing']);
+      assert.deepEqual(s.f.store.readMarketplace().changes, []);
+    });
+  }
+});
+
+test('a sale after eight were sent checks the new target of seven and avoids a duplicate write', async (t) => {
+  for (const observed of [8, 7]) {
+    await t.test(`Flipkart now reports ${observed}`, async (t) => {
+      const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 1, tyreFloor: false });
+      s.service.automation(s.item.companyId, true);
+      s.remote.locations[0].quantity = null;
+      await s.service.refresh();
+      assert.equal(s.remote.locations[0].quantity, 8);
+      recordMappedSale(s);
+      s.remote.locations[0].quantity = observed;
+      await s.service.refresh();
+      await s.service.refresh();
+      assert.equal(s.remote.locations[0].quantity, 7);
+      assert.deepEqual(
+        s.f.writes.map((write) => write.quantity),
+        observed === 8 ? [8, 7] : [8],
+      );
+    });
+  }
+});
+
+test('a sale alone waits for a known quantity even at zero and never raises lower Flipkart stock', async (t) => {
+  for (const sold of [1, 8]) {
+    await t.test(`${sold} sold`, async (t) => {
+      const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 1, tyreFloor: false });
+      s.service.automation(s.item.companyId, true);
+      await s.service.refresh();
+      s.remote.locations[0].quantity = null;
+      await s.f.service.refresh(s.account.id);
+      recordMappedSale(s, sold);
+      await s.service.refresh();
+      const row = () => s.service.snapshot().listings.find((entry) => entry.id === s.listing.id)!;
+      assert.equal(row().syncPendingItemVersion, null);
+      assert.ok(row().orderSyncPending);
+      assert.deepEqual(
+        s.f.writes.map((write) => write.quantity),
+        [8],
+      );
+      // Recover from a missing catalogue quantity on the next pending check.
+      s.remote.locations[0].quantity = 3;
+      await s.service.refresh();
+      assert.equal(row().orderSyncPending ?? null, null);
+      assert.equal(row().observed, sold === 8 ? 0 : 3);
+      assert.deepEqual(
+        s.f.writes.map((write) => write.quantity),
+        sold === 8 ? [8, 0] : [8],
+      );
+    });
+  }
+});
+
+test('a sale first reported during the second listing check needs approval of the new reviewed quantity', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 1, tyreFloor: false });
+  const { companyId } = s.item;
+  const ids = [s.listing.id];
+  s.remote.locations[0].quantity = null;
+  await s.f.service.refresh(s.account.id);
+  await s.service.calculateAvailable(companyId, ids);
+  const first = s.service.review(companyId, ids);
+  assert.deepEqual([first.rows[0].quantity, first.rows[0].problem], [8, null]);
+  s.f.onNextRead(() => s.f.onNextRead(() => recordMappedSale(s)));
+  s.f.transportCalls.length = 0;
+  const [changed] = (await s.service.publish(first.id)).rows;
+  assert.deepEqual([changed.status, changed.latestQuantity], ['blocked', 7], changed.message);
+  assert.deepEqual(s.f.transportCalls, ['getListing', 'getListing']);
+  assert.equal(s.f.writes.length, 0);
+  const renewed = s.service.review(companyId, ids);
+  assert.deepEqual([renewed.rows[0].quantity, renewed.rows[0].problem], [7, null]);
+  s.f.transportCalls.length = 0;
+  const [accepted] = (await s.service.publish(renewed.id)).rows;
+  assert.equal(accepted.status, 'confirmed', accepted.message);
+  assert.deepEqual(s.f.transportCalls, ['getListing', 'getListing', 'updateStock', 'getListing']);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [7],
+  );
+});
+
+test('a calculated review stays eligible if a later catalogue import omits only the quantity', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 1, tyreFloor: false });
+  const { companyId } = s.item;
+  const ids = [s.listing.id];
+  await s.service.calculateAvailable(companyId, ids);
+  const review = s.service.review(companyId, ids);
+  assert.deepEqual([review.rows[0].observed, review.rows[0].quantity], [5, 8]);
+  s.remote.locations[0].quantity = null;
+  await s.f.service.refresh(s.account.id);
+  const [result] = (await s.service.publish(review.id)).rows;
+  assert.equal(result.status, 'confirmed', result.message);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [8],
+  );
+});
+
+test('missing marketplace stock cannot authorize a manual Inventory change or a calculated resume', async (t) => {
+  for (const resume of [false, true]) {
+    await t.test(resume ? 'resume' : 'manual change', async (t) => {
+      const s = await mappedInventory(t);
+      const { companyId } = s.item;
+      const ids = [s.listing.id];
+      if (resume) {
+        await s.service.pause(companyId, ids, true);
+        await s.service.calculateAvailable(companyId, ids);
+      } else s.service.edit(companyId, s.listing.id, 4);
+      const review = s.service.review(companyId, ids);
+      s.remote.locations[0].quantity = null;
+      const [result] = (await s.service.publish(review.id)).rows;
+      assert.equal(result.status, 'blocked', result.message);
+      assert.deepEqual(s.f.writes, []);
+      assert.equal(
+        s.service.snapshot().listings.find((row) => row.id === s.listing.id)!.paused,
+        resume,
+      );
+    });
+  }
 });
 
 test('the Tally poll publishes a healthy company while its peer fails and blocks a reviewed write after a company failure', async (t) => {
@@ -3569,4 +3852,215 @@ test('a simultaneous Flipkart stock and package-count change cannot carry a revi
   assert.equal(result.rows[0].status, 'blocked', result.rows[0].message);
   assert.equal(s.service.snapshot().listings.find((row) => row.id === s.listing.id)?.paused, true);
   assert.deepEqual(s.f.writes, []);
+});
+
+test('the scheduled stock check confirms an acknowledged update after restart with company sync off', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  f.setFailWrite('lost-readback');
+  const sent = await f.stock(account.id, 2);
+  assert.equal(sent.change.stockRequestFinality, 'completed');
+  assert.equal(sent.waitingForStockReadback, true);
+  assert.match(sent.change.message, /accepted the update to 2/i);
+  f.store.updateMarketplace((market) => {
+    market.changes[0].state = 'checking';
+  });
+  await f.restart();
+  const now = Date.now() + 30_000;
+  f.setFailRead(false);
+  const before = f.transportCalls.length;
+  await f.service.recheckStockSubmissions(now);
+  assert.equal(f.transportCalls.length, before, 'seller ownership must be verified after restart');
+  const timers = new Map<number, () => void>();
+  const running = new InventoryService(f.store, {
+    marketplaces: f.service,
+    timers: {
+      now: () => now,
+      schedule(callback, delay) {
+        timers.set(delay, callback);
+        return () => timers.delete(delay);
+      },
+    },
+  });
+  running.start();
+  try {
+    await running.idle();
+    assert.equal(
+      f.store.readMarketplace().changes[0].state,
+      'uncertain',
+      'catalogue import alone does not confirm',
+    );
+    timers.get(30_000)!();
+    await running.idle();
+    const checked = f.store.readMarketplace().changes[0];
+    assert.equal(checked.id, sent.change.id);
+    assert.equal(checked.state, 'confirmed');
+    assert.deepEqual(f.transportCalls.slice(before), ['listListings', 'getListing']);
+    assert.equal(f.writes.length, 1);
+  } finally {
+    running.stop();
+    await running.idle();
+  }
+});
+
+test('conflicting stock is recorded without replay and unchanged rechecks preserve a recovery review', async (t) => {
+  const s = await mappedInventory(t);
+  s.f.setFailWrite('lost-readback');
+  const sent = await s.f.stock(s.account.id, 2);
+  s.f.setFailRead(false);
+  s.remote.locations[0].quantity = 1;
+  const now = Date.now() + 30_000;
+  await s.f.service.recheckStockSubmissions(now);
+  const change = s.f.store.readMarketplace().changes[0];
+  assert.equal(change.state, 'uncertain');
+  assert.match(change.message, /accepted the update to 2.*found 1/i);
+  assert.equal(s.f.listing(s.account.id).locations[0].quantity, 1);
+  const activity = s.f.store.read().activity.length;
+  const version = s.f.listing(s.account.id).version;
+  const reads = s.f.transportCalls.length;
+  await s.f.service.recheckStockSubmissions(now + 29_999);
+  assert.equal(s.f.transportCalls.length, reads);
+  await s.f.service.recheckStockSubmissions(now + 30_000);
+  assert.equal(s.f.transportCalls.length, reads + 1);
+  assert.equal(s.f.listing(s.account.id).version, version);
+  assert.equal(s.f.store.read().activity.length, activity);
+  assert.equal(s.f.store.readMarketplace().changes[0].updatedAt, change.updatedAt);
+  s.remote.locations[0].quantity = 2;
+  await s.f.service.recheckStockSubmissions(now + 89_999);
+  assert.equal(s.f.store.readMarketplace().changes[0].state, 'uncertain');
+  await s.f.service.recheckStockSubmissions(now + 90_000);
+  assert.equal(s.f.store.readMarketplace().changes[0].state, 'confirmed');
+  assert.equal(s.f.store.readMarketplace().changes[0].id, sent.change.id);
+  assert.deepEqual(
+    s.f.writes.map((row) => row.quantity),
+    [2],
+  );
+  assert.equal(s.f.store.read().listings.find((row) => row.id === s.listing.id)!.paused, true);
+});
+
+test('matching stock cannot settle a lost submission reply or a known unsent request', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  f.setFailWrite('after');
+  const sent = await f.stock(account.id, 2);
+  assert.equal(sent.change.stockRequestFinality, undefined);
+  assert.equal(sent.waitingForStockReadback, undefined);
+  await f.restart();
+  f.setFailRead(false);
+  await f.service.refresh(account.id);
+  const now = Date.now() + 30_000;
+  const before = f.transportCalls.length;
+  await f.service.recheckStockSubmissions(now);
+  assert.equal(f.transportCalls.length, before + 1);
+  assert.equal(f.listing(account.id).locations[0].quantity, 2);
+  assert.equal(f.store.readMarketplace().changes[0].state, 'uncertain');
+  assert.match(f.store.readMarketplace().changes[0].message, /may still apply/i);
+  await assert.rejects(f.stock(account.id, 3), /previous update/);
+  f.store.updateMarketplace((market) => {
+    market.changes[0].stockRequestFinality = 'not-sent';
+  });
+  await f.service.recheckStockSubmissions(now + 60_000);
+  assert.equal(f.transportCalls.length, before + 1);
+  const manual = await f.service.reconcile({ accountId: account.id, changeId: sent.change.id });
+  assert.equal(manual.change.state, 'uncertain');
+  assert.match(manual.change.message, /never sent/);
+  assert.equal(f.writes.length, 1);
+});
+
+test('a bounded readback pass reaches later listings even while earlier reads remain unresolved', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  const source = f.remote.get('seller-a')![0];
+  const rows = Array.from({ length: 6 }, (_, index) => ({
+    ...structuredClone(source),
+    id: 'listing-' + index,
+    sku: 'SKU-' + index,
+    productId: 'product-' + index,
+  }));
+  f.remote.get('seller-a')!.push(...rows);
+  await f.service.refresh(account.id);
+  const now = Date.now();
+  f.store.updateMarketplace((market) => {
+    for (const [i, row] of rows.entries()) {
+      const at = new Date(now - 6000 + i * 1000).toISOString();
+      market.changes.push({
+        id: 'write-' + i,
+        accountId: account.id,
+        listingId: row.id,
+        sku: row.sku,
+        state: 'uncertain',
+        stockRequestFinality: 'completed',
+        edit: {
+          kind: 'stock',
+          quantity: i < 4 ? 4 : 5,
+          locationId: 'warehouse-a',
+          automation: 'once',
+        },
+        createdAt: at,
+        updatedAt: at,
+        message: 'Awaiting readback.',
+      });
+    }
+  });
+  const before = f.transportCalls.length;
+  await f.service.recheckStockSubmissions(now);
+  assert.equal(f.transportCalls.length, before + 4);
+  assert.ok(f.store.readMarketplace().changes.every((change) => change.state === 'uncertain'));
+  await f.service.recheckStockSubmissions(now + 30_000);
+  assert.equal(f.transportCalls.length, before + 8);
+  assert.deepEqual(
+    f.store
+      .readMarketplace()
+      .changes.filter((change) => change.state === 'confirmed')
+      .map((change) => change.sku),
+    ['SKU-4', 'SKU-5'],
+  );
+  assert.deepEqual(f.writes, []);
+});
+
+test('invalidating the seller during background readback discards a matching quantity', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  f.setFailWrite('lost-readback');
+  await f.stock(account.id, 2);
+  f.setFailRead(false);
+  f.onNextRead(() => f.service.invalidate(account.id));
+  await f.service.recheckStockSubmissions(Date.now());
+  assert.equal(f.listing(account.id).locations[0].quantity, 5);
+  assert.equal(f.store.readMarketplace().changes[0].state, 'uncertain');
+  assert.equal(f.writes.length, 1);
+});
+
+test('stock readback distinguishes malformed details and missing or unverified pickups from a missing quantity', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  f.setFailWrite('lost-readback');
+  const original = await f.stock(account.id, 2);
+  f.setFailRead(false);
+  const current = f.remote.get('seller-a')![0];
+  const pickup = current.locations[0];
+  const check = () => f.service.reconcile({ accountId: account.id, changeId: original.change.id });
+  f.onNextRead(() => {
+    throw new FlipkartListingError(
+      'Flipkart returned incomplete or inconsistent listing data. Refresh again before editing.',
+    );
+  });
+  const invalid = await check();
+  assert.match(invalid.change.message, /inconsistent listing data/);
+  assert.equal(invalid.waitingForStockReadback, undefined);
+  current.locations = current.locations.filter((location) => location.id !== pickup.id);
+  const missing = await check();
+  assert.match(missing.change.message, /did not return pickup warehouse-a/);
+  assert.equal(missing.waitingForStockReadback, undefined);
+  current.locations.push({ ...pickup, status: 'UNKNOWN' });
+  const unverified = await check();
+  assert.equal(unverified.change.state, 'uncertain');
+  assert.match(unverified.change.message, /did not verify the status/);
+  assert.equal(unverified.waitingForStockReadback, undefined);
+  Object.assign(current.locations.at(-1)!, { status: 'ENABLED', quantity: null });
+  const omitted = await check();
+  assert.equal(omitted.change.state, 'uncertain');
+  assert.equal(omitted.waitingForStockReadback, true);
+  assert.ok(f.listingReadStatusChecks.slice(1).every(Boolean));
+  assert.equal(f.writes.length, 1);
 });

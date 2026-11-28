@@ -1752,7 +1752,7 @@ test('mixed stock reviews the difference, an unknown observation and an explicit
   const unknownRow = within(
     screen.getByRole('checkbox', { name: 'Select ' + unknown.sku }).closest('tr')!,
   );
-  assert.ok(unknownRow.getByText('Needs a Flipkart stock check'));
+  assert.ok(unknownRow.getByText('Publish will check Flipkart stock'));
   fireEvent.click(screen.getByRole('button', { name: /Review (changes|ready drafts)/ }));
   const dialog = within(await screen.findByRole('dialog', { name: 'Review proposed stock' }));
   assert.equal(dialog.queryByText(matched.sku), null);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   FlipkartListingError,
+  FlipkartListingReadUnavailable,
   FlipkartListingsClient,
 } from '../../src/adapters/flipkart-listings.js';
 import type { MarketplaceListing } from '../../src/shared/marketplace-contracts.js';
@@ -452,6 +453,19 @@ test('missing and invalid numeric observations remain unknown, and pending inven
   }
 });
 
+test('a current stock check distinguishes an omitted quantity from an invalid inventory field', async () => {
+  const check = (inventory: unknown) =>
+    clientForDetails({
+      ...detail(),
+      locations: [{ id: 'warehouse-1', status: 'ENABLED', inventory, pending_inventory: 12 }],
+    }).getListing(token, listing, { requireCurrentStatus: true });
+  for (const absent of [null, undefined])
+    assert.equal((await check(absent)).locations[0].quantity, null);
+  assert.equal((await check(0)).locations[0].quantity, 0);
+  for (const invalid of ['', '7', -1, 1.5, 2_147_483_648, {}, false])
+    await assert.rejects(check(invalid), /invalid stock quantity/);
+});
+
 test('details reject changed identities, unavailable SKUs and duplicate locations', async () => {
   for (const changes of [
     { listing_id: 'other-listing' },
@@ -657,7 +671,13 @@ test('HTTP and network errors are sanitized and distinguish uncertain writes fro
     const client = new FlipkartListingsClient({
       request: async () => new Response(`private-upstream ${token}`, { status }),
     });
-    await assert.rejects(client.getListing(token, listing), safeError(false));
+    await assert.rejects(client.getListing(token, listing), (error) => {
+      assert.equal(
+        error instanceof FlipkartListingReadUnavailable,
+        [408, 429, 500, 503].includes(status),
+      );
+      return safeError(false)(error);
+    });
     await assert.rejects(
       client.updatePrice(token, listing, 2000, 1800),
       safeError(status >= 500 || status === 408 || status < 400),

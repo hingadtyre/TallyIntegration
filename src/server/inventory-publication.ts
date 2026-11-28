@@ -5,6 +5,15 @@ import { desiredStock, isStaleProposal, requireStockSource } from './proposals.j
 import { InputError } from './validation.js';
 import { hasConfirmedPickup } from './marketplace-catalog.js';
 
+export class WaitingForListingStock extends InputError {
+  constructor() {
+    super(
+      'Waiting for Flipkart to report current stock at this pickup. The next automatic stock check will retry.',
+      409,
+    );
+  }
+}
+
 /** The review's destination and policy stay fixed while physical stock and reservations move. */
 export interface CalculatedReview extends Pick<
   Listing,
@@ -41,6 +50,7 @@ export function inventoryTarget(
   intent: InventoryIntent,
   marketplace: MarketplaceListing,
   availableUnits?: number,
+  deferOrderOnlyLimit = false,
 ): { listing: Listing; quantity: number } {
   const listing = state.listings.find((row) => row.id === intent.listingId);
   if (
@@ -129,13 +139,22 @@ export function inventoryTarget(
       409,
     );
   if (intent.orderOnly) {
-    const observed = marketplace.locations.find((loc) => loc.id === listing.location)?.quantity;
-    if (observed == null)
-      throw new InputError(
-        'Refresh the current marketplace stock before checking a shared sale.',
-        409,
-      );
-    quantity = Math.min(quantity, observed);
+    const pickup = marketplace.locations.find((loc) => loc.id === listing.location);
+    const observed = pickup?.quantity;
+    if (observed != null) quantity = Math.min(quantity, observed);
+    else if (!deferOrderOnlyLimit) {
+      if (pickup?.status !== 'ENABLED')
+        throw new InputError(
+          'Refresh the listing to verify the pickup location for this shared sale.',
+          409,
+        );
+      if (listing.packSource === 'packages' && marketplace.packageCount !== listing.packSize)
+        throw new InputError(
+          'Reported package count changed or is unavailable. Review Set of before publishing.',
+          409,
+        );
+      throw new WaitingForListingStock();
+    }
   }
   if (!intent.calculatedReview && draft && !draft.edited && availableUnits !== undefined) {
     const availableQuantity = desiredStock(state, listing, 'current', availableUnits);

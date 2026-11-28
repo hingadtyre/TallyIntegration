@@ -793,6 +793,13 @@ for (const [finality, calculated] of [
     );
     render(<MarketplacesScreen mode="live" onOpenInventory={() => {}} />);
     await openListings();
+    assert.ok(
+      screen.getByText(
+        finality === 'completed'
+          ? 'Submitted · awaiting stock confirmation'
+          : 'Stock update was not sent',
+      ),
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Review current stock' }));
     const dialog = screen.getByRole('dialog', { name: 'Review current stock' });
     const approval = await within(dialog).findByRole('button', {
@@ -845,8 +852,65 @@ test('an uncertain stock request with unknown finality leaves recovery unavailab
   render(<MarketplacesScreen mode="live" onOpenInventory={() => {}} />);
   await openListings();
   assert.ok(screen.getByText(/Flipkart could still apply the earlier stock update/));
+  assert.ok(screen.getByText('Submission uncertain'));
   assert.ok(screen.getByRole('button', { name: 'Check result' }));
   assert.equal(screen.queryByRole('button', { name: 'Review current stock' }), null);
+});
+
+test('an open stock editor picks up background confirmation from saved listings without another submission', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const reading = pendingResponse();
+  let listingReads = 0;
+  let submissions = 0;
+  let saved!: MarketplaceApplyResult;
+  t.mock.method(globalThis, 'fetch', async (url: string, options?: RequestInit) => {
+    if (url === '/api/marketplaces/apply') {
+      submissions++;
+      saved = result(JSON.parse(String(options?.body)) as MarketplaceApplyInput, 'uncertain');
+      saved.change.stockRequestFinality = 'completed';
+      saved.listing.locations[0].quantity = null;
+      return response(saved);
+    }
+    if (url.startsWith('/api/marketplaces/listings?') && ++listingReads > 1) return reading.promise;
+    return baseResponse(url);
+  });
+  render(<MarketplacesScreen mode="live" onOpenInventory={() => {}} />);
+  await openListings();
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Edit stock for SKU-seller-a at warehouse-1' }),
+  );
+  const dialog = screen.getByRole('dialog', { name: 'Edit stock' });
+  fireEvent.change(within(dialog).getByLabelText('Stock'), { target: { value: '6' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }));
+  await within(dialog).findByText('Submitted · awaiting stock confirmation');
+  await act(async () => t.mock.timers.tick(15_000));
+  await act(async () => t.mock.timers.tick(15_000));
+  assert.equal(listingReads, 2);
+  saved.listing.locations[0].quantity = 6;
+  await act(async () =>
+    reading.resolve(
+      response({
+        ...page(saved.listing),
+        changes: [
+          {
+            ...saved.change,
+            state: 'confirmed',
+            updatedAt: '2026-11-18T11:01:00Z',
+            message: 'Fresh stock confirmed.',
+          },
+        ],
+      }),
+    ),
+  );
+  assert.ok(within(dialog).getByText('Updated'));
+  assert.equal(
+    within(dialog).getByText('Current observed stock:').textContent,
+    'Current observed stock: 6',
+  );
+  assert.equal((within(dialog).getByLabelText('Stock') as HTMLInputElement).value, '6');
+  await act(async () => t.mock.timers.tick(30_000));
+  assert.equal(listingReads, 2);
+  assert.equal(submissions, 1);
 });
 
 test('an uncertain stock edit opens recovery from its editor and stale approval needs a new review', async (t) => {

@@ -19,7 +19,7 @@ import { MarketplaceAccountForm } from './MarketplaceAccountForm.js';
 import { MarketplaceStockRecovery, StockRecoveryAction } from './MarketplaceStockRecovery.js';
 import {
   MarketplaceListingEditor,
-  changeLabels,
+  changeLabel,
   type MarketplaceEditorTarget,
 } from './MarketplaceListingEditor.js';
 
@@ -372,6 +372,8 @@ function MarketplaceListings({
       ? failure.message
       : undefined;
   const [revision, setRevision] = useState(0);
+  const [resultRevision, setResultRevision] = useState(0);
+  const lastResultRevision = useRef(0);
   const [editor, setEditor] = useState<MarketplaceEditorTarget | null>(null);
   const [recovery, setRecovery] = useState<MarketplaceChange | null>(null);
   const [pendingListings, setPendingListings] = useState<string[]>([]);
@@ -396,8 +398,10 @@ function MarketplaceListings({
   useEffect(() => {
     const controller = new AbortController();
     const generation = ++request.current;
+    const checkingSavedResults = resultRevision !== lastResultRevision.current;
+    lastResultRevision.current = resultRevision;
     readInFlight.current = true;
-    setReadError('');
+    if (!checkingSavedResults) setReadError('');
     void marketplaceApi
       .listings(account.id, query.search, query.status, query.page, controller.signal)
       .then((result) => {
@@ -409,11 +413,11 @@ function MarketplaceListings({
           }
           setData(result);
           setLoadedRevision(importRevision);
-          setRowErrors({});
+          if (!checkingSavedResults) setRowErrors({});
         }
       })
       .catch((failure: unknown) => {
-        if (!controller.signal.aborted && generation === request.current)
+        if (!checkingSavedResults && !controller.signal.aborted && generation === request.current)
           setReadError(errorMessage(failure));
       })
       .finally(() => {
@@ -421,7 +425,24 @@ function MarketplaceListings({
           readInFlight.current = false;
       });
     return () => controller.abort();
-  }, [account.id, query, revision, importRevision]);
+  }, [account.id, query, revision, importRevision, resultRevision]);
+  const awaitingStock =
+    !demo &&
+    data?.changes.some(
+      (change) =>
+        change.edit.kind === 'stock' &&
+        change.stockRequestFinality === 'completed' &&
+        (change.state === 'checking' || change.state === 'uncertain') &&
+        data.listings.some((listing) => listing.id === change.listingId),
+    );
+  useEffect(() => {
+    if (!awaitingStock || pendingListings.length) return;
+    // This endpoint reads the workspace. The server schedules the Flipkart check.
+    const timer = setInterval(() => {
+      if (!readInFlight.current) setResultRevision((value) => value + 1);
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [awaitingStock, pendingListings.length]);
   function browse(next: typeof query) {
     // A different filter or page must not show rows from the previous selection.
     setData(null);
@@ -680,6 +701,8 @@ function MarketplaceListings({
       {editor && (
         <MarketplaceListingEditor
           account={account}
+          savedChanges={data?.changes}
+          savedListing={data?.listings.find((listing) => listing.id === editor.listing.id)}
           target={editor}
           demo={demo}
           onResult={applyResult}
@@ -818,7 +841,7 @@ function MarketplaceListingRow({
         )}
         {latest && !pending && (
           <div className={`marketplace-result result-${latest.state}`} role="status">
-            <strong>{changeLabels[latest.state]}</strong>
+            <strong>{changeLabel(latest)}</strong>
             <span>{latest.message}</span>
             {unresolved && (
               <>
