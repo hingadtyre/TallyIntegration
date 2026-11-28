@@ -24,6 +24,7 @@ import { close, listen, serverFixture } from '../support/server-fixture.js';
 import { App } from '../../src/client/App.js';
 import { useInventoryReservations } from '../../src/client/screens/InventoryReservations.js';
 import { reservationCheckMaxAgeMs } from '../../src/shared/contracts.js';
+import { startTrackingMessage } from '../../src/shared/stock-coverage.js';
 
 const disconnectedFlipkart: FlipkartConnectionStatus = {
   state: 'not-configured',
@@ -1848,6 +1849,41 @@ test('Calculate replaces only filtered zero drafts, and Publish resumes only the
   );
 });
 
+test('Calculate groups blocked listings by reason and keeps their saved drafts out of Review', async (t) => {
+  await using workspace = await openStockInventory(t, [3, 3, 3, 3, 3]);
+  const { listings, store } = workspace;
+  fireEvent.click(await screen.findByRole('button', { name: /Set to zero/ }));
+  await screen.findByText(/Zero-stock drafts saved/);
+  assert.ok(!screen.getByRole<HTMLButtonElement>('button', { name: /Review changes/ }).disabled);
+  store.update((state) => {
+    for (const row of state.listings.slice(0, 4)) row.orderProposalPending = true;
+    state.listings[4].verified = false;
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Calculate' }));
+  const results = within(await screen.findByRole('region', { name: 'Calculation results' }));
+  const setOfReason = 'Verify the mapping and pack size first.';
+  assert.ok(results.getByText('0 drafts ready · 5 listings need attention'));
+  assert.ok(results.getByText(startTrackingMessage));
+  assert.ok(results.getByText(setOfReason));
+  for (const listing of listings) assert.ok(!results.queryByText(new RegExp(listing.sku)));
+  assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: /Review changes/ }).disabled);
+  assert.ok(results.getByRole('button', { name: 'Show 1 affected listing' }));
+
+  fireEvent.click(results.getByRole('button', { name: 'Show 4 affected listings' }));
+  assert.ok(results.getByText(startTrackingMessage));
+  for (const listing of listings.slice(0, 4)) {
+    assert.ok(results.getByText(new RegExp(listing.sku)));
+  }
+  assert.ok(!results.queryByText(new RegExp(listings[4].sku)));
+  fireEvent.click(results.getByRole('button', { name: 'Hide 4 affected listings' }));
+  assert.ok(results.getByRole('button', { name: 'Show 4 affected listings' }));
+  for (const listing of listings) assert.ok(!results.queryByText(new RegExp(listing.sku)));
+  assert.ok(results.getByText(startTrackingMessage));
+  assert.ok(results.getByText(setOfReason));
+  assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: /Review changes/ }).disabled);
+});
+
 test('a mixed calculation links to the affected Set of and reviews only the ready draft', async (t) => {
   const state = initialState('demo', 'unused');
   state.listings = state.listings.filter((l) => ['listing-1', 'listing-2'].includes(l.id));
@@ -1941,10 +1977,14 @@ test('a mixed calculation links to the affected Set of and reviews only the read
   render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: 'Calculate' }));
   await screen.findByText('1 draft ready · 1 listing needs Set of confirmation');
+  assert.ok(screen.getByText('Confirm the pack size.'));
+  assert.equal(screen.queryByRole('button', { name: /Fix Set of for/ }), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Show 1 affected listing' }));
   fireEvent.click(screen.getByRole('button', { name: /Fix Set of for/ }));
   const dialog = await screen.findByRole('dialog', { name: 'Edit Set of' });
   assert.ok(within(dialog).getByText(blocked.sku));
   fireEvent.click(within(dialog).getByRole('button', { name: /Cancel/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hide 1 affected listing' }));
   fireEvent.click(screen.getByRole('button', { name: /Review ready drafts/ }));
   await screen.findByRole('dialog', { name: 'Review proposed stock' });
   assert.deepEqual(reviews, [[ready.id]]);
@@ -1952,6 +1992,7 @@ test('a mixed calculation links to the affected Set of and reviews only the read
   await screen.findByRole('dialog', { name: 'Stock publication results' });
   fireEvent.click(screen.getByRole('button', { name: 'Back to inventory' }));
   await screen.findByText('0 drafts ready · 1 listing needs Set of confirmation');
+  fireEvent.click(screen.getByRole('button', { name: 'Show 1 affected listing' }));
   fireEvent.click(screen.getByRole('button', { name: /Fix Set of for/ }));
   const repair = await screen.findByRole('dialog', { name: 'Edit Set of' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: /I confirm the item/ }));

@@ -150,8 +150,9 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           paused listing resumes it, even if its stock already matches. A matching active listing
           needs no update. Discard clears that row’s saved proposal. Closing review keeps the other
           drafts. If the calculation changes before Publish, review the new quantity before sending
-          it. Other eligible listings can still publish. If Calculate reports a changed package
-          count, use Fix Set of on that listing or review the ready drafts.
+          it. Other eligible listings can still publish. Calculate groups blocked listings by
+          reason. Expand the affected listings to see their SKUs and pickup locations. For a changed
+          package count, choose Fix Set of beside the listing.
         </p>
         <p>
           For a Tally stock change or a reviewed calculation on an unpaused listing, Flipkart can
