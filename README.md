@@ -38,7 +38,7 @@ Stockbridge checks a tracked sale against Tally and creates the listing’s firs
 
 For Tally sync and reviewed calculated stock on an unpaused listing, Flipkart can verify the active listing and enabled pickup location while omitting its quantity. Stockbridge checks once more before sending a positive calculation. If only the quantity is still missing, it can send the verified number of packs. It can send a calculated zero after the first verified check. When the listing itself cannot be verified, automatic sync waits and checks again.
 
-In **Inventory**, choose a summary card to show all Tally stock items, mapped listings, low physical stock or saved proposals that still need review. Calculated matches remain visible under **Tally stock items**. The cards show totals for the current company or seller. Search, brand and pack filters narrow the chosen view. On narrow screens, inventory, marketplace listings and order-matching results show labelled fields beneath each entry.
+In **Inventory**, choose a summary card to show all Tally stock items, mapped listings, low physical stock or saved proposals that still need review. Calculated matches remain visible under **Tally stock items**. The cards show totals for the current company or seller. Search accepts words from the item name, listing title or SKU in any order. Brand and pack filters appear when saved values are available. On narrow screens, inventory, marketplace listings and order-matching results show labelled fields beneath each entry.
 
 The arrow beside a mapped listing’s SKU opens its public Flipkart product page in a new tab. Existing installations pick up these links on their next successful listing refresh.
 

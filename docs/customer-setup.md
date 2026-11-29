@@ -93,7 +93,7 @@ Complete this with your Tally administrator or Stockbridge provider during first
 
 A dash **-** means the quantity is unknown or unavailable, not zero. If a read fails, the last saved quantity can remain visible. Check the connection message and observation time before interpreting it as current stock. The app must not invent zero to hide a failed read.
 
-Brands are not extracted by the current live Tally reader. Brand filters become useful only when reliable brand information is available; a blank brand is not a missing stock item.
+The current live Tally import leaves brand blank on new items. Inventory shows **All brands** when the company has a saved brand. You can also search for a brand such as `CEAT` when it appears in the item name, listing title or SKU.
 
 ## Optional: verify seller-owned Flipkart API access
 
@@ -118,7 +118,9 @@ Credentials are protected for the current Windows user outside the database and 
 
 ### How imported listings relate to Inventory
 
-The four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check. Search, brand and pack filters also apply. Selected listings keep priority for bulk actions, even when hidden by another view. Use **Clear selection** to act on the current filtered listings.
+The four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check.
+
+Search accepts words in any order across a Tally item and an individual mapped listing. For example, `145/70R12 X3` finds SKU `145/70R12_X3_2_2`. **All pack sizes** appears when a mapped listing for the selected company and seller has a saved **Set of**. If the selected size disappears after a refresh or mapping change, Inventory clears that filter. Selected listings keep priority for bulk actions, even when hidden by another view. Use **Clear selection** to act on the current filtered listings.
 
 Under each Tally item, listings appear in ascending **Set of** order. The number shown is the package count you accepted or the Tally units per sale you entered. Listings with the same number are ordered by seller SKU, then pickup location. **Unknown** sizes appear last.
 

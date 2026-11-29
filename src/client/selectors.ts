@@ -44,7 +44,7 @@ export function inventoryGroups(
   filters: InventoryFilters,
   reviewDraftIds?: Set<string>,
 ): ItemGroup[] {
-  const query = filters.query.trim().toLocaleLowerCase();
+  const terms = filters.query.toLocaleLowerCase().match(/\S+/gu) ?? [];
   const drafts =
     filters.view === 'drafts' ? (reviewDraftIds ?? inventoryReviewDraftIds(state)) : null;
   const byItem = new Map<string, Listing[]>();
@@ -59,16 +59,16 @@ export function inventoryGroups(
     .filter((item) => filters.view !== 'low' || isLowStock(item))
     .filter((item) => !filters.brand || item.brand === filters.brand)
     .map((item) => {
-      const parentMatches =
-        !query ||
-        `${item.name} ${item.brand} ${item.externalId}`.toLocaleLowerCase().includes(query);
+      const itemText = `${item.name} ${item.brand} ${item.externalId}`.toLocaleLowerCase();
+      const remainingTerms = terms.filter((term) => !itemText.includes(term));
       const allChildren = byItem.get(item.id) ?? [];
-      const listings = allChildren.filter(
-        (listing) =>
-          (!drafts || drafts.has(listing.id)) &&
-          (!filters.pack || String(listing.packSize) === filters.pack) &&
-          (parentMatches || `${listing.sku} ${listing.title}`.toLocaleLowerCase().includes(query)),
-      );
+      const listings = allChildren.filter((listing) => {
+        if (drafts && !drafts.has(listing.id)) return false;
+        if (filters.pack && String(listing.packSize) !== filters.pack) return false;
+        if (remainingTerms.length === 0) return true;
+        const listingText = `${listing.sku} ${listing.title}`.toLocaleLowerCase();
+        return remainingTerms.every((term) => listingText.includes(term));
+      });
       return {
         item,
         listings,
@@ -77,7 +77,7 @@ export function inventoryGroups(
           (filters.view !== 'mapped' &&
             !drafts &&
             allChildren.length === 0 &&
-            parentMatches &&
+            remainingTerms.length === 0 &&
             !filters.pack),
       };
     })

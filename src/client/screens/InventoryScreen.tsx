@@ -197,7 +197,9 @@ export function InventoryScreen({
   const reviewIds = scope.filter((id) => reviewDraftIds.has(id) && !blockedIds.has(id));
   const scopedProposalCount = reviewIds.length;
   const draftCount = companyListings.filter((listing) => reviewDraftIds.has(listing.id)).length;
-  const brandOptions = [...new Set(companyItems.map((item) => item.brand).filter(Boolean))].sort();
+  const brandOptions = [
+    ...new Set(companyItems.map((item) => item.brand).filter((value) => value.trim().length > 0)),
+  ].sort();
   const packOptions = [
     ...new Set(
       companyListings
@@ -205,6 +207,9 @@ export function InventoryScreen({
         .filter((value): value is number => value !== null),
     ),
   ].sort((a, b) => a - b);
+  // A refresh or remapping can remove the selected option while Inventory is open.
+  if (brand && !brandOptions.includes(brand)) setBrand('');
+  if (pack && !packOptions.includes(Number(pack))) setPack('');
 
   async function openReview(ids: string[] = reviewIds, reviewCompanyId = companyId) {
     if (dirtyListings.length)
@@ -487,28 +492,32 @@ export function InventoryScreen({
               </button>
             )}
           </label>
-          <select
-            aria-label="Filter by brand"
-            value={brand}
-            onChange={(event) => setBrand(event.target.value)}
-          >
-            <option value="">All brands</option>
-            {brandOptions.map((value) => (
-              <option key={value}>{value}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by pack size"
-            value={pack}
-            onChange={(event) => setPack(event.target.value)}
-          >
-            <option value="">All pack sizes</option>
-            {packOptions.map((value) => (
-              <option key={value} value={value}>
-                Set of {value}
-              </option>
-            ))}
-          </select>
+          {brandOptions.length > 0 && (
+            <select
+              aria-label="Filter by brand"
+              value={brand}
+              onChange={(event) => setBrand(event.target.value)}
+            >
+              <option value="">All brands</option>
+              {brandOptions.map((value) => (
+                <option key={value}>{value}</option>
+              ))}
+            </select>
+          )}
+          {packOptions.length > 0 && (
+            <select
+              aria-label="Filter by pack size"
+              value={pack}
+              onChange={(event) => setPack(event.target.value)}
+            >
+              <option value="">All pack sizes</option>
+              {packOptions.map((value) => (
+                <option key={value} value={value}>
+                  Set of {value}
+                </option>
+              ))}
+            </select>
+          )}
           {(query || brand || pack) && (
             <button
               className="text-button"
@@ -599,7 +608,7 @@ export function InventoryScreen({
             <h3>No matching items</h3>
             <p>
               {view === 'all'
-                ? 'Try another name, brand or pack size.'
+                ? 'Try another search or clear your filters.'
                 : 'Try another inventory view or clear your filters.'}
             </p>
             <button

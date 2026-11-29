@@ -35,7 +35,7 @@ test('a selection whose mapping disappeared never falls back to all filtered lis
 
 test('search matches parent identity case-insensitively and excludes other companies', () => {
   const state = initialState('demo', 'unused');
-  const groups = inventoryGroups(state, { ...filters, query: '  cEaT mIlAzE  ' });
+  const groups = inventoryGroups(state, { ...filters, query: '  mIlAzE\t\tcEaT  ' });
   assert.deepEqual(
     groups.map((group) => group.item.id),
     ['item-a'],
@@ -45,6 +45,23 @@ test('search matches parent identity case-insensitively and excludes other compa
     ['listing-1', 'listing-2', 'listing-3', 'listing-4', 'listing-5'],
   );
   assert.deepEqual(inventoryGroups(state, { ...filters, query: 'no matching stock' }), []);
+});
+
+test('search matches terms across a Tally item and one mapped listing in any order', () => {
+  const state = initialState('demo', 'unused');
+  state.listings[1].sku = '145/70R12_X3_2_2';
+  state.listings[1].title = 'Twin pack';
+  for (const query of ['145/70R12 X3', '  tWiN   sample-a\tx3 145/70r12 ', '145/70R12_X3_2_2']) {
+    assert.deepEqual(actionScope(state, { ...filters, query }, []), ['listing-2']);
+  }
+  assert.deepEqual(actionScope(state, { ...filters, query: '145/70R12-X3-2-2' }, []), []);
+});
+
+test('search cannot combine terms from different listings mapped to the same Tally item', () => {
+  const state = initialState('demo', 'unused');
+  const search = { ...filters, query: 'SAMPLE-CEAT-1-1 SAMPLE-CEAT-2-2' };
+  assert.deepEqual(inventoryGroups(state, search), []);
+  assert.deepEqual(actionScope(state, search, []), []);
 });
 
 test('seller account scope excludes another account from both filtering and explicit selection', () => {
@@ -64,14 +81,15 @@ test('seller account scope excludes another account from both filtering and expl
 
 test('unmapped stock is searchable but does not match a listing pack filter', () => {
   const state = initialState('demo', 'unused');
-  const groups = inventoryGroups(state, { ...filters, query: 'Bridgestone' });
+  const search = { ...filters, query: 'sample-d  sturdo' };
+  const groups = inventoryGroups(state, search);
   assert.deepEqual(
     groups.map((group) => group.item.id),
     ['item-d'],
   );
   assert.deepEqual(groups[0].listings, []);
-  assert.deepEqual(actionScope(state, { ...filters, query: 'Bridgestone' }, []), []);
-  assert.deepEqual(inventoryGroups(state, { ...filters, query: 'Bridgestone', pack: '1' }), []);
+  assert.deepEqual(actionScope(state, search, []), []);
+  assert.deepEqual(inventoryGroups(state, { ...search, pack: '1' }), []);
 });
 
 test('summary views narrow filtered actions while an explicit selection keeps its scope', () => {

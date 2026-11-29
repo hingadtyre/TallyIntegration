@@ -801,6 +801,83 @@ test('returning to Inventory immediately loads an added account and its imported
   assert.ok(within(destination).getByText('warehouse-1'));
 });
 
+test('Inventory offers brands from the company and pack sizes from its selected seller’s mapped listings', async (t) => {
+  const state = initialState('demo', 'unused');
+  const [main, branch] = state.companies;
+  const otherSeller = { ...state.accounts[0], id: 'outlet', name: 'Outlet' };
+  state.accounts.push(otherSeller);
+  const listing = state.listings[0];
+  for (const item of state.items.filter((item) => item.companyId === main.id)) {
+    item.brand = item.id === listing.itemId ? '  ' : '';
+  }
+  state.listings = [
+    { ...listing, packSize: null },
+    { ...listing, id: 'unmapped', itemId: null, packSize: 3 },
+    { ...listing, id: 'outlet-listing', accountId: otherSeller.id, packSize: 4 },
+    state.listings.find((row) => row.sku === 'SAMPLE-BRANCH-1')!,
+  ];
+  t.mock.method(globalThis, 'fetch', async () => response(state));
+  render(<App />);
+
+  await screen.findByRole('checkbox', { name: 'Select ' + listing.sku });
+  assert.equal(screen.queryByLabelText('Filter by brand'), null);
+  assert.equal(screen.queryByLabelText('Filter by pack size'), null);
+  fireEvent.click(screen.getByRole('combobox', { name: 'Seller account' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart Outlet' }));
+  assert.equal(screen.queryByLabelText('Filter by brand'), null);
+  const packs = screen.getByLabelText<HTMLSelectElement>('Filter by pack size');
+  assert.deepEqual(
+    Array.from(packs.options, (option) => option.text),
+    ['All pack sizes', 'Set of 4'],
+  );
+
+  fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: branch.id } });
+  const brands = screen.getByLabelText<HTMLSelectElement>('Filter by brand');
+  assert.deepEqual(
+    Array.from(brands.options, (option) => option.text),
+    ['All brands', 'CEAT'],
+  );
+  assert.equal(screen.queryByLabelText('Filter by pack size'), null);
+});
+
+test('refreshing Inventory clears a removed pack size from the table and bulk actions, even when the size returns', async (t) => {
+  const state = initialState('demo', 'unused');
+  const [single, pair] = state.listings;
+  state.listings = [single, pair];
+  const calculations: string[][] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/state') return response(state);
+    if (url === '/api/inventory/refresh')
+      return response({ ...state, refresh: { partial: false, message: 'Inventory refreshed.' } });
+    assert.equal(url, '/api/calculate');
+    calculations.push(JSON.parse(String(init?.body)).listingIds);
+    return response({ ...state, calculation: [] });
+  });
+  render(<App />);
+
+  const packs = await screen.findByLabelText<HTMLSelectElement>('Filter by pack size');
+  fireEvent.change(packs, { target: { value: '2' } });
+  assert.ok(screen.getByRole('checkbox', { name: 'Select ' + pair.sku }));
+  assert.equal(screen.queryByRole('checkbox', { name: 'Select ' + single.sku }), null);
+
+  pair.packSize = null;
+  const refresh = screen.getByRole('button', { name: 'Refresh inventory' });
+  await act(async () => fireEvent.click(refresh));
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Filter by pack size').value, '');
+  assert.equal(screen.queryByRole('option', { name: 'Set of 2' }), null);
+  assert.ok(screen.getByRole('checkbox', { name: 'Select ' + single.sku }));
+  assert.ok(screen.getByRole('checkbox', { name: 'Select ' + pair.sku }));
+  assert.equal(screen.queryByRole('button', { name: 'Clear filters' }), null);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Calculate' })));
+  assert.deepEqual(calculations, [[single.id, pair.id]]);
+
+  pair.packSize = 2;
+  await act(async () => fireEvent.click(refresh));
+  assert.ok(screen.getByRole('option', { name: 'Set of 2' }));
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Filter by pack size').value, '');
+  assert.ok(screen.getByText('2 filtered listings'));
+});
+
 test('a search with no matches disables bulk actions and can reset to all company listings', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => response(initialState('demo', 'unused')));
   render(<App />);

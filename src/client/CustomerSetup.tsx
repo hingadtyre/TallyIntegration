@@ -139,10 +139,15 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           Choose Saved proposals at the top of Inventory to see drafts that still need review.
-          Choose Tally stock items to see all items. Calculate fills the selected listings with
-          fresh quantities based on Tally stock, reservations, keep-back and Set of. With no
-          selection, it uses all listings matching your filters across pages. Set to zero or Save
-          draft stages a manual quantity. Background refreshes preserve it. Calculate replaces it.
+          Choose Tally stock items to see all items. You can search with words from the item name,
+          listing title or SKU in any order. The brand filter appears when the company has saved
+          brands. The pack size filter appears when a mapped listing for this seller has a Set of.
+        </p>
+        <p>
+          Calculate fills the selected listings with fresh quantities based on Tally stock,
+          reservations, keep-back and Set of. With no selection, it uses all listings matching your
+          filters across pages. Set to zero or Save draft stages a manual quantity. Background
+          refreshes preserve it. Calculate replaces it.
         </p>
         <p>
           In Review changes, check the quantity and the sync action for each pickup location.
