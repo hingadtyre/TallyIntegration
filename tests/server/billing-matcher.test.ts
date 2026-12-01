@@ -514,3 +514,231 @@ test('voucher inspection explains stock, date, ownership and order status blocke
   f.saved.links.push({ ...choice.link!, accountId: 'second-seller' });
   checkBill(f.bill, /already assigned/);
 });
+
+test('a sole missing courier-return flag allows a verified voucher but only an exact configured order-item ID matches automatically', () => {
+  const phases: Partial<FlipkartBillingOrder>[] = [
+    { marketplaceStatus: 'APPROVED', preDispatchWithoutCourierReturn: true },
+    {
+      marketplaceStatus: 'PACKED',
+      eligibilityUnverified: true,
+      stockDisposition: 'uncertain',
+      billingPreDispatchWithoutCourierReturn: true,
+    },
+    ...['PICKUP_COMPLETE', 'SHIPPED', 'DELIVERED', 'COMPLETED'].map((marketplaceStatus) => ({
+      marketplaceStatus,
+      eligibilityUnverified: true as const,
+      stockDisposition: 'uncertain' as const,
+      postDispatchWithoutCourierReturn: true as const,
+      stockDispatchObserved: true as const,
+    })),
+  ];
+  for (const phase of phases) {
+    const f = fixture();
+    Object.assign(f.order, phase);
+    const row = f.match().rows[0];
+    assert.notEqual(row.status, 'matched');
+    assert.equal(row.canFindBill, true);
+    assert.equal(row.marketplaceStatus, phase.marketplaceStatus);
+    assert.equal(row.courierReturnUnreported, true);
+    assert.deepEqual(row.candidates, []);
+    f.rule.field = 'narration';
+    f.rule.reference = 'orderItemId';
+    f.bill.narration = 'Sale ' + f.order.orderItemId + '-other';
+    const lookedUp = f.find();
+    assert.notEqual(lookedUp.rows[0].status, 'matched');
+    assert.ok(lookedUp.voucherMatches[0].link);
+    f.bill.narration = 'Sale ' + f.order.orderItemId + '.';
+    assert.equal(f.match().rows[0].bill?.id, f.bill.externalId);
+    const competing = { ...f.bill, externalId: 'additional-voucher' };
+    assert.equal(f.match([f.order], [f.bill, competing]).rows[0].bill, null);
+    f.bill.narration += ' Also for OTHER-ORDER.';
+    const peer = { ...f.order, orderItemId: 'peer-item', orderId: 'OTHER-ORDER' };
+    const disputed = f.find(f.bill.number, [{ accountId: 'peer-seller', order: peer }]);
+    assert.equal(disputed.rows[0].bill, null);
+    assert.match(disputed.voucherMatches[0].reason!, /another known order/);
+    f.bill.narration = '';
+    const link = f.find().voucherMatches[0].link!;
+    f.saved.links.push(storeReviewedBillLink(link, 'manual'));
+    assert.equal(f.match().rows[0].bill?.id, f.bill.externalId);
+    f.order.stockReconciliationRequired = true;
+    assert.equal(f.match().rows[0].bill, null);
+  }
+});
+
+test('a cancellation or return needs the seller to confirm a newly found original bill and revalidates a previously matched deduction', () => {
+  const terminal: Partial<FlipkartBillingOrder>[] = [
+    { marketplaceStatus: 'CANCELLED', stockDisposition: 'cancelled' },
+    {
+      marketplaceStatus: 'DELIVERED',
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+      stockShipmentId: 'original-shipment',
+      stockDispatchObserved: true,
+      stockReturnObserved: true,
+      stockReturnVerified: true,
+    },
+  ];
+  for (const lifecycle of terminal) {
+    const f = fixture();
+    Object.assign(f.order, lifecycle);
+    const before = f.find();
+    assert.equal(before.rows[0].status, 'review');
+    assert.equal(before.rows[0].baseUnits, 1);
+    assert.equal(before.rows[0].canFindBill, true);
+    assert.deepEqual(before.rows[0].candidates, []);
+    if (lifecycle.stockReturnObserved) assert.equal(before.rows[0].marketplaceReturnReported, true);
+    const matchedBeforeOutcome = (billId: string) =>
+      matchBills(
+        f.scope,
+        f.rule,
+        {
+          orders: [f.order],
+          bills: [f.bill],
+          previouslyMatchedBills: new Map([[f.order.orderItemId, billId]]),
+        },
+        f.saved,
+        f.state,
+        f.catalogue.listings,
+      ).rows[0];
+    assert.equal(matchedBeforeOutcome('another-voucher').bill, null);
+    assert.equal(matchedBeforeOutcome(f.bill.externalId).bill?.id, f.bill.externalId);
+    f.bill.lines[0].quantity = 2;
+    assert.equal(matchedBeforeOutcome(f.bill.externalId).bill, null);
+    f.bill.lines[0].quantity = 1;
+    f.saved.links.push(storeReviewedBillLink(before.voucherMatches[0].link!, 'original'));
+    assert.equal(f.match().rows[0].bill?.id, f.bill.externalId);
+    f.bill.date = '2026-11-19';
+    assert.equal(f.match().rows[0].bill, null);
+  }
+});
+
+test('missing-flag receipts with additional uncertainty cannot confirm or automatically match the voucher', () => {
+  const f = fixture();
+  f.rule.reference = 'orderItemId';
+  f.bill.reference = f.order.orderItemId;
+  const original = { ...f.order };
+  const postDispatch = {
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true as const,
+    postDispatchWithoutCourierReturn: true as const,
+  };
+  for (const change of [
+    { ...postDispatch, marketplaceHold: true },
+    { ...postDispatch, stockReturnObserved: true as const },
+    { ...postDispatch, stockReturnConflict: true as const },
+    { ...postDispatch, stockIdentityConflict: true as const },
+    { ...postDispatch, stockReconciliationRequired: true as const },
+    { ...postDispatch, marketplaceStatus: 'UNKNOWN' },
+    { marketplaceStatus: 'PACKED', preDispatchWithoutCourierReturn: true as const },
+  ]) {
+    const order: FlipkartBillingOrder = {
+      ...original,
+      ...change,
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    };
+    const checked = matchBills(
+      f.scope,
+      f.rule,
+      { orders: [order], bills: [f.bill] },
+      f.saved,
+      f.state,
+      f.catalogue.listings,
+      { orderItemId: order.orderItemId, billNumber: f.bill.number },
+    );
+    assert.equal(checked.rows[0].bill, null);
+    assert.equal(checked.rows[0].canFindBill, false);
+    assert.equal(checked.voucherMatches[0].link, undefined);
+  }
+});
+
+test('a failed invoice can contest a provisional automatic deduction for compatible units while manual inspection checks every reference', () => {
+  const f = fixture();
+  Object.assign(f.order, {
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true,
+    postDispatchWithoutCourierReturn: true,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+  });
+  f.rule.reference = 'orderItemId';
+  f.bill.reference = f.order.orderItemId;
+  const peer: FlipkartBillingOrder = {
+    ...f.order,
+    orderId: 'peer-order',
+    orderItemId: 'peer-item',
+    invoiceNumber: null,
+    invoiceLookup: 'failed',
+  };
+  const check = (order: FlipkartBillingOrder) =>
+    f.find(f.bill.number, [{ accountId: f.scope.accountId, order }]);
+  assert.equal(check(peer).rows[0].bill, null);
+  const differentUnits = { ...peer, quantity: 2 };
+  assert.equal(check(differentUnits).rows[0].bill?.id, f.bill.externalId);
+  assert.equal(check({ ...differentUnits, listingId: 'unmapped' }).rows[0].bill, null);
+  assert.equal(
+    check({ ...peer, orderDate: '2026-11-21T08:00:00Z' }).rows[0].bill?.id,
+    f.bill.externalId,
+  );
+  f.bill.reference = '';
+  assert.match(check(differentUnits).voucherMatches[0].reason!, /Retry the invoice check/);
+});
+
+test('an inspected Approved bill survives its first Flipkart invoice number when the configured Tally field was blank or manual', () => {
+  for (const field of ['narration', 'manual'] as const) {
+    const f = fixture();
+    f.rule.field = field;
+    f.rule.reference = 'invoiceNumber';
+    f.order.marketplaceStatus = 'APPROVED';
+    f.order.invoiceNumber = null;
+    f.saved.links.push(storeReviewedBillLink(f.find().voucherMatches[0].link!, 'approved'));
+    f.order.marketplaceStatus = 'SHIPPED';
+    f.order.invoiceNumber = 'FK-INVOICE';
+    Object.assign(f.order, {
+      postDispatchWithoutCourierReturn: true,
+      stockDispatchObserved: true,
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    });
+    assert.equal(f.match().rows[0].bill?.number, f.bill.number);
+    const peer = { ...f.bill, externalId: 'peer-voucher', reference: 'FK-INVOICE' };
+    assert.equal(f.match([f.order], [f.bill, peer]).rows[0].bill, null);
+    f.bill.narration = 'different';
+    assert.equal(f.match().rows[0].bill, null);
+  }
+  const f = fixture();
+  f.rule.reference = 'invoiceNumber';
+  f.order.invoiceNumber = null;
+  f.bill.reference = 'different-reference';
+  f.saved.links.push(f.find().voucherMatches[0].link!);
+  f.order.invoiceNumber = 'FK-INVOICE';
+  assert.equal(f.match().rows[0].bill, null);
+});
+
+test('a proven automatic bill retains its exact configured order reference after dispatch with an omitted return flag', () => {
+  const f = fixture();
+  Object.assign(f.order, {
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true,
+    postDispatchWithoutCourierReturn: true,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+  });
+  const match = (prior: string) =>
+    matchBills(
+      f.scope,
+      f.rule,
+      {
+        orders: [f.order],
+        bills: [f.bill],
+        previouslyMatchedBills: new Map([[f.order.orderItemId, prior]]),
+      },
+      f.saved,
+      f.state,
+      f.catalogue.listings,
+    ).rows[0];
+  assert.equal(match(f.bill.externalId).bill?.id, f.bill.externalId);
+  assert.equal(match('another-bill').bill, null);
+  f.bill.reference = 'different-reference';
+  assert.equal(match(f.bill.externalId).bill, null);
+});

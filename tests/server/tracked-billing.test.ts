@@ -16,13 +16,18 @@ import {
   billingFulfilments,
   type BillingFulfilment,
   type BillLookup,
+  type BillingReport,
   type MarketplaceOrderLookup,
   type TrackedBillHistory,
 } from '../../src/shared/billing-contracts.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
 import { serverFixture } from '../support/server-fixture.js';
 
-function fixture(t: TestContext, initiallyMapped = true) {
+function fixture(
+  t: TestContext,
+  initiallyMapped = true,
+  mode: 'tracked' | 'verify deductions' | 'initial setup' = 'tracked',
+) {
   const { store, service } = serverFixture(t, 'live');
   const companyId = 'tally:local',
     accountId = 'seller';
@@ -77,16 +82,17 @@ function fixture(t: TestContext, initiallyMapped = true) {
       version: 1,
     });
   });
-  store.updateBilling((data) =>
-    data.rules.push({
-      companyId,
-      accountId,
-      ledgerId: 'ledger',
-      ledgerName: 'Ledger',
-      field: 'reference',
-      reference: 'orderId',
-    }),
-  );
+  if (mode !== 'initial setup')
+    store.updateBilling((data) =>
+      data.rules.push({
+        companyId,
+        accountId,
+        ledgerId: 'ledger',
+        ledgerName: 'Ledger',
+        field: 'reference',
+        reference: 'orderId',
+      }),
+    );
   const calls: { group: BillingFulfilment; from: string; to: string }[] = [];
   const orders = new Map<BillingFulfilment, FlipkartBillingOrder[]>();
   const errors = new Set<BillingFulfilment>();
@@ -118,27 +124,33 @@ function fixture(t: TestContext, initiallyMapped = true) {
     companyId,
     accountId,
   });
-  availability.coverageCommand('/api/billing/coverage/start', {
-    setupVersion,
-    companyId,
-    accountId,
-    fromDate: saleDay(now),
-    confirmed: true,
-  });
+  if (mode !== 'initial setup')
+    availability.coverageCommand('/api/billing/coverage/start', {
+      setupVersion,
+      companyId,
+      accountId,
+      fromDate: saleDay(now),
+      confirmed: true,
+    });
   const billing = new BillingService(store, sources);
   const makeLookup = () =>
     new BillLookupService(
       store,
       availability,
       billing,
-      new TrackedBillingService(store, sources, access),
+      new TrackedBillingService(
+        store,
+        sources,
+        access,
+        mode === 'verify deductions' ? availability : undefined,
+      ),
     );
   let lookup = makeLookup();
   const command = (path: string, values: Record<string, unknown> = {}) =>
     lookup.command('/api/billing/' + path, { companyId, ...values }, accountId);
   const history = (values: Record<string, unknown> = {}) =>
     command('tracked-bills', values) as Promise<TrackedBillHistory>;
-  const preview = () => {
+  const preview = (reference: 'orderId' | 'orderItemId' = 'orderId') => {
     const previewSources: BillingSources = {
       orders: { ...sources.orders, readOrders: async () => orders.get('standard') ?? [] },
       tally: () => ({
@@ -154,14 +166,13 @@ function fixture(t: TestContext, initiallyMapped = true) {
         accountId,
         ledgerId: 'ledger',
         field: 'reference',
-        reference: 'orderId',
+        reference,
         days: 7,
       },
       async () => accountId,
       () => {},
-      availability,
       new TrackedBillingService(store, sources, access),
-    );
+    ) as Promise<BillingReport>;
   };
   const sale = (orderItemId: string, orderId = orderItemId): FlipkartBillingOrder => ({
     orderItemId,
@@ -204,6 +215,44 @@ function fixture(t: TestContext, initiallyMapped = true) {
     voucher,
   };
 }
+
+test('first-time billing preview checks a proposed exact rule across fulfilment types without saving tracking or a rule', async (t) => {
+  const f = fixture(t, true, 'initial setup');
+  const order: FlipkartBillingOrder = {
+    ...f.sale('sale-item', 'sale-order'),
+    marketplaceStatus: 'SHIPPED',
+    marketplaceHold: false,
+    stockDispatchObserved: true,
+    postDispatchWithoutCourierReturn: true,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    stockShipmentId: 'shipment',
+  };
+  f.orders.set('standard', [order]);
+  f.bills.push(f.voucher('ORIGINAL', order.orderItemId));
+  const confirmed = await f.preview('orderItemId');
+  assert.equal(confirmed.rows[0].bill?.number, 'ORIGINAL');
+  assert.deepEqual(
+    f.calls.map((call) => call.group),
+    billingFulfilments,
+  );
+  f.orders.set('smart', [f.sale('competing-item', 'competing-order')]);
+  f.bills[0].narration = 'For competing-order';
+  const contested = await f.preview('orderItemId');
+  assert.equal(contested.rows[0].bill, null);
+  assert.match(contested.rows[0].reason, /another known order/);
+  f.bills[0].narration = '';
+  const missingInvoice = { ...f.sale('peer-item', 'peer-order'), invoiceLookup: 'failed' as const };
+  f.orders.set('smart', [{ ...missingInvoice, quantity: 2 }]);
+  assert.equal((await f.preview('orderItemId')).rows[0].bill?.number, 'ORIGINAL');
+  f.orders.set('smart', [missingInvoice]);
+  assert.equal((await f.preview('orderItemId')).rows[0].bill, null);
+  f.errors.add('express');
+  const incomplete = await f.preview('orderItemId');
+  assert.match(incomplete.rows[0].reason, /check is incomplete/);
+  assert.equal(f.store.readBillingTrackingStart(f.companyId), undefined);
+  assert.deepEqual(f.store.readBilling().rules, []);
+});
 
 test('a warehouse order can be mapped and billed while stock updates wait for their own confirmation', async (t) => {
   const f = fixture(t, false);
@@ -803,19 +852,23 @@ test('a Tally outage preserves independently verified marketplace counts and sta
   assert.deepEqual(result.billed, []);
 });
 
-test('an observed shipment with unknown return status can inspect a matching voucher without linking or releasing units', async (t) => {
+test('a shipped order with an omitted return flag can link a blank-narration bill; a new observation time preserves the review', async (t) => {
   const f = fixture(t);
+  f.store.updateBilling((data) => {
+    data.rules[0].field = 'narration';
+  });
   const sale = {
-    ...f.sale('ceat'),
+    ...f.sale('ceat-line', 'ceat-order'),
     stockShipmentId: 'shipment-ceat',
     postDispatchWithoutCourierReturn: true as const,
     marketplaceStatus: 'SHIPPED',
+    statusVerifiedAt: new Date().toISOString(),
     stockDispatchObserved: true as const,
     eligibilityUnverified: true as const,
     stockDisposition: 'uncertain' as const,
   };
   f.orders.set('standard', [sale]);
-  f.bills.push(f.voucher('SALE-42', sale.orderId));
+  f.bills.push(f.voucher('SALE-42', ''));
   const result = await f.history();
   assert.deepEqual(result.billed, []);
   assert.equal(result.orders[0].canFindBill, true);
@@ -825,16 +878,177 @@ test('an observed shipment with unknown return status can inspect a matching vou
     billNumber: 'SALE-42',
   })) as BillLookup;
   assert.equal(inspected.baseUnits, 2);
-  assert.match(inspected.bills[0].issue!, /return status/);
-  await assert.rejects(
-    f.command('link-bill', {
-      reviewId: inspected.reviewId,
-      orderItemId: sale.orderItemId,
-      billId: inspected.bills[0].id,
-    }),
-    /return status/,
-  );
-  assert.deepEqual(f.store.readBilling().links, []);
+  assert.equal(inspected.courierReturnUnreported, true);
+  assert.equal(inspected.bills[0].issue, null);
+  sale.statusVerifiedAt = new Date(Date.parse(sale.statusVerifiedAt) + 1000).toISOString();
+  await f.command('link-bill', {
+    reviewId: inspected.reviewId,
+    orderItemId: sale.orderItemId,
+    billId: inspected.bills[0].id,
+  });
+  f.reopenLookup();
+  const linked = await f.history();
+  assert.equal(linked.billed[0].method, 'seller-confirmed');
+  assert.equal(linked.orders[0].marketplaceStatus, 'SHIPPED');
+  assert.equal(linked.orders[0].courierReturnUnreported, true);
+  assert.equal(linked.orders[0].canFindBill, false);
+  assert.equal(linked.orders[0].returnReceipt, undefined);
+});
+
+test('the first bill found after cancellation or return needs explicit confirmation and preserves the marketplace outcome', async (t) => {
+  for (const status of ['CANCELLED', 'RETURNED'] as const) {
+    const f = fixture(t);
+    f.store.updateBilling((data) => {
+      data.rules[0].reference = 'orderItemId';
+    });
+    const order: FlipkartBillingOrder = {
+      ...f.sale('ceat-line', 'ceat-order'),
+      marketplaceStatus: status,
+      stockShipmentId: 'shipment-ceat',
+      ...(status === 'CANCELLED'
+        ? { stockDisposition: 'cancelled' }
+        : {
+            stockDisposition: 'uncertain',
+            eligibilityUnverified: true,
+            stockReturnVerified: true,
+            stockReturnObserved: true,
+            stockDispatchObserved: true,
+          }),
+    };
+    f.orders.set('standard', [order]);
+    const bill = f.voucher('SALE-42', order.orderItemId);
+    f.bills.push(bill);
+    const initial = await f.history();
+    assert.equal(initial.billed.length, 0);
+    assert.equal(initial.orders[0].canFindBill, true);
+    if (status === 'CANCELLED') {
+      // The completed shipment search may omit an older, previously verified cancellation.
+      f.orders.clear();
+      const saved = await f.history();
+      assert.equal(saved.orders[0].savedOnly, true);
+      assert.equal(saved.orders[0].canFindBill, true);
+    }
+    const review = (await f.command('find-bill', {
+      orderItemId: order.orderItemId,
+      billNumber: bill.number,
+    })) as BillLookup;
+    assert.equal(review.bills[0].issue, null);
+    assert.equal(review.marketplaceStatus, status);
+    await f.command('link-bill', {
+      reviewId: review.reviewId,
+      orderItemId: order.orderItemId,
+      billId: bill.externalId,
+    });
+    const linked = await f.history();
+    assert.equal(linked.billed[0].method, 'seller-confirmed');
+    assert.equal(linked.orders[0].marketplaceStatus, status);
+    assert.equal(linked.orders[0].returnReceipt, undefined);
+  }
+});
+
+test('a warehouse order billed while Approved keeps its automatic link when a later check reports cancellation', async (t) => {
+  const f = fixture(t, true, 'verify deductions');
+  f.store.updateBilling((data) => {
+    data.rules[0].reference = 'orderItemId';
+  });
+  const order = {
+    ...f.sale('ceat-line', 'ceat-order'),
+    marketplaceStatus: 'APPROVED',
+    stockShipmentId: 'shipment-ceat',
+  };
+  f.orders.set('fbf', [
+    {
+      ...order,
+      billingPreDispatchWithoutCourierReturn: true,
+      eligibilityUnverified: true,
+      stockDisposition: 'uncertain',
+    },
+  ]);
+  f.bills.push(f.voucher('SALE-42', order.orderItemId));
+  const approved = await f.history();
+  assert.equal(approved.billed[0]?.method, 'automatic');
+  assert.equal(approved.orders[0].marketplaceStatus, 'APPROVED');
+  f.reopenLookup();
+  f.orders.set('fbf', [
+    { ...order, marketplaceStatus: 'CANCELLED', stockDisposition: 'cancelled' },
+  ]);
+  const cancelled = await f.history();
+  assert.equal(cancelled.billed[0]?.bill.number, 'SALE-42');
+  assert.equal(cancelled.orders[0].marketplaceStatus, 'CANCELLED');
+  assert.deepEqual(f.store.readStockCoverage(f.companyId)?.orders, []);
+});
+
+test('the short setup preview preserves a previously verified bill after cancellation and leaves a different matching voucher for explicit confirmation', async (t) => {
+  const f = fixture(t, true, 'verify deductions');
+  const order = {
+    ...f.sale('preview-item', 'preview-order'),
+    marketplaceStatus: 'APPROVED',
+    stockShipmentId: 'shipment',
+  };
+  f.orders.set('standard', [order]);
+  f.bills.push(f.voucher('ORIGINAL', order.orderId));
+  assert.equal((await f.history()).billed[0]?.bill.number, 'ORIGINAL');
+  f.orders.set('standard', [
+    { ...order, marketplaceStatus: 'CANCELLED', stockDisposition: 'cancelled' },
+  ]);
+  const checked = await f.preview();
+  assert.equal(checked.rows[0].bill?.number, 'ORIGINAL');
+  assert.equal(checked.rows[0].marketplaceStatus, 'CANCELLED');
+  f.bills.splice(0, 1, f.voucher('DIFFERENT', order.orderId));
+  const amended = await f.preview();
+  assert.equal(amended.rows[0].bill, null);
+  assert.equal(amended.rows[0].canFindBill, true);
+});
+
+test('an exact order-item match with a missing return flag checks the other seller’s invoice before claiming the voucher', async (t) => {
+  const f = fixture(t);
+  const peer = marketplaceData('peer', 'other-seller');
+  f.store.updateMarketplace((market, state) => {
+    market.accounts.push(...peer.accounts);
+    market.listings.push({ ...peer.listings[0], id: 'peer-listing' });
+    state.accounts.push({ ...state.accounts[0], id: 'peer' });
+    state.listings.push({ ...state.listings[0], accountId: 'peer', id: 'peer-mapping' });
+  });
+  f.store.updateBilling((billing) => {
+    billing.rules.push({ ...billing.rules[0], accountId: 'peer', ledgerId: 'peer-ledger' });
+    billing.rules[0].reference = 'orderItemId';
+  });
+  const order = f.sale('ceat-line', 'ceat-order');
+  f.orders.set('standard', [
+    {
+      ...order,
+      marketplaceStatus: 'SHIPPED',
+      stockShipmentId: 'shipment',
+      postDispatchWithoutCourierReturn: true,
+      stockDispatchObserved: true,
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    },
+  ]);
+  const read = f.sources.orders.readFulfilmentOrders!;
+  f.sources.orders.readFulfilmentOrders = async (token, from, to, group, includeInvoices) => {
+    if (token !== 'peer' || group !== 'standard')
+      return read(token, from, to, group, includeInvoices);
+    assert.equal(includeInvoices, true);
+    return [
+      { ...f.sale('peer-line', 'peer-order'), listingId: 'peer-listing', invoiceNumber: 'FK-PEER' },
+    ];
+  };
+  const bill = f.voucher('SALE-42', order.orderItemId);
+  bill.narration = 'Seller invoice FK-PEER';
+  f.bills.push(bill);
+  assert.deepEqual((await f.history()).billed, []);
+  const review = (await f.command('find-bill', {
+    orderItemId: order.orderItemId,
+    billNumber: bill.number,
+  })) as BillLookup;
+  assert.match(review.bills[0].issue ?? '', /another known order/);
+  bill.narration = '';
+  assert.equal((await f.history()).billed[0]?.method, 'automatic');
+  f.orders.set('express', [{ ...f.sale('four-tyres'), quantity: 2, invoiceLookup: 'failed' }]);
+  const partial = await f.history();
+  assert.equal(partial.check?.complete, false);
+  assert.equal(partial.billed[0]?.bill.number, 'SALE-42');
 });
 
 test('exact order and handover diagnostics stay within the seller and verified pickup location and never journal stock', async (t) => {
@@ -1035,10 +1249,22 @@ test('an inaccessible peer holds shared stock-item bill claims and preserves ind
   });
   await f.preview();
   f.errors.add('express');
-  await assert.rejects(f.preview(), /check is incomplete/);
+  const partialPreview = await f.preview();
+  assert.match(
+    partialPreview.rows.find((row) => row.orderItemId === 'shared-line')!.reason,
+    /check is incomplete/,
+  );
+  assert.equal(
+    partialPreview.rows.find((row) => row.orderItemId === 'independent-line')!.bill?.number,
+    'INDEPENDENT',
+  );
   f.errors.clear();
   f.store.updateBilling((data) => {
     data.rules = data.rules.filter((rule) => rule.accountId !== peerId);
   });
-  await assert.rejects(f.preview(), /Confirm its bill matching rule/);
+  const unconfiguredPreview = await f.preview();
+  assert.match(
+    unconfiguredPreview.rows.find((row) => row.orderItemId === 'shared-line')!.reason,
+    /Confirm its bill matching rule/,
+  );
 });

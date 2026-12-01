@@ -1,4 +1,5 @@
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
+import type { BillingMarketplaceStatus } from './billing-contracts.js';
 
 export const startTrackingMessage =
   'In Order matching, choose Set starting stock to confirm when Stockbridge should start tracking marketplace orders for this company.';
@@ -54,6 +55,57 @@ export function isVerifiedReturn(order: StockCoverageOrder): boolean {
     !order.stockReconciliationRequired &&
     !order.stockIdentityConflict
   );
+}
+
+/** The reader verified the forward shipment except for its omitted courier-return flag. */
+export function hasUnverifiedCourierReturn(order: StockCoverageOrder): boolean {
+  if (
+    order.marketplaceHold ||
+    order.stockReturnObserved ||
+    order.stockReturnConflict ||
+    order.stockIdentityConflict ||
+    order.stockReconciliationRequired ||
+    order.stockDisposition === 'cancelled'
+  )
+    return false;
+  const status = order.marketplaceStatus ?? '';
+  if (order.stockDispatchObserved)
+    return (
+      !!order.postDispatchWithoutCourierReturn &&
+      ['PICKUP_COMPLETE', 'SHIPPED', 'DELIVERED', 'COMPLETED'].includes(status)
+    );
+  // Older, verified stock receipts can predate storage of the actual marketplace status.
+  const verifiedPreDispatch = !!order.preDispatchWithoutCourierReturn && isVerifiedSale(order);
+  if (!status) return verifiedPreDispatch;
+  return (
+    (verifiedPreDispatch || !!order.billingPreDispatchWithoutCourierReturn) &&
+    ['APPROVED', 'PACKING_IN_PROGRESS', 'FORM_FAILED', 'PACKED', 'READY_TO_DISPATCH'].includes(
+      status,
+    )
+  );
+}
+
+export function isBillEligible(order: StockCoverageOrder): boolean {
+  return (
+    isVerifiedSale(order) ||
+    hasUnverifiedCourierReturn(order) ||
+    isVerifiedCancellation(order) ||
+    isVerifiedReturn(order)
+  );
+}
+
+export function billingMarketplaceStatus(order: StockCoverageOrder): BillingMarketplaceStatus {
+  if (order.stockIdentityConflict) return {};
+  return {
+    marketplaceStatus: order.marketplaceStatus,
+    marketplaceHold: order.marketplaceHold,
+    statusVerifiedAt: order.statusVerifiedAt,
+    ...(hasUnverifiedCourierReturn(order) && { courierReturnUnreported: true }),
+    ...(isVerifiedReturn(order) &&
+      !['RETURN_REQUESTED', 'RETURNED'].includes(order.marketplaceStatus ?? '') && {
+        marketplaceReturnReported: true,
+      }),
+  };
 }
 
 export interface StockSyncCoverage {

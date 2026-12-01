@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BillingFulfilment, MarketplaceOrderLookup } from '../../shared/billing-contracts.js';
+import type {
+  BillingFulfilment,
+  BillingMarketplaceStatus,
+  MarketplaceOrderLookup,
+} from '../../shared/billing-contracts.js';
 import { errorMessage, requestJson } from '../api.js';
 import { formatIndiaDay, formatUnits } from '../format.js';
 
@@ -25,6 +29,24 @@ export function marketplaceStatusLabel(status?: string | null, held?: boolean) {
   const words = status?.replaceAll('_', ' ').toLowerCase();
   const label = words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Status unavailable';
   return held ? 'On hold · ' + label : label;
+}
+
+export function BillingOrderStatus({ order }: { order: BillingMarketplaceStatus }) {
+  return (
+    <>
+      <strong>{marketplaceStatusLabel(order.marketplaceStatus, order.marketplaceHold)}</strong>
+      {order.marketplaceStatus && order.statusVerifiedAt && (
+        <small>Last verified {indiaTimestamp(order.statusVerifiedAt)}</small>
+      )}
+      {order.marketplaceReturnReported &&
+        !['RETURNED', 'RETURN_REQUESTED'].includes(order.marketplaceStatus ?? '') && (
+          <small>Flipkart reported a return for this item.</small>
+        )}
+      {order.courierReturnUnreported && (
+        <small>Courier-return status was missing from Flipkart’s shipment search.</small>
+      )}
+    </>
+  );
 }
 
 type LookupScope = { companyId: string; accountId: string; orderId: string };

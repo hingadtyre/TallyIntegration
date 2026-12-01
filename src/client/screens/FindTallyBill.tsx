@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BillLookup, BillingRow } from '../../shared/billing-contracts.js';
+import type {
+  BillLookup,
+  BillingMarketplaceStatus,
+  BillingRow,
+} from '../../shared/billing-contracts.js';
 import { errorMessage, requestJson } from '../api.js';
 import { MarketplaceSeller } from '../MarketplaceSeller.js';
 import { marketplaceName } from '../../shared/marketplaces.js';
@@ -7,10 +11,12 @@ import type { SellerAccount } from '../../shared/contracts.js';
 import { Modal } from '../components.js';
 import { formatIndiaDay } from '../format.js';
 import { fieldLabels } from './BillingSetup.js';
+import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 
-export type BillTarget = Pick<BillingRow, 'orderItemId' | 'orderId' | 'sku'> & {
-  previewId?: string;
-};
+export type BillTarget = Pick<BillingRow, 'orderItemId' | 'orderId' | 'sku'> &
+  BillingMarketplaceStatus & {
+    previewId?: string;
+  };
 
 export function FindTallyBill({
   companyId,
@@ -33,6 +39,7 @@ export function FindTallyBill({
 }) {
   const orderSource = `${marketplaceName(seller?.marketplace) ?? 'Marketplace'} order item`;
   const [billNumber, setBillNumber] = useState('');
+  const [marketplace, setMarketplace] = useState<BillingMarketplaceStatus>(order);
   const [lookup, setLookup] = useState<BillLookup | null>(null);
   const [billId, setBillId] = useState('');
   const [accepted, setAccepted] = useState(false);
@@ -66,6 +73,13 @@ export function FindTallyBill({
       );
       if (!controller.signal.aborted) {
         setLookup(result);
+        if (
+          result.marketplaceStatus ||
+          result.marketplaceReturnReported ||
+          result.courierReturnUnreported
+        ) {
+          setMarketplace(result);
+        }
         if (result.bills.length === 1) setBillId(result.bills[0].id);
       }
     } catch (cause) {
@@ -124,6 +138,10 @@ export function FindTallyBill({
         <br />
         Order {order.orderId} · Sales ledger {lookup?.ledgerName ?? ledgerName}
       </p>
+      <div className="bill-marketplace-status">
+        <span>Marketplace status</span>
+        <BillingOrderStatus order={marketplace} />
+      </div>
       <form
         className="billing-form"
         onSubmit={(event) => {

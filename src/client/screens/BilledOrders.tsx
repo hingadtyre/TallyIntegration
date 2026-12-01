@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import type { BilledOrderItem, BillingReport } from '../../shared/billing-contracts.js';
+import type { BillCandidate, BillingReport, BillingRow } from '../../shared/billing-contracts.js';
 import { formatIndiaDay } from '../format.js';
+import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 const pageSize = 50;
 
 export function BilledOrders({ report }: { report: BillingReport }) {
@@ -11,21 +12,13 @@ export function BilledOrders({ report }: { report: BillingReport }) {
     setLimit(pageSize);
   }
   const ordered = useMemo(() => {
-    const billed: BilledOrderItem[] = [];
-    for (const row of report.rows) {
-      if (row.status !== 'matched' || !row.bill) continue;
-      billed.push({
-        orderId: row.orderId,
-        orderItemId: row.orderItemId,
-        orderDate: row.orderDate ?? '',
-        sku: row.sku,
-        bill: row.bill,
-        method: row.manualBillId === row.bill.id ? 'seller-confirmed' : 'automatic',
-      });
-    }
+    const billed = report.rows.filter(
+      (row): row is BillingRow & { bill: BillCandidate } => row.status === 'matched' && !!row.bill,
+    );
     return billed.sort(
       (a, b) =>
-        b.orderDate.localeCompare(a.orderDate) || a.orderItemId.localeCompare(b.orderItemId),
+        (b.orderDate ?? '').localeCompare(a.orderDate ?? '') ||
+        a.orderItemId.localeCompare(b.orderItemId),
     );
   }, [report]);
   const search = query.trim().toLowerCase();
@@ -70,6 +63,7 @@ export function BilledOrders({ report }: { report: BillingReport }) {
                 <tr>
                   <th>Order item</th>
                   <th>SKU</th>
+                  <th>Marketplace status</th>
                   <th>Tally bill</th>
                   <th>Match method</th>
                 </tr>
@@ -83,12 +77,15 @@ export function BilledOrders({ report }: { report: BillingReport }) {
                       {row.orderDate && <small>Ordered {formatIndiaDay(row.orderDate)}</small>}
                     </td>
                     <td data-label="SKU">{row.sku}</td>
+                    <td data-label="Marketplace status">
+                      <BillingOrderStatus order={row} />
+                    </td>
                     <td data-label="Tally bill">
                       <strong>{row.bill.number}</strong>
                       <small>{formatIndiaDay(row.bill.date)}</small>
                     </td>
                     <td data-label="Match method">
-                      {row.method === 'seller-confirmed' ? 'Seller-confirmed' : 'Automatic'}
+                      {row.manualBillId === row.bill.id ? 'Seller-confirmed' : 'Automatic'}
                     </td>
                   </tr>
                 ))}

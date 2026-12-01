@@ -2218,6 +2218,12 @@ small {
   color: var(--text-strong);
 }
 
+.bill-marketplace-status {
+  display: grid;
+  gap: 0.2rem;
+  margin-bottom: 1rem;
+}
+
 .mapping-picker-heading,
 .mapping-listing-meta {
   display: flex;

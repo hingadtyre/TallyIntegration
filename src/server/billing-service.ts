@@ -10,7 +10,11 @@ import type {
   PendingListings,
 } from '../shared/billing-contracts.js';
 import type { Company, Snapshot } from '../shared/contracts.js';
-import { isVerifiedCancellation } from '../shared/stock-coverage.js';
+import {
+  hasUnverifiedCourierReturn,
+  isVerifiedCancellation,
+  isVerifiedReturn,
+} from '../shared/stock-coverage.js';
 import {
   fingerprint,
   isInspectedBillLink,
@@ -91,7 +95,8 @@ function evidenceDigest(rule: BillingRule, match: Matches): string {
       );
     }
   }
-  return fingerprint([rule, match.rows, match.stock, candidates.sort()]);
+  const rows = match.rows.map((row) => ({ ...row, statusVerifiedAt: undefined }));
+  return fingerprint([rule, rows, match.stock, candidates.sort()]);
 }
 
 function newReview(input: Record<string, unknown>, trackingFrom?: string): ReviewSpec {
@@ -392,6 +397,7 @@ export class BillingService {
           spec.from,
           spec.to,
           spec.rule.field !== 'manual' && spec.rule.reference === 'invoiceNumber',
+          true,
         ),
         tally.readSalesBills(identity, ledger.externalId, saleDay(spec.from), saleDay(spec.to)),
       ]);
@@ -415,7 +421,6 @@ export class BillingService {
     input: Record<string, unknown>,
     token: () => Promise<string | null>,
     verifyAccess: () => void = () => {},
-    availability?: StockAvailabilityService,
     tracked?: TrackedBillingService,
   ): Promise<unknown> {
     const state = this.store.read();
@@ -476,46 +481,73 @@ export class BillingService {
       verifyAccess,
     );
     const reviewedOrders = new Set(evidence.orders.map((order) => order.orderItemId));
-    const inspectedInPreview = saved.links.filter(
-      (link) =>
-        link.companyId === company.id &&
-        link.accountId === accountId &&
-        reviewedOrders.has(link.orderItemId) &&
-        isInspectedBillLink(link),
+    const savedLinks = new Map(
+      saved.links
+        .filter(
+          (link) =>
+            link.companyId === company.id &&
+            link.accountId === accountId &&
+            reviewedOrders.has(link.orderItemId),
+        )
+        .map((link) => [link.orderItemId, link]),
     );
-    if (inspectedInPreview.length && availability) {
-      // This seller's short preview can contain an inspected voucher whose
-      // reference or stock is claimed by another seller outside the short period.
-      const expanded =
-        tracked && trackingFrom
-          ? await tracked.check(scope, {}, { previewFrom: spec.from })
-          : undefined;
-      if (expanded && !expanded.check.complete)
-        throw new InputError(
-          'The order check is incomplete. Refresh tracked orders to verify the saved bill match.',
-          409,
-        );
+    const needsVoucherCheck = evidence.orders.filter((order) => {
+      const link = savedLinks.get(order.orderItemId);
+      return (
+        (link && isInspectedBillLink(link)) ||
+        isVerifiedCancellation(order) ||
+        isVerifiedReturn(order) ||
+        hasUnverifiedCourierReturn(order)
+      );
+    });
+    if (needsVoucherCheck.length) {
+      const expanded = await tracked?.check(
+        scope,
+        {},
+        {
+          previewFrom: spec.from,
+          previewRule: { ...spec.rule, ledgerName },
+        },
+      );
+      const unchecked = new Map<string, string>();
+      const previouslyMatched = new Map<string, string>();
+      const verifiedRows = new Map(
+        expanded?.evidence.orders
+          .filter((row) => row.accountId === accountId)
+          .map((row) => [row.order.orderItemId, row]),
+      );
+      for (const order of needsVoucherCheck) {
+        const checked = verifiedRows.get(order.orderItemId);
+        // A manual confirmation may identify the voucher through any known invoice.
+        // For automatic matches the matcher checks only invoice failures compatible with its deduction.
+        const incomplete =
+          !expanded ||
+          (savedLinks.has(order.orderItemId)
+            ? !expanded.check.complete
+            : expanded.failedGroups.size > 0 || expanded.unreadableBills.size > 0);
+        const issue =
+          (checked?.itemId && expanded?.uncheckedItems.get(checked.itemId)) ||
+          ((incomplete || !checked) &&
+            'The order check is incomplete. Refresh tracked orders to verify the bill match.');
+        if (issue) unchecked.set(order.orderItemId, issue);
+        else if (checked?.match?.method === 'automatic')
+          previouslyMatched.set(order.orderItemId, checked.match.bill.id);
+      }
+      evidence.uncheckedVoucherOrders = unchecked;
+      evidence.previouslyMatchedBills = previouslyMatched;
       if (expanded) {
-        const itemIds = new Set(inspectedInPreview.map((link) => link.itemId));
-        for (const [id, issue] of expanded.uncheckedItems) {
-          const item = expanded.evidence.ctx.items.get(id);
-          if (item && item.companyId === company.id && itemIds.has(item.externalId))
-            throw new InputError(issue, 409);
+        const bills = expanded.evidence;
+        evidence.knownOrders = bills.coverage.orders;
+        evidence.knownBills = [...bills.vouchers.values()].flat();
+        if (!expanded.unreadableBills.has(accountId)) {
+          const firstDay = saleDay(spec.from);
+          const lastDay = saleDay(spec.to);
+          evidence.bills = (bills.vouchers.get(accountId) ?? []).filter(
+            (bill) => bill.date >= firstDay && bill.date <= lastDay,
+          );
         }
+        bills.verify();
       }
-      const bills =
-        expanded?.evidence ??
-        (await availability.readBillEvidence(company.id, accountId, undefined, spec.from));
-      evidence.knownOrders = bills.coverage.orders;
-      evidence.knownBills = [...bills.vouchers.values()].flat();
-      if (rule?.ledgerId === spec.rule.ledgerId) {
-        const firstDay = saleDay(spec.from);
-        const lastDay = saleDay(spec.to);
-        evidence.bills = (bills.vouchers.get(accountId) ?? []).filter(
-          (bill) => bill.date >= firstDay && bill.date <= lastDay,
-        );
-      }
-      bills.verify();
     } else if (trackingFrom) {
       const context = stockConfiguration(state, this.store.readMarketplace(), saved, company.id);
       const coverage = this.store.readStockCoverage(company.id) ?? {

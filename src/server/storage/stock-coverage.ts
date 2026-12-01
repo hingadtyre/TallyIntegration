@@ -51,6 +51,8 @@ export function checkedOrder(
     ) ||
     ('preDispatchWithoutCourierReturn' in order &&
       (order.preDispatchWithoutCourierReturn !== true || !order.stockShipmentId)) ||
+    (order.billingPreDispatchWithoutCourierReturn !== undefined &&
+      (order.billingPreDispatchWithoutCourierReturn !== true || !order.stockShipmentId)) ||
     (order.postDispatchWithoutCourierReturn !== undefined &&
       (order.postDispatchWithoutCourierReturn !== true || !order.stockShipmentId)) ||
     (order.stockSyncQueued !== undefined && order.stockSyncQueued !== true) ||

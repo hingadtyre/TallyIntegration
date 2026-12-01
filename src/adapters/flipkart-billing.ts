@@ -23,6 +23,8 @@ export interface FlipkartBillingOrder {
   eligibilityUnverified?: true;
   /** This pre-dispatch observation qualified despite an absent courier-return flag. */
   preDispatchWithoutCourierReturn?: true;
+  /** Non-stock fulfilment with complete pre-dispatch billing identity except the return flag. */
+  billingPreDispatchWithoutCourierReturn?: true;
   /** An otherwise identified forward sale needs only the post-pickup courier-return check. */
   postDispatchWithoutCourierReturn?: true;
   /** Present on stock reads when the order is cancelled or needs stock review. */
@@ -273,7 +275,7 @@ function hasReturnAddOn(item: Record<string, unknown>): boolean | undefined {
   return flags.every((flag) => flag == null || flag === false) ? false : undefined;
 }
 
-/** Before dispatch the courier-return flag can be absent on an otherwise identified forward sale. */
+/** An omitted search flag is compatible with exact shipment details that explicitly say false. */
 function allowsMissingCourierReturn(
   shipment: Record<string, unknown>,
   item: Record<string, unknown>,
@@ -281,14 +283,13 @@ function allowsMissingCourierReturn(
 ): boolean {
   return (
     item.courierReturn == null &&
-    filter.type === 'preDispatch' &&
     typeof item.status === 'string' &&
-    filter.states.includes(item.status) &&
+    ((filter.type === 'preDispatch' && filter.states.includes(item.status)) ||
+      (filter.type === 'postDispatch' && postDispatch.includes(item.status))) &&
     typeof shipment.shipmentType === 'string' &&
     filter.shipmentTypes.includes(shipment.shipmentType) &&
     typeof item.serviceProfile === 'string' &&
-    profileNames.NON_FBF.has(item.serviceProfile) &&
-    (shipment.shipmentType === 'NORMAL' || shipment.shipmentType === 'SELF') &&
+    profileNames[filter.serviceProfiles[0]].has(item.serviceProfile) &&
     shipment.hold === false &&
     (item.is_replacement ?? item.isReplacement) === false &&
     (item.isReplacement == null || item.isReplacement === false) &&
@@ -411,7 +412,12 @@ function collectShipment(
       lines.delete(id);
       continue;
     }
-    const preDispatchWithoutCourierReturn = allowsMissingCourierReturn(shipment, item, filter);
+    const missingBeforeDispatch =
+      filter.type === 'preDispatch' && allowsMissingCourierReturn(shipment, item, filter);
+    const preDispatchWithoutCourierReturn =
+      missingBeforeDispatch &&
+      filter.serviceProfiles[0] === 'NON_FBF' &&
+      (shipment.shipmentType === 'NORMAL' || shipment.shipmentType === 'SELF');
     const knownScope =
       typeof item.serviceProfile === 'string' &&
       !!item.serviceProfile &&
@@ -478,6 +484,9 @@ function collectShipment(
       ...(status && { marketplaceStatus: status, statusVerifiedAt: observedAt }),
       ...(typeof shipment.hold === 'boolean' && { marketplaceHold: shipment.hold }),
       ...(preDispatchWithoutCourierReturn && { preDispatchWithoutCourierReturn: true }),
+      ...(missingBeforeDispatch &&
+        !preDispatchWithoutCourierReturn &&
+        verifiedShipment && { billingPreDispatchWithoutCourierReturn: true }),
       ...(postDispatchWithoutCourierReturn && { postDispatchWithoutCourierReturn: true }),
       ...(includeExceptions && { stockShipmentId: shipmentId }),
       ...(includeExceptions && returnConflicts?.has(id) && { stockReturnConflict: true }),
@@ -506,7 +515,7 @@ function collectShipment(
 function rememberLine(
   lines: Map<string, ShipmentLine>,
   line: ShipmentLine,
-  forStock: boolean,
+  includeExceptions: boolean,
   previous = lines.get(line.order.orderItemId),
 ): void {
   const { order, shipmentId } = line;
@@ -526,31 +535,41 @@ function rememberLine(
     (previous?.dispatchObserved || previous?.order.stockDisposition === 'cancelled')
   ) {
     order.eligibilityUnverified = true;
-    if (forStock) {
+    if (includeExceptions) {
       order.stockDisposition = 'uncertain';
       order.stockReconciliationRequired = true;
     }
   }
   if (previous?.dispatchObserved) line.dispatchObserved = true;
   // A sale can be cancelled during this scan while still awaiting pickup.
+  const previousOmission =
+    previous?.order.billingPreDispatchWithoutCourierReturn ||
+    previous?.order.postDispatchWithoutCourierReturn;
+  const confirmedAfterOmission =
+    includeExceptions &&
+    previousOmission &&
+    !order.eligibilityUnverified &&
+    !order.stockDisposition;
   const cancelledBeforePickup =
     order.stockDisposition === 'cancelled' &&
     !previous?.dispatchObserved &&
-    !previous?.order.eligibilityUnverified;
+    (!previous?.order.eligibilityUnverified || previousOmission);
   if (
-    forStock &&
+    includeExceptions &&
     previous &&
     previous.order.stockDisposition !== order.stockDisposition &&
-    !cancelledBeforePickup
+    !cancelledBeforePickup &&
+    !confirmedAfterOmission
   ) {
     order.stockDisposition = 'uncertain';
     order.eligibilityUnverified = true;
   }
-  if (previous?.order.eligibilityUnverified) order.eligibilityUnverified = true;
+  if (previous?.order.eligibilityUnverified && !confirmedAfterOmission && !cancelledBeforePickup)
+    order.eligibilityUnverified = true;
   if (previous?.order.stockDispatchObserved) order.stockDispatchObserved = true;
   if (previous?.order.stockReconciliationRequired) order.stockReconciliationRequired = true;
   if (previous?.order.stockReturnConflict) order.stockReturnConflict = true;
-  if (forStock && previous) {
+  if (includeExceptions && previous) {
     if (
       (previous.order.stockDisposition === 'cancelled' && line.dispatchObserved) ||
       (order.marketplaceStatus === 'CANCELLED' && previous.dispatchObserved)
@@ -567,15 +586,20 @@ function rememberLine(
   if (
     order.stockReconciliationRequired ||
     order.stockReturnObserved ||
-    (previous?.order.eligibilityUnverified && !previous.order.postDispatchWithoutCourierReturn)
-  )
+    (previous?.order.eligibilityUnverified && !previousOmission)
+  ) {
     delete order.postDispatchWithoutCourierReturn;
+    delete order.billingPreDispatchWithoutCourierReturn;
+  }
   if (!order.marketplaceStatus && previous?.order.marketplaceStatus) {
     order.marketplaceStatus = previous.order.marketplaceStatus;
     order.statusVerifiedAt = previous.order.statusVerifiedAt;
   }
   line.invoiceEligible =
-    (order.stockReturnVerified || (!order.stockDisposition && !order.eligibilityUnverified)) &&
+    (order.stockReturnVerified ||
+      (includeExceptions &&
+        (order.postDispatchWithoutCourierReturn || order.billingPreDispatchWithoutCourierReturn)) ||
+      (!order.stockDisposition && !order.eligibilityUnverified)) &&
     (line.invoiceEligible || previous?.invoiceEligible === true);
   lines.set(order.orderItemId, line);
 }
@@ -660,6 +684,7 @@ export class FlipkartBillingClient {
     from: string,
     to: string,
     includeInvoices = false,
+    includeBillingHistory = false,
   ): Promise<FlipkartBillingOrder[]> {
     verifyToken(token);
     const earliest = Date.parse(from);
@@ -671,6 +696,8 @@ export class FlipkartBillingClient {
       latest - earliest > maximumWindow
     )
       throw new FlipkartBillingError('Choose a Flipkart order review period of up to 31 days.');
+    if (includeBillingHistory)
+      return this.readHistory(token, from, to, sellerStockScope, includeInvoices, 'billingHistory');
     const lines = new Map<string, ShipmentLine>();
     const excluded = new Set<string>();
     const scope: SearchScope = { ...sellerStockScope, identities: new Map() };
@@ -698,8 +725,17 @@ export class FlipkartBillingClient {
     from: string,
     to: string,
     includeInvoices = false,
+    optionalInvoices = false,
   ): Promise<FlipkartBillingOrder[]> {
-    return this.readHistory(token, from, to, sellerStockScope, includeInvoices, 'stock');
+    return this.readHistory(
+      token,
+      from,
+      to,
+      sellerStockScope,
+      includeInvoices,
+      'stock',
+      optionalInvoices,
+    );
   }
 
   async readFulfilmentOrders(
@@ -726,6 +762,7 @@ export class FlipkartBillingClient {
     scope: ShipmentScope,
     includeInvoices: boolean,
     mode: 'stock' | 'billingHistory',
+    optionalInvoices = mode === 'billingHistory',
   ): Promise<FlipkartBillingOrder[]> {
     verifyToken(token);
     const earliest = Date.parse(from);
@@ -769,7 +806,7 @@ export class FlipkartBillingClient {
       if (end === latest) break;
       start = end;
     }
-    if (includeInvoices) await this.addInvoiceNumbers(token, lines, mode === 'billingHistory');
+    if (includeInvoices) await this.addInvoiceNumbers(token, lines, optionalInvoices);
     return Array.from(lines.values(), (line) => line.order);
   }
 
@@ -807,6 +844,7 @@ export class FlipkartBillingClient {
           line.order.stockDisposition = 'uncertain';
           line.order.eligibilityUnverified = true;
           delete line.order.postDispatchWithoutCourierReturn;
+          delete line.order.billingPreDispatchWithoutCourierReturn;
           if (line.order.stockReturnVerified) {
             delete line.order.stockReturnVerified;
             line.order.stockReconciliationRequired = true;

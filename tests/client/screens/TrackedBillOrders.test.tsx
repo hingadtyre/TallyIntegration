@@ -47,6 +47,7 @@ test('partial counts distinguish retained identities, verified statuses, reserve
         {
           ...order,
           marketplaceStatus: 'READY_TO_DISPATCH',
+          courierReturnUnreported: true,
           statusVerifiedAt: verifiedAt,
           reserved: { quantity: 4, unit: 'tyres' },
         },
@@ -56,6 +57,7 @@ test('partial counts distinguish retained identities, verified statuses, reserve
           reason: 'Bill check incomplete.',
           status: 'review',
           marketplaceStatus: 'SHIPPED',
+          marketplaceReturnReported: true,
           savedOnly: true,
         },
       ],
@@ -77,11 +79,13 @@ test('partial counts distinguish retained identities, verified statuses, reserve
   const live = within(table.getByRole('row', { name: /item-live/ }));
   const saved = within(table.getByRole('row', { name: /item-saved/ }));
   assert.ok(live.getByText('Ready to dispatch'));
+  assert.ok(live.getByText('Courier-return status was missing from Flipkart’s shipment search.'));
   assert.ok(live.getByText('No matched bill'));
   assert.ok(live.getByText('4 tyres reserved'));
   assert.match(live.getByText(/Last verified/).textContent!, /26 Nov 2026/);
   assert.match(screen.getByText(/Last complete check/).textContent!, /26 Nov 2026/);
   assert.ok(saved.getByText('Shipped'));
+  assert.ok(saved.getByText('Flipkart reported a return for this item.'));
   assert.ok(saved.getByText(/Saved order item/));
   assert.ok(saved.getByText('Bill check incomplete.'));
   assert.equal(saved.queryByText(/Last verified/), null);

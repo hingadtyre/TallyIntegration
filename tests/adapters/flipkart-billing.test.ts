@@ -4,6 +4,11 @@ import {
   FlipkartBillingClient,
   FlipkartBillingError,
 } from '../../src/adapters/flipkart-billing.js';
+import {
+  hasUnverifiedCourierReturn,
+  isBillEligible,
+  isVerifiedSale,
+} from '../../src/shared/stock-coverage.js';
 
 const from = '2026-11-01T00:00:00.000Z';
 const to = '2026-11-08T00:00:00.000Z';
@@ -30,6 +35,188 @@ const shipment = {
 };
 const empty = () => Response.json({ hasMore: false, shipments: [] });
 const searchable = ['PICKUP_COMPLETE', 'SHIPPED', 'DELIVERED'];
+
+test('the retrospective preview keeps verified cancellations and returns and rejects held or replacement lines for billing', async () => {
+  const client = new FlipkartBillingClient({
+    request: async (url, options) => {
+      assert.equal(String(url), search);
+      const { filter } = JSON.parse(String(options?.body));
+      if (filter.shipmentTypes[0] !== 'NORMAL') return empty();
+      const item = (id: string, fields: Record<string, unknown>) => ({
+        ...baseItem,
+        orderItemId: id,
+        ...fields,
+      });
+      let orderItems;
+      if (filter.cancellationType === 'buyerCancellation')
+        orderItems = [
+          item('cancelled', { status: 'CANCELLED', cancellationDate: to }),
+          item('undated', { status: 'CANCELLED' }),
+        ];
+      else if (filter.type === 'postDispatch' && filter.states[0] === 'SHIPPED')
+        orderItems = [
+          item('returned', { status: 'RETURNED' }),
+          item('replacement', { status: 'RETURNED', is_replacement: true }),
+        ];
+      else if (filter.hold) orderItems = [item('held', { courierReturn: null })];
+      else return empty();
+      return Response.json({
+        hasMore: false,
+        shipments: [{ ...shipment, hold: filter.hold ?? false, orderItems }],
+      });
+    },
+  });
+  assert.deepEqual(await client.readOrders(token, from, to), []);
+  const orders = await client.readOrders(token, from, to, false, true);
+  assert.deepEqual(orders.map((order) => order.orderItemId).sort(), [
+    'cancelled',
+    'held',
+    'replacement',
+    'returned',
+    'undated',
+  ]);
+  assert.deepEqual(
+    orders
+      .filter(isBillEligible)
+      .map((order) => order.orderItemId)
+      .sort(),
+    ['cancelled', 'returned'],
+  );
+});
+
+test('only an otherwise verified shipment can use omitted courier-return information across the five billing programmes', async () => {
+  for (const [group, profile, kind] of [
+    ['standard', 'Seller_Fulfilment', 'NORMAL'],
+    ['selfShip', 'Seller_Fulfilment', 'SELF'],
+    ['express', 'Seller_Fulfilment', 'EXPRESS'],
+    ['smart', 'Smart_Fulfilment', 'SELF'],
+    ['fbf', 'Flipkart_Fulfilment', 'EXPRESS'],
+  ] as const) {
+    const client = new FlipkartBillingClient({
+      request: async (url, options) => {
+        assert.equal(String(url), search);
+        const { filter } = JSON.parse(String(options?.body));
+        if (filter.hold || filter.shipmentTypes[0] !== kind) return empty();
+        const before = filter.type === 'preDispatch';
+        if (!before && (filter.type !== 'postDispatch' || filter.states[0] !== 'SHIPPED'))
+          return empty();
+        const sale = {
+          ...baseItem,
+          courierReturn: null,
+          serviceProfile: profile,
+          status: before ? 'APPROVED' : 'SHIPPED',
+        };
+        const orderItems = [
+          { ...sale, orderItemId: sale.status },
+          { ...sale, orderItemId: sale.status + '-replacement', isReplacement: true },
+        ];
+        return Response.json({
+          hasMore: false,
+          shipments: [{ ...shipment, shipmentType: kind, orderItems }],
+        });
+      },
+    });
+    const orders = await client.readFulfilmentOrders(token, from, to, group);
+    assert.deepEqual(
+      orders.filter(hasUnverifiedCourierReturn).map((order) => order.orderItemId),
+      ['APPROVED', 'SHIPPED'],
+      group,
+    );
+    assert.deepEqual(
+      orders.filter(isBillEligible).map((order) => order.orderItemId),
+      ['APPROVED', 'SHIPPED'],
+      group,
+    );
+    assert.equal(isVerifiedSale(orders[0]), group === 'standard' || group === 'selfShip', group);
+  }
+});
+
+test('a dispatched sale with a missing search location uses consistent exact details and rejects contradictory courier-return evidence', async () => {
+  const sale = { ...baseItem, status: 'SHIPPED', courierReturn: null };
+  let reportedReturn = false;
+  const client = new FlipkartBillingClient({
+    request: async (url, options) => {
+      if (options?.method === 'GET') {
+        assert.equal(new URL(String(url)).searchParams.get('shipmentIds'), shipment.shipmentId);
+        return Response.json({
+          shipments: [{ ...shipment, orderItems: [{ ...sale, courierReturn: reportedReturn }] }],
+        });
+      }
+      const { filter } = JSON.parse(String(options?.body));
+      if (
+        filter.type !== 'postDispatch' ||
+        filter.shipmentTypes[0] !== 'NORMAL' ||
+        filter.states[0] !== 'SHIPPED'
+      )
+        return empty();
+      return Response.json({
+        hasMore: false,
+        shipments: [{ ...shipment, locationId: null, orderItems: [sale] }],
+      });
+    },
+  });
+  const [order] = await client.readOrders(token, from, to, false, true);
+  assert.equal(order.locationId, shipment.locationId);
+  assert.equal(isBillEligible(order), true);
+  reportedReturn = true;
+  await assert.rejects(
+    client.readOrders(token, from, to, false, true),
+    /incomplete or inconsistent/,
+  );
+});
+
+test('consistent forward progress can resolve an earlier omission without clearing conflicting shipment evidence', async () => {
+  let earlierReplacement: boolean | undefined = false;
+  const client = new FlipkartBillingClient({
+    request: async (_url, options) => {
+      const { filter } = JSON.parse(String(options?.body));
+      if (filter.shipmentTypes[0] !== 'EXPRESS') return empty();
+      if (filter.hold || (filter.type !== 'preDispatch' && filter.states[0] !== 'SHIPPED'))
+        return empty();
+      const before = filter.type === 'preDispatch';
+      const order = {
+        ...baseItem,
+        status: before ? 'PACKED' : 'SHIPPED',
+        is_replacement: before ? earlierReplacement : false,
+        courierReturn: before ? null : false,
+      };
+      return Response.json({
+        hasMore: false,
+        shipments: [{ ...shipment, shipmentType: 'EXPRESS', orderItems: [order] }],
+      });
+    },
+  });
+  const [forward] = await client.readFulfilmentOrders(token, from, to, 'express');
+  assert.equal(forward.marketplaceStatus, 'SHIPPED');
+  assert.ok(isVerifiedSale(forward));
+  earlierReplacement = undefined;
+  const [disputed] = await client.readFulfilmentOrders(token, from, to, 'express');
+  assert.equal(isBillEligible(disputed), false);
+});
+
+test('the original forward-only order reader skips invoice requests for dispatched sales with unverified return status', async () => {
+  const client = new FlipkartBillingClient({
+    request: async (url, options) => {
+      assert.equal(String(url), search);
+      const { filter } = JSON.parse(String(options?.body));
+      if (
+        filter.shipmentTypes[0] !== 'NORMAL' ||
+        filter.type !== 'postDispatch' ||
+        filter.states[0] !== 'SHIPPED'
+      )
+        return empty();
+      return Response.json({
+        hasMore: false,
+        shipments: [
+          { ...shipment, orderItems: [{ ...baseItem, status: 'SHIPPED', courierReturn: null }] },
+        ],
+      });
+    },
+  });
+  const [order] = await client.readOrders(token, from, to, true);
+  assert.equal(order.eligibilityUnverified, true);
+  assert.equal(order.invoiceLookup, undefined);
+});
 
 test('billing fulfilment groups cover each documented profile and shipment type once and retain exceptional orders', async () => {
   const types = ['NORMAL', 'SELF', 'EXPRESS'];
@@ -499,6 +686,7 @@ test('tracked shipments survive denied invoice access and an invalid invoice bat
   let denied = true;
   let remainingHasInvoice = true;
   const client = new FlipkartBillingClient({
+    now: () => Date.parse(to),
     request: async (url, options) => {
       if (String(url).endsWith('/invoices')) {
         if (String(url).includes('shipment-0,')) {
@@ -553,6 +741,8 @@ test('tracked shipments survive denied invoice access and an invalid invoice bat
   assert.equal(fresh[25].invoiceNumber, 'FK-25');
   assert.equal(fresh[25].invoiceLookup, undefined);
   await assert.rejects(client.readStockOrders(token, from, to, true), /rejected access/);
+  const withOptionalInvoices = await client.readStockOrders(token, from, to, true, true);
+  assert.deepEqual(withOptionalInvoices, fresh);
   denied = false;
   remainingHasInvoice = false;
   const retried = await read();
@@ -560,6 +750,8 @@ test('tracked shipments survive denied invoice access and an invalid invoice bat
   assert.equal(retried[0].invoiceLookup, 'failed');
   assert.equal(retried[25].invoiceNumber, null);
   assert.equal(retried[25].invoiceLookup, 'no-number');
+  assert.deepEqual(await client.readStockOrders(token, from, to, true, true), retried);
+  await assert.rejects(client.readStockOrders(token, from, to, true), /incomplete or inconsistent/);
 });
 
 test('malformed return add-ons cannot verify a sale or release a cancelled order', async () => {

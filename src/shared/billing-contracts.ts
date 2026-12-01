@@ -57,7 +57,15 @@ export interface BillLookupCandidate extends BillCandidate {
   issue: string | null;
 }
 
-export interface BillLookup {
+export interface BillingMarketplaceStatus {
+  marketplaceStatus?: string;
+  marketplaceHold?: boolean;
+  statusVerifiedAt?: string;
+  courierReturnUnreported?: true;
+  marketplaceReturnReported?: true;
+}
+
+export interface BillLookup extends BillingMarketplaceStatus {
   reviewId: string;
   orderItemId: string;
   orderId: string;
@@ -72,7 +80,7 @@ export interface BillLookup {
   bills: BillLookupCandidate[];
 }
 
-export interface BillingRow {
+export interface BillingRow extends BillingMarketplaceStatus {
   orderItemId: string;
   orderId: string;
   listingId: string;
@@ -86,6 +94,7 @@ export interface BillingRow {
   reason: string;
   bill: BillCandidate | null;
   manualBillId?: string;
+  canFindBill?: boolean;
   candidates: BillCandidate[];
 }
 
@@ -137,15 +146,12 @@ export interface PendingOrderResult {
   returnReceipt?: ReturnReceiptAction;
 }
 
-export interface TrackedBillOrder {
+export interface TrackedBillOrder extends BillingMarketplaceStatus {
   orderItemId: string;
   orderId: string;
   orderDate: string;
   sku: string;
   fulfilment?: BillingFulfilment;
-  marketplaceStatus?: string;
-  marketplaceHold?: boolean;
-  statusVerifiedAt?: string;
   savedOnly?: boolean;
   reserved?: { quantity: number; unit: string };
   returnReceipt?: ReturnReceiptAction;

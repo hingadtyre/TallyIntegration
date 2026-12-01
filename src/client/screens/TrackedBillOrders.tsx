@@ -9,10 +9,10 @@ import { errorMessage, RequestError, requestJson } from '../api.js';
 import { formatIndiaDay } from '../format.js';
 import type { BillTarget } from './FindTallyBill.js';
 import {
+  BillingOrderStatus,
   ExactOrderLookup,
   fulfilmentLabels,
   indiaTimestamp,
-  marketplaceStatusLabel,
 } from './MarketplaceOrderLookup.js';
 
 const pageSize = 50;
@@ -434,14 +434,11 @@ function TrackedOrderRow({
         {order.fulfilment && <small>{fulfilmentLabels[order.fulfilment]}</small>}
       </td>
       <td data-label="Marketplace status">
-        <strong>{marketplaceStatusLabel(order.marketplaceStatus, order.marketplaceHold)}</strong>
-        {order.marketplaceStatus && order.statusVerifiedAt && (
-          <small>Last verified {indiaTimestamp(order.statusVerifiedAt)}</small>
-        )}
+        <BillingOrderStatus order={order} />
         {order.savedOnly && <small>Saved order item · unseen in this check</small>}
       </td>
       <td data-label="Billing status">
-        <strong>{statusLabel[order.status]}</strong>
+        <strong>{match ? 'Billed' : statusLabel[order.status]}</strong>
         {match && (
           <>
             <small>

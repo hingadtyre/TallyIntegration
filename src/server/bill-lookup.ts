@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { BillLookup, TrackedBillHistory } from '../shared/billing-contracts.js';
-import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
-import { isVerifiedSale } from '../shared/stock-coverage.js';
+import {
+  billingMarketplaceStatus,
+  hasUnverifiedCourierReturn,
+  isBillEligible,
+  isVerifiedSale,
+} from '../shared/stock-coverage.js';
 import {
   fingerprint,
   isInspectedBillLink,
@@ -37,19 +41,6 @@ function invalidateBillStock(state: Snapshot, link: BillingLink) {
     (i) => i.companyId === link.companyId && i.externalId === link.itemId,
   );
   if (item) invalidateReservationDrafts(state, new Set([item.id]));
-}
-
-function inspectableShipment(order: FlipkartBillingOrder) {
-  return (
-    !!order.postDispatchWithoutCourierReturn &&
-    !!order.stockDispatchObserved &&
-    !order.stockReturnObserved &&
-    !order.stockReturnConflict &&
-    !order.stockReconciliationRequired &&
-    !order.stockIdentityConflict &&
-    order.marketplaceHold !== true &&
-    ['SHIPPED', 'DELIVERED', 'PICKUP_COMPLETE'].includes(order.marketplaceStatus ?? '')
-  );
 }
 
 function trackedOrders(
@@ -96,13 +87,21 @@ function trackedOrders(
           [...groups].every((group) => !failed?.has(group))
         : !failed?.has('standard') && !failed?.has('selfShip'));
     const saved = links.get(order.orderItemId);
+    const requiresVoucherCheck =
+      (saved && isInspectedBillLink(saved)) ||
+      !isVerifiedSale(order) ||
+      hasUnverifiedCourierReturn(order);
+    const incompleteClaimCheck =
+      expanded &&
+      requiresVoucherCheck &&
+      (match?.method === 'seller-confirmed'
+        ? !expanded.check.complete
+        : expanded.failedGroups.size > 0 || expanded.unreadableBills.size > 0);
     const uncheckedClaim =
       result.status === 'matched' &&
       ((itemId && expanded?.uncheckedItems.get(itemId)) ||
-        (saved &&
-          isInspectedBillLink(saved) &&
-          expanded?.check.complete === false &&
-          'Retry the incomplete fulfilment checks to verify the previously linked Tally bill.'));
+        (incompleteClaimCheck &&
+          'Retry the incomplete fulfilment checks to verify the Tally bill and competing orders.'));
     const stockGroup = groups?.size
       ? [...groups].every((group) => group === 'standard' || group === 'selfShip')
       : expanded?.stockOrders.has(order.orderItemId);
@@ -129,19 +128,19 @@ function trackedOrders(
       !expanded.uncheckedItems.has(itemId) &&
       mappedSaleItem(ctx, accountId, order) &&
       result.returnReceipt;
-    const inspectOnly =
-      inspectableShipment(order) &&
-      !!observed &&
-      !isVerifiedSale(order) &&
+    const knownQuantity =
+      !!item &&
       mappedUnits(order, mappedSaleListing(ctx, accountId, order, 'billing') ?? undefined) !== null;
+    const canFindBill =
+      checked &&
+      !expanded?.check.billingIssue &&
+      !saved &&
+      !match &&
+      knownQuantity &&
+      isBillEligible(order);
     history.orders.push({
       ...identity,
-      ...(!order.stockIdentityConflict &&
-        order.marketplaceStatus && {
-          marketplaceStatus: order.marketplaceStatus,
-          statusVerifiedAt: order.statusVerifiedAt,
-          marketplaceHold: order.marketplaceHold,
-        }),
+      ...billingMarketplaceStatus(order),
       ...(expanded && !observed && { savedOnly: true }),
       ...(checked &&
         !billingOnly &&
@@ -180,18 +179,8 @@ function trackedOrders(
                     ? 'No verified Tally bill was found for this sale.'
                     : expanded && result.status === 'cancelled'
                       ? 'The marketplace confirmed this order was cancelled before dispatch.'
-                      : inspectOnly
-                        ? 'Flipkart confirms this shipment. Its return status is unverified. You can inspect a Tally bill while stock and billing await verification.'
-                        : result.reason),
-      canFindBill:
-        checked &&
-        !expanded?.check.billingIssue &&
-        !saved &&
-        !!itemId &&
-        ((isVerifiedSale(order) &&
-          result.baseUnits !== null &&
-          (result.status === 'reserved' || result.status === 'review')) ||
-          inspectOnly),
+                      : result.reason),
+      canFindBill,
       ...(saved && { manualBillId: saved.billId, linkToken: fingerprint(saved) }),
       ...(bill && { manualBillNumber: bill.number, manualBillDate: bill.date }),
     });
@@ -224,12 +213,7 @@ function inspectBill(
       'This order item could not be verified for this seller and company in the reviewed period.',
     );
   const item = target.itemId ? ctx.items.get(target.itemId) : undefined;
-  const inspectOnly =
-    !isVerifiedSale(target.order) &&
-    inspectableShipment(target.order) &&
-    expanded?.observed.has(search.orderItemId);
-  if (!item || (!isVerifiedSale(target.order) && !inspectOnly))
-    throw conflict(target.result.reason);
+  if (!item || !isBillEligible(target.order)) throw conflict(target.result.reason);
   const incomplete = expanded?.check.complete === false;
   const uncheckedClaim = expanded?.uncheckedItems.get(item.id);
   const { rows, voucherMatches } = matchBills(
@@ -247,15 +231,7 @@ function inspectBill(
     search,
   );
   const row = rows.find((r) => r.orderItemId === search.orderItemId);
-  const baseUnits =
-    row?.baseUnits ??
-    (inspectOnly
-      ? mappedUnits(
-          target.order,
-          mappedSaleListing(ctx, search.accountId, target.order, 'billing') ?? undefined,
-        )
-      : null);
-  if (!row || baseUnits === null)
+  if (!row || row.baseUnits === null)
     throw conflict('Verify the stock item, pickup location and Set of for this order first.');
   const expectedReference = row.referenceValue ?? null;
   const itemNames = new Map(
@@ -268,14 +244,13 @@ function inspectBill(
     .sort((a, b) => a.bill.id.localeCompare(b.bill.id))
     .map((m) => {
       const issue =
-        (inspectOnly
-          ? 'Flipkart has not verified this shipment’s return status. This bill can be inspected only.'
-          : null) ??
         m.reason ??
         uncheckedClaim ??
         (incomplete
           ? 'Retry the incomplete fulfilment checks before confirming a bill. Another order could claim it.'
-          : null);
+          : target.match
+            ? 'This order already has a bill assignment.'
+            : null);
       if (!issue && m.link) links.set(m.bill.id, m.link);
       return {
         ...m.bill,
@@ -296,17 +271,18 @@ function inspectBill(
     orderItemId: row.orderItemId,
     orderId: row.orderId,
     orderDate: target.order.orderDate,
+    ...billingMarketplaceStatus(target.order),
     sku: row.sku,
     ledgerName: rule.ledgerName,
     itemName: item.name,
     unit: item.unit,
-    baseUnits,
+    baseUnits: row.baseUnits,
     expectedReference,
     field: rule.field,
     bills,
   };
   const version = fingerprint([
-    result,
+    { ...result, statusVerifiedAt: undefined },
     [...links],
     ctx.signature,
     ctx.reviewState,
@@ -337,9 +313,10 @@ export class BillLookupService {
       search.previewId
         ? this.billing.previewStartForOrder(search, search.previewId, search.orderItemId)
         : undefined;
+    const previewFrom = previewStart();
     const expanded =
-      this.tracked && this.store.readBillingTrackingStart(search.companyId)
-        ? await this.tracked.check(search, {}, { previewFrom: previewStart() })
+      this.tracked && (previewFrom || this.store.readBillingTrackingStart(search.companyId))
+        ? await this.tracked.check(search, {}, { previewFrom })
         : undefined;
     const evidence =
       expanded?.evidence ??
@@ -347,7 +324,7 @@ export class BillLookupService {
         search.companyId,
         search.accountId,
         search.orderItemId,
-        previewStart(),
+        previewFrom,
       ));
     previewStart();
     const match = inspectBill(evidence, search, expanded);

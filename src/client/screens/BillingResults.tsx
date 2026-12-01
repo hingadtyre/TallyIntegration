@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { BillingReport, BillingRow } from '../../shared/billing-contracts.js';
 import { formatDateTime, formatIndiaDay, formatUnits } from '../format.js';
 import { BilledOrders } from './BilledOrders.js';
+import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 import { TrackedBillOrders, type TrackedBillScope } from './TrackedBillOrders.js';
 
 const statusLabel: Record<BillingRow['status'], string> = {
@@ -112,6 +113,7 @@ function BillingPreview({
                   <thead>
                     <tr>
                       <th>Order item</th>
+                      <th>Marketplace status</th>
                       <th>Item and stock</th>
                       <th>Tally bill</th>
                     </tr>
@@ -221,6 +223,9 @@ function OrderRow({
           </small>
         )}
       </td>
+      <td data-label="Marketplace status">
+        <BillingOrderStatus order={row} />
+      </td>
       <td data-label="Item and stock">
         <strong>{row.sku}</strong>
         <small>
@@ -276,7 +281,7 @@ function OrderRow({
         )}
         {confirmed &&
           onFindBill &&
-          (row.status === 'review' || row.status === 'unmatched') &&
+          (row.canFindBill ?? (row.status === 'review' || row.status === 'unmatched')) &&
           row.baseUnits !== null &&
           !row.manualBillId && (
             <button

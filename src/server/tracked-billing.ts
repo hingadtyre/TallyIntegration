@@ -7,11 +7,13 @@ import {
 import { TallyClient, type TallySalesBill } from '../adapters/tally.js';
 import {
   billingFulfilments,
+  type BillingRule,
   type BillingFulfilment,
   type MarketplaceOrderLookup,
   type TrackedBillHistory,
 } from '../shared/billing-contracts.js';
 import {
+  isBillEligible,
   isVerifiedReturn,
   isVerifiedSale,
   type StockSyncCoverage,
@@ -27,6 +29,7 @@ import { sampleBills, sampleOrderDate } from './billing-sample.js';
 import type { BillingSources } from './billing-service.js';
 import {
   coverageIssue,
+  hasAutomaticBillReceipt,
   mergeBillingObservations,
   mergeRetainedBillOrders,
   reconcileOrders,
@@ -193,24 +196,32 @@ export class TrackedBillingService {
   async check(
     scope: BillingScope,
     input: Record<string, unknown> = {},
-    inspection?: { previewFrom?: string },
+    inspection?: { previewFrom?: string; previewRule?: BillingRule },
   ) {
     const { companyId, accountId } = scope;
     const key = JSON.stringify([companyId, accountId]);
-    const configuration = () =>
-      stockConfiguration(
+    const configuration = () => {
+      const billing = this.store.readBilling();
+      // A setup preview checks the proposed seller ledger and reference without saving either.
+      if (inspection?.previewRule) {
+        billing.rules = billing.rules.filter(
+          (r) => r.companyId !== companyId || r.accountId !== accountId,
+        );
+        billing.rules.push({ ...scope, ...inspection.previewRule });
+      }
+      return stockConfiguration(
         this.store.read(),
         this.store.readMarketplace(),
-        this.store.readBilling(),
+        billing,
         companyId,
       );
+    };
     const ctx = configuration();
     const trackingFrom = this.store.readBillingTrackingStart(companyId);
-    if (!trackingFrom) throw new InputError('Choose a billing tracking start date first.', 409);
+    const start = trackingFrom ?? inspection?.previewFrom;
+    if (!start) throw new InputError('Choose a billing tracking start date first.', 409);
     const from =
-      inspection?.previewFrom && inspection.previewFrom < trackingFrom
-        ? inspection.previewFrom
-        : trackingFrom;
+      inspection?.previewFrom && inspection.previewFrom < start ? inspection.previewFrom : start;
     const signature = fingerprint([ctx.signature, ctx.reviewState, trackingFrom]);
     const previous = this.sessions.get(key);
     const retry = input.retryGroup !== undefined || input.checkId !== undefined;
@@ -240,9 +251,19 @@ export class TrackedBillingService {
       ),
     };
     const rules = rulesForCheck(ctx, coverage, { accountId, orderItemIds: 'all' }, true, false);
-    // Inspecting a voucher also checks references on the other participating sellers' orders.
-    const checkInspectedInvoices =
+    // Exact voucher inspection also checks the invoice references of competing sellers.
+    const checkCompetingInvoices =
       !!inspection ||
+      rules.some((rule) => rule.field !== 'manual' && rule.reference === 'orderItemId') ||
+      coverage.orders.some(
+        ({ accountId: seller, order }) =>
+          hasAutomaticBillReceipt(order) && rules.some((rule) => rule.accountId === seller),
+      ) ||
+      rules.some((rule) =>
+        this.store
+          .readBillingOrders(companyId, rule.accountId, from, to)
+          .some(({ order }) => hasAutomaticBillReceipt(order)),
+      ) ||
       ctx.billing.links.some(
         (link) =>
           link.companyId === companyId &&
@@ -251,7 +272,7 @@ export class TrackedBillingService {
       );
     const invoiceAccounts = new Set(
       rules
-        .filter((rule) => checkInspectedInvoices || usesInvoiceNumber(rule))
+        .filter((rule) => checkCompetingInvoices || usesInvoiceNumber(rule))
         .map((rule) => rule.accountId),
     );
     const revisions = new Map<string, number>();
@@ -350,7 +371,7 @@ export class TrackedBillingService {
         } catch {
           billingIssue =
             'Could not read the Tally sales bills for this check. Verify the company and ledger, then refresh.';
-          if (inspection) throw new InputError(billingIssue, 502);
+          if (inspection && !inspection.previewRule) throw new InputError(billingIssue, 502);
           unreadableLedgers.add(rule.ledgerId);
           bills = [];
         }
@@ -431,7 +452,7 @@ export class TrackedBillingService {
           observations
             .filter(({ order }) => {
               const current = reconciled.get(order.orderItemId);
-              return current?.invoiceLookup === 'failed' && isVerifiedSale(current);
+              return current?.invoiceLookup === 'failed' && isBillEligible(current);
             })
             .map(({ group }) => group),
         );

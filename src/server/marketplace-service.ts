@@ -924,7 +924,6 @@ export class MarketplaceService {
         input,
         () => this.verifiedToken(account.id),
         this.sellerGuard(account.id),
-        this.availability,
         this.trackedBilling,
       ),
     );

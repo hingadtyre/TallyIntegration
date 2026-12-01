@@ -273,7 +273,7 @@ test('an unbilled whole order item returns to shared stock exactly once, includi
   assert.deepEqual(await s.receive(action.token), { saved: true });
 });
 
-test('a bill appearing during the return check and its later reversal follow the Tally balance', async (t) => {
+test('a bill first found during a return needs confirmation and its later reversal follows the Tally balance', async (t) => {
   const s = setup(t, [2]);
   s.confirm();
   s.setStock(10);
@@ -283,6 +283,17 @@ test('a bill appearing during the return check and its later reversal follow the
   const action = (await s.returnRow()).returnReceipt!;
   s.bills.set('seller-0', [s.bill()]);
   s.setStock(8);
+  await assert.rejects(s.receive(action.token), /incomplete order and bill evidence/);
+  const review = (await s.billCommand('find-bill', {
+    orderItemId: 'line',
+    billNumber: 'B1',
+  })) as BillLookup;
+  assert.equal(review.bills[0]?.issue, null);
+  await s.billCommand('link-bill', {
+    orderItemId: 'line',
+    billId: 'voucher',
+    reviewId: review.reviewId,
+  });
   assert.deepEqual(await s.receive(action.token), { saved: true });
   assert.equal(
     s.f.store.readStockCoverage(s.companyId)!.orders[0].order.sellableReturnToken,
@@ -296,6 +307,196 @@ test('a bill appearing during the return check and its later reversal follow the
   s.bills.set('seller-0', [{ ...s.bill(), lines: [] }]);
   assert.equal((await s.available()).available, 10);
   assert.equal((await s.returnRow()).status, 'accounted');
+});
+
+test('stock can use the exact order-item bill when a shipped order lacks only the courier-return flag', async (t) => {
+  const s = setup(t, [2]);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].reference = 'orderItemId';
+  });
+  s.confirm();
+  const sale: FlipkartBillingOrder = {
+    ...s.orders.get('seller-0')![0],
+    stockShipmentId: 'shipment',
+    stockDisposition: 'uncertain',
+    stockDispatchObserved: true,
+    eligibilityUnverified: true,
+    postDispatchWithoutCourierReturn: true,
+    marketplaceStatus: 'SHIPPED',
+    marketplaceHold: false,
+    statusVerifiedAt: new Date().toISOString(),
+  };
+  s.orders.set('seller-0', [sale]);
+  s.bills.set('seller-0', [s.bill()]);
+  await assert.rejects(s.available(), /unresolved sale/);
+  s.bills.set('seller-0', [{ ...s.bill(), reference: 'line' }]);
+  s.setStock(4);
+  assert.equal((await s.available()).available, 4);
+  assert.equal((await s.returnRow()).status, 'matched');
+  s.restoreService();
+  s.orders.set('seller-0', [returned(sale)]);
+  assert.equal((await s.returnRow()).status, 'matched');
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.bills.clear();
+  s.setStock(6);
+  assert.equal((await s.available()).available, 6);
+  s.restoreService();
+  s.orders.set('seller-0', []);
+  assert.equal((await s.returnRow()).status, 'accounted');
+  assert.equal(
+    s.f.store.readStockCoverage(s.companyId)!.orders[0].order.sellableReturnToken,
+    undefined,
+  );
+});
+
+for (const recordedIn of ['stock', 'billing']) {
+  test(`a bill originally matched on order ID in ${recordedIn} survives a later courier-return omission`, async (t) => {
+    const s = setup(t, [2]);
+    s.confirm();
+    const approved: FlipkartBillingOrder = {
+      ...s.orders.get('seller-0')![0],
+      marketplaceStatus: 'APPROVED',
+      marketplaceHold: false,
+      stockShipmentId: 'shipment',
+      statusVerifiedAt: new Date().toISOString(),
+    };
+    s.orders.set('seller-0', [approved]);
+    s.bills.set('seller-0', [s.bill()]);
+    s.setStock(4);
+    if (recordedIn === 'billing') {
+      s.source.stockRead = () => {
+        throw new Error('Tally stock unavailable');
+      };
+      assert.equal((await s.track()).evidence.orders[0].result.status, 'matched');
+      assert.equal(
+        s.f.store.readStockCoverage(s.companyId)!.orders[0].order.verifiedDeduction,
+        undefined,
+      );
+      s.source.stockRead = () => 4;
+    } else {
+      assert.equal((await s.available()).available, 4);
+    }
+    s.restoreService();
+    s.orders.set('seller-0', [
+      {
+        ...approved,
+        marketplaceStatus: 'SHIPPED',
+        stockDisposition: 'uncertain',
+        stockDispatchObserved: true,
+        postDispatchWithoutCourierReturn: true,
+        eligibilityUnverified: true,
+        statusVerifiedAt: new Date().toISOString(),
+      },
+    ]);
+    assert.equal((await s.available()).available, 4);
+    assert.equal((await s.returnRow()).status, 'matched');
+    s.bills.set('seller-0', [s.bill(0, 'another-voucher')]);
+    await assert.rejects(s.available(), /unresolved sale/);
+    s.bills.set('seller-0', [{ ...s.bill(), reference: 'amended-order-reference' }]);
+    await assert.rejects(s.available(), /unresolved sale/);
+  });
+}
+
+test('a bill verified while packing survives cancellation and reversal without reinstating the reservation', async (t) => {
+  const s = setup(t, [2]);
+  s.confirm();
+  const sale = {
+    ...s.orders.get('seller-0')![0],
+    stockShipmentId: 'shipment',
+    marketplaceStatus: 'PACKED',
+    marketplaceHold: false,
+  };
+  s.orders.set('seller-0', [sale]);
+  assert.equal((await s.available()).reservedUnits, 2);
+  s.bills.set('seller-0', [s.bill()]);
+  s.setStock(4);
+  assert.equal((await s.available()).available, 4);
+  s.restoreService();
+  s.orders.set('seller-0', [
+    { ...sale, stockDisposition: 'cancelled', marketplaceStatus: 'CANCELLED' },
+  ]);
+  assert.equal((await s.available()).available, 4);
+  assert.equal((await s.returnRow()).status, 'matched');
+  s.bills.clear();
+  s.setStock(6);
+  assert.equal((await s.available()).available, 6);
+  s.restoreService();
+  s.orders.set('seller-0', []);
+  assert.equal((await s.returnRow()).status, 'accounted');
+  assert.equal((await s.available()).reservedUnits, 0);
+});
+
+test('a missing-flag automatic bill checks a competing seller invoice even with an order-ID rule', async (t) => {
+  const s = setup(t, [1, 1]);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].reference = 'orderItemId';
+  });
+  s.confirm();
+  const sale: FlipkartBillingOrder = {
+    ...s.orders.get('seller-0')![0],
+    marketplaceStatus: 'SHIPPED',
+    marketplaceHold: false,
+    postDispatchWithoutCourierReturn: true,
+    stockShipmentId: 'first-shipment',
+    stockDispatchObserved: true,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+  };
+  s.orders.set('seller-0', [sale]);
+  s.orders.set('seller-1', [
+    { ...s.orders.get('seller-1')![0], orderItemId: 'peer-line', invoiceNumber: 'FK-PEER' },
+  ]);
+  s.bills.set('seller-0', [{ ...s.bill(), reference: sale.orderItemId, narration: 'FK-PEER' }]);
+  await assert.rejects(s.available(), /unresolved|another known order/);
+  assert.equal(
+    s.f.store.readStockCoverage(s.companyId)!.orders[0].order.verifiedDeduction,
+    undefined,
+  );
+});
+
+test('an old or simultaneous missing-only observation cannot qualify a newer unresolved shipment', async (t) => {
+  const s = setup(t);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].reference = 'orderItemId';
+  });
+  s.confirm();
+  const latest = new Date().toISOString();
+  const blocked: FlipkartBillingOrder = {
+    ...s.orders.get('seller-0')![0],
+    marketplaceStatus: 'SHIPPED',
+    marketplaceHold: false,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    stockDispatchObserved: true,
+    stockShipmentId: 'same-shipment',
+    statusVerifiedAt: latest,
+  };
+  s.orders.set('seller-0', [blocked]);
+  s.bills.set('seller-0', [{ ...s.bill(), reference: blocked.orderItemId }]);
+  await assert.rejects(s.available(), /unresolved/);
+  for (const time of [Date.parse(latest) - 1000, Date.parse(latest)]) {
+    s.orders.set('seller-0', [
+      {
+        ...blocked,
+        postDispatchWithoutCourierReturn: true,
+        statusVerifiedAt: new Date(time).toISOString(),
+      },
+    ]);
+    await assert.rejects(s.available(), /unresolved/);
+    assert.equal(
+      s.f.store.readStockCoverage(s.companyId)!.orders[0].order.postDispatchWithoutCourierReturn,
+      undefined,
+    );
+  }
+  s.restoreService();
+  s.orders.set('seller-0', [
+    {
+      ...blocked,
+      postDispatchWithoutCourierReturn: true,
+      statusVerifiedAt: new Date(Date.parse(latest) + 1000).toISOString(),
+    },
+  ]);
+  assert.equal((await s.available()).reservedUnits, 0);
 });
 
 test('an incomplete seller read, changed quantity or partial bill cannot release a returned pair', async (t) => {
@@ -346,6 +547,70 @@ for (const stable of [false, true]) {
     else await assert.rejects(s.available(), /stock deduction could not be verified/);
   });
 }
+
+test('a bill matched before return can provide stock proof later when Tally is available', async (t) => {
+  const s = setup(t, [2]);
+  s.confirm();
+  const sale = s.orders.get('seller-0')![0];
+  s.bills.set('seller-0', [s.bill()]);
+  s.source.stockRead = () => {
+    throw new Error('Tally stock offline');
+  };
+  assert.equal((await s.track()).evidence.orders[0].result.status, 'matched');
+  assert.equal(
+    s.f.store.readStockCoverage(s.companyId)?.orders[0]?.order.verifiedDeduction,
+    undefined,
+  );
+  s.restoreService();
+  s.orders.set('seller-0', [returned(sale)]);
+  s.source.stockRead = () => 4;
+  s.setStock(4);
+  assert.equal((await s.available()).available, 4);
+  assert.equal(
+    s.f.store.readStockCoverage(s.companyId)?.orders[0]?.order.verifiedDeduction?.billId,
+    'voucher',
+  );
+  assert.equal((await s.returnRow()).returnReceipt, undefined);
+});
+
+test('a complete shipment check records an independently matched bill while another optional invoice needs retry', async (t) => {
+  const s = setup(t);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].reference = 'orderItemId';
+  });
+  s.confirm();
+  const [sale] = s.orders.get('seller-0')!;
+  s.orders.set('seller-0', [
+    sale,
+    {
+      ...sale,
+      orderItemId: 'other-line',
+      orderId: 'other-order',
+      invoiceLookup: 'failed',
+    },
+  ]);
+  s.bills.set('seller-0', [{ ...s.bill(), reference: sale.orderItemId }]);
+  const check = await s.track();
+  assert.equal(check.check.complete, false);
+  assert.equal(
+    check.evidence.orders.find(({ order }) => order.orderItemId === sale.orderItemId)?.match
+      ?.method,
+    'automatic',
+  );
+  assert.equal(
+    s.f.store
+      .readBillingOrders(s.companyId, 'seller-0', check.check.from, check.check.to)
+      .find(({ order }) => order.orderItemId === sale.orderItemId)?.order.billingDeduction?.billId,
+    'voucher',
+  );
+  assert.equal(
+    s.f.store
+      .readStockCoverage(s.companyId)!
+      .orders.find(({ order }) => order.orderItemId === sale.orderItemId)?.order.verifiedDeduction
+      ?.billId,
+    'voucher',
+  );
+});
 
 test('return confirmations distinguish sellers sharing stock and order-item IDs', async (t) => {
   const s = setup(t, [2, 2]);
@@ -578,7 +843,7 @@ test('Billed verifies retained automatic matches per seller and per order item b
   );
   assert.deepEqual(
     selected.orders.filter((o) => o.canFindBill).map((o) => o.orderItemId),
-    ['unbilled-sibling'],
+    ['cancelled', 'unbilled-sibling'],
   );
   assert.deepEqual(
     (await history('seller-1')).billed.map((row) => row.bill.number),
@@ -711,6 +976,58 @@ test('a stock check holds a previously matched bill when the Flipkart invoice di
     invoice = 'issued';
   }
   assert.equal((await s.available()).reservedUnits, 0);
+});
+
+test('a denied optional peer-invoice lookup preserves an ordinary deduction and holds a provisional match', async (t) => {
+  let returnedByFlipkart = false;
+  let invoiceReads = 0;
+  const flipkart = new FlipkartBillingClient({
+    request: async (url, options) => {
+      if (String(url).endsWith('/invoices')) {
+        invoiceReads++;
+        return new Response(null, { status: 403 });
+      }
+      const { filter } = JSON.parse(String(options?.body));
+      const included =
+        filter.type === 'postDispatch' &&
+        filter.shipmentTypes[0] === 'NORMAL' &&
+        filter.states[0] === 'SHIPPED';
+      return Response.json({
+        hasMore: false,
+        shipments: included
+          ? [
+              {
+                shipmentId: 'shipment',
+                shipmentType: 'NORMAL',
+                locationId: sale.locationId,
+                hold: false,
+                orderItems: [
+                  {
+                    ...sale,
+                    status: returnedByFlipkart ? 'RETURNED' : 'SHIPPED',
+                    is_replacement: false,
+                    courierReturn: returnedByFlipkart,
+                    serviceProfile: 'NON_FBF',
+                  },
+                ],
+              },
+            ]
+          : [],
+      });
+    },
+  });
+  const s = setup(t, [1], flipkart);
+  const [sale] = s.orders.get('seller-0')!;
+  s.confirm();
+  s.bills.set('seller-0', [s.bill()]);
+  assert.equal((await s.available()).reservedUnits, 0);
+  assert.equal(invoiceReads, 0);
+  assert.equal((await s.available()).reservedUnits, 0);
+  assert.ok(invoiceReads > 0);
+  assert.equal(s.f.store.readStockCoverage(s.companyId)!.orders[0].order.invoiceLookup, 'failed');
+  returnedByFlipkart = true;
+  await assert.rejects(s.available(), /Retry the invoice check/);
+  assert.ok(s.f.store.readStockCoverage(s.companyId)!.orders[0].order.stockReturnObserved);
 });
 
 test('a restock can publish five and the matching Tally sale leaves five available', async (t) => {

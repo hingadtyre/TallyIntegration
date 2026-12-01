@@ -577,7 +577,7 @@ test('finding a bill from a preview separates duplicate voucher numbers and requ
     ...report,
     rule: savedRule,
     rows: [
-      item,
+      { ...item, marketplaceStatus: 'APPROVED', courierReturnUnreported: true },
       {
         ...item,
         orderItemId: 'needs-mapping',
@@ -610,6 +610,9 @@ test('finding a bill from a preview separates duplicate voucher numbers and requ
         });
         return response({
           ...billLookup,
+          marketplaceStatus: 'SHIPPED',
+          statusVerifiedAt: '2026-11-19T09:00:00Z',
+          courierReturnUnreported: true,
           reviewId: 'search-' + searches,
           bills:
             searches === 1
@@ -655,6 +658,8 @@ test('finding a bill from a preview separates duplicate voucher numbers and requ
   );
   fireEvent.click(await screen.findByRole('button', { name: 'Find Tally bill' }));
   const dialog = within(screen.getByRole('dialog'));
+  assert.ok(dialog.getByText('Approved'));
+  assert.ok(dialog.getByText('Courier-return status was missing from Flipkart’s shipment search.'));
   const unmappedRow = within(screen.getByText('needs-mapping').closest('tr')!);
   assert.ok(unmappedRow.getByText('Map this listing to a Tally stock item first.'));
   assert.equal(unmappedRow.queryByText('Find Tally bill'), null);
@@ -662,7 +667,12 @@ test('finding a bill from a preview separates duplicate voucher numbers and requ
   fireEvent.change(input, { target: { value: ' INV-4 ' } });
   fireEvent.click(dialog.getByRole('button', { name: 'Search bills' }));
   await dialog.findByText(/No sales bill with this number/);
-  fireEvent.click(dialog.getByRole('button', { name: 'Recheck bill' }));
+  assert.ok(dialog.getByText('Shipped'));
+  assert.ok(dialog.getByText(/Last verified.*19 Nov 2026/));
+  assert.equal(dialog.queryByText('Approved'), null);
+  fireEvent.change(input, { target: { value: 'INV-4' } });
+  assert.ok(dialog.getByText('Shipped'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Search bills' }));
   const select = await dialog.findByRole('combobox', { name: 'Matching Tally vouchers' });
   assert.ok(dialog.getByRole('option', { name: /Tally voucher ID wrong-stock/ }));
   fireEvent.change(select, { target: { value: 'wrong-stock' } });
@@ -693,7 +703,7 @@ test('finding a bill from a preview separates duplicate voucher numbers and requ
   assert.equal(links, 1);
 });
 
-test('tracked orders show current bills and support locating and releasing an older order’s voucher', async (t) => {
+test('tracked orders support finding and releasing the original bill after a cancellation', async (t) => {
   const scope = { companyId: 'company', accountId: 'seller' };
   const tracked = { ...report, period: 'tracking' as const };
   const older = {
@@ -701,8 +711,9 @@ test('tracked orders show current bills and support locating and releasing an ol
     orderId: 'old-order',
     orderDate: '2026-08-01',
     sku: 'old-sku',
-    status: 'reserved',
-    reason: 'Waiting for a matching bill.',
+    status: 'cancelled',
+    marketplaceStatus: 'CANCELLED',
+    reason: 'Cancelled before pickup.',
     canFindBill: true,
   };
   let linked = false;
@@ -846,6 +857,7 @@ test('tracked orders show current bills and support locating and releasing an ol
   fireEvent.click(dialog.getByRole('button', { name: 'Search bills' }));
   fireEvent.click(await dialog.findByRole('button', { name: 'Confirm bill link' }));
   const linkedRow = within(await screen.findByRole('row', { name: /old-item.*Seller-confirmed/ }));
+  assert.ok(linkedRow.getByText('Cancelled'));
   assert.ok(linkedRow.getByText('INV-4'));
   fireEvent.click(linkedRow.getByRole('button', { name: 'Release manual match' }));
   await screen.findByText('Manual confirmation released for old-item.');
