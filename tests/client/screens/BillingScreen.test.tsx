@@ -157,6 +157,13 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
   );
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
   await screen.findByText('Fulfilment check · Incomplete');
+  const trackedRefresh = screen.getByRole('button', {
+    name: 'Refresh tracked orders',
+  }).parentElement!;
+  assert.match(
+    trackedRefresh.textContent!,
+    /Flipkart orders and Tally bills · No successful check yet/,
+  );
   assert.ok(screen.getByText('Unknown'));
   assert.match(screen.getByRole('table', { name: 'Tracked orders' }).textContent!, /INV-4/);
   assert.ok(screen.getByText('Flipkart could not check Express orders.'));
@@ -177,6 +184,7 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
           ...check,
           id: 'check-2',
           complete: true,
+          lastCompleteAt: '2026-11-20T12:04:00.000Z',
           groups: check.groups.map((row) =>
             row.group === 'express' ? { group: 'express', count: 1 } : row,
           ),
@@ -187,6 +195,7 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
     ),
   );
   assert.ok(screen.getByText('Fulfilment check · Complete'));
+  assert.equal(trackedRefresh.querySelector('time')?.dateTime, '2026-11-20T12:04:00.000Z');
   assert.equal(screen.queryByText('Unknown'), null);
   assert.equal(screen.queryByText(candidate.number), null);
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
@@ -569,6 +578,7 @@ test('billed search covers every tracked page and excludes preview-only bills be
 });
 
 test('finding a bill from a preview separates duplicate voucher numbers and requires a fresh mismatch acknowledgement', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-20T08:00:00Z') });
   const inventory = initialState('demo', 'unused');
   const seller = inventory.accounts[0];
   const scope = { companyId: 'company', accountId: seller.id };
@@ -641,6 +651,7 @@ test('finding a bill from a preview separates duplicate voucher numbers and requ
         if (++previews === 1) return response({ error: 'Preview unavailable' }, 503);
         return response({
           ...currentReport,
+          checkedAt: '2026-11-20T08:00:00.000Z',
           rows: [{ ...item, status: 'matched', bill: candidate, manualBillId: candidate.id }],
         });
       default:
@@ -696,10 +707,16 @@ test('finding a bill from a preview separates duplicate voucher numbers and requ
   fireEvent.click(dialog.getByRole('checkbox'));
   fireEvent.click(dialog.getByRole('button', { name: 'Confirm bill link' }));
   await screen.findByText('Preview unavailable');
+  const previewRefresh = screen.getByRole('button', { name: 'Refresh preview' }).parentElement!;
+  assert.match(previewRefresh.textContent!, /Order and bill preview · Checked/);
+  assert.equal(previewRefresh.querySelector('time')?.dateTime, currentReport.checkedAt);
+  assert.match(previewRefresh.textContent!, /Latest check failed/);
   assert.ok(screen.getByText('Tally bill linked to ' + item.orderItemId + '.'));
   assert.equal(screen.queryByRole('dialog'), null);
   fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }));
   await screen.findByRole('button', { name: 'Release manual match' });
+  assert.equal(previewRefresh.querySelector('time')?.dateTime, '2026-11-20T08:00:00.000Z');
+  assert.doesNotMatch(previewRefresh.textContent!, /Latest check failed/);
   assert.equal(links, 1);
 });
 
@@ -1168,6 +1185,53 @@ test('a late result from another seller cannot replace the selected billing work
   await act(async () => release(response({ rule, report })));
   assert.ok(screen.getByText('Second seller ledger'));
   assert.equal(screen.queryByText(item.orderItemId), null);
+});
+
+test('reopening Order matching shows scoped check times when the preview expired and a seller listing refresh fails', async (t) => {
+  const previewAt = '2026-11-25T10:00:00.000Z';
+  const companyThrough = '2026-11-24T07:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(previewAt) + 900_000 });
+  const inventory = initialState('demo', 'unused');
+  let pendingReads = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/workspace'))
+      return response({ rule, report: null, previewChecks: { 7: previewAt } });
+    if (url.endsWith('/coverage')) return response({ from: null, current: false });
+    if (url.endsWith('/pending')) {
+      if (++pendingReads === 2) return response({ error: 'This seller is unavailable.' }, 503);
+      return response({ trackingStarted: true, listings: [], checkedThrough: companyThrough });
+    }
+    throw new Error('Unexpected request ' + url);
+  });
+  const open = () =>
+    render(
+      <BillingScreen
+        companyId={inventory.companies[0].id}
+        accountId={inventory.accounts[0].id}
+        inventory={inventory}
+        onSaveMapping={async () => assert.fail()}
+        onAccountChange={assert.fail}
+        onConnect={assert.fail}
+      />,
+    );
+  const page = open();
+  const refresh = await screen.findByRole('button', { name: 'Refresh preview' });
+  const previewTime = document.getElementById(refresh.getAttribute('aria-describedby')!);
+  assert.equal(previewTime?.querySelector('time')?.dateTime, previewAt);
+  assert.equal(
+    refresh.parentElement,
+    screen.getByRole('button', { name: 'Change setup' }).parentElement,
+  );
+  assert.equal(screen.queryByRole('button', { name: 'Confirm billing setup' }), null);
+  const cutoff = await screen.findByText(/Company-wide orders · Checked through/);
+  assert.equal(cutoff.querySelector('time')?.dateTime, companyThrough);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked listings' }));
+  await screen.findByText(/This seller is unavailable/);
+  assert.equal(cutoff.querySelector('time')?.dateTime, companyThrough);
+  page.unmount();
+  open();
+  const reopened = await screen.findByText(/Order and bill preview · Checked/);
+  assert.equal(reopened.querySelector('time')?.dateTime, previewAt);
 });
 
 test('saving a billing-only date immediately checks all fulfilment types without requesting a recent preview', async (t) => {

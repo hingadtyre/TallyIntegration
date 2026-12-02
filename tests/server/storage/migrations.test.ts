@@ -9,6 +9,7 @@ import { inspectPilotBackup } from '../../../src/server/restore.js';
 import { InvalidStoredState } from '../../../src/server/storage/validation.js';
 import { createSchema, CURRENT_SCHEMA_VERSION } from '../../../src/server/storage/schema.js';
 import { readSnapshot, writeSnapshot } from '../../../src/server/storage/records.js';
+import { writeStockCoverage } from '../../../src/server/storage/stock-coverage.js';
 import { queryFile, storageFixture as fixture } from '../../support/server-fixture.js';
 
 function legacyState(directory: string): Snapshot {
@@ -95,6 +96,43 @@ test('schema 18 upgrades with empty reservation history and keeps its versioned 
   assert.deepEqual(store.read(), state);
   assert.deepEqual(store.readInventoryReservations(), {});
   assert.equal(inspectPilotBackup(store.migrationBackupPath, 'demo').schemaVersion, 18);
+});
+
+test('schema 19 keeps known reservation failures without treating an old attempt as a complete success', (t) => {
+  const f = fixture(t);
+  const state = legacyState(f.directory);
+  const at = '2026-11-04T01:00:00.000Z';
+  const [first, second] = state.companies;
+  queryFile(f.file, (db) => {
+    createSchema(db, 19);
+    db.exec('PRAGMA user_version = 19');
+    writeSnapshot(db, state);
+    for (const company of [first, second]) {
+      writeStockCoverage(db, {
+        companyId: company.id,
+        from: '2026-11-01T18:30:00.000Z',
+        signature: 'baseline',
+        orders: [],
+        checkedThrough: null,
+      });
+      db.prepare(
+        'INSERT INTO inventory_reservation_checks(company_id, attempted_at, issue) VALUES (?, ?, ?)',
+      ).run(company.id, at, company.id === first.id ? null : 'Could not verify seller orders.');
+    }
+  });
+  const store = f.open();
+  assert.ok(store.migrationBackupPath);
+  assert.equal(inspectPilotBackup(store.migrationBackupPath, 'demo').schemaVersion, 19);
+  assert.deepEqual(store.readInventoryReservations(), {
+    [first.id]: { items: {}, issues: {}, attemptedAt: at },
+    [second.id]: {
+      items: {},
+      issues: {},
+      attemptedAt: at,
+      error: 'Could not verify seller orders.',
+      latestWholeCheckFailed: true,
+    },
+  });
 });
 
 test('legacy migration preserves policies, drafts, identities and history with a verified safety copy', (t) => {

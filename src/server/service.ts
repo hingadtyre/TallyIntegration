@@ -265,6 +265,16 @@ export class InventoryService {
       if (state.mode === 'live' && listing.productUrl) row.productUrl = listing.productUrl;
     }
     this.marketplaces?.describeAutomation(state, market, state.listings, catalog);
+    const marketplaceAccounts = new Map(market.accounts.map((account) => [account.id, account]));
+    for (const account of state.accounts) {
+      const seller = marketplaceAccounts.get(account.id);
+      if (seller) {
+        account.lastRefreshedAt = seller.lastRefreshedAt;
+        if (seller.lastRefreshFailed) account.lastRefreshFailed = true;
+        if (seller.connectionCheckedAt) account.connectionCheckedAt = seller.connectionCheckedAt;
+        if (seller.connectionCheckFailed) account.connectionCheckFailed = true;
+      }
+    }
     state.inventoryReservations = this.store.readInventoryReservations();
     for (const company of state.companies) {
       const coverage = this.store.readInventoryReservationScope(company.id);
@@ -279,7 +289,7 @@ export class InventoryService {
       }
     }
     if (state.mode === 'live') {
-      const visibleAccounts = new Set(market.accounts.map((account) => account.id));
+      const visibleAccounts = new Set(marketplaceAccounts.keys());
       // Older releases saved a placeholder seller before any account was added.
       // Hide unused records from the selector without deleting names or history.
       for (const listing of state.listings) visibleAccounts.add(listing.accountId);

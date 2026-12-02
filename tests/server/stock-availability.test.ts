@@ -244,6 +244,24 @@ function returned(order: FlipkartBillingOrder): FlipkartBillingOrder {
   };
 }
 
+test('the Inventory snapshot shows the saved catalogue check for each seller', (t) => {
+  const s = setup(t, [1, 2]);
+  const first = '2026-11-04T01:00:00.000Z';
+  const second = '2026-11-04T02:00:00.000Z';
+  s.f.store.updateMarketplace(({ accounts }) => {
+    accounts.find((a) => a.id === 'seller-0')!.lastRefreshedAt = first;
+    const other = accounts.find((a) => a.id === 'seller-1')!;
+    other.lastRefreshedAt = second;
+    other.lastRefreshFailed = true;
+  });
+  s.f.reopen();
+  const accounts = s.f.service.snapshot().accounts;
+  assert.deepEqual(
+    Object.fromEntries(accounts.map((a) => [a.id, [a.lastRefreshedAt, a.lastRefreshFailed]])),
+    { 'seller-0': [first, undefined], 'seller-1': [second, true] },
+  );
+});
+
 test('an unbilled whole order item returns to shared stock exactly once, including after restart', async (t) => {
   const s = setup(t, [2]);
   s.confirm();
@@ -1171,6 +1189,7 @@ test('a scheduled check saves each verified balance and keeps prior figures for 
     return 6;
   };
   assert.equal(await s.scan(), undefined);
+  assert.equal(saved().lastSuccessfulAt, cutoff);
   assert.deepEqual(saved().items[s.itemId], {
     checkedAt: cutoff,
     physical: 6,
@@ -1191,6 +1210,8 @@ test('a scheduled check saves each verified balance and keeps prior figures for 
   s.otherStock.length = 0;
   s.bills.set('seller-0', [s.bill()]);
   assert.match((await s.scan()) ?? '', /1 stock item/);
+  assert.equal(saved().lastSuccessfulAt, cutoff);
+  assert.equal(saved().latestWholeCheckFailed, true);
   assert.equal(saved().items[s.itemId].units, 1);
   assert.deepEqual(saved().items[otherId], oldSpare);
   assert.match(saved().issues[otherId], /Tally balance changed/);
@@ -1214,6 +1235,7 @@ test('calculation and publication save their verified observations and reject ex
   const initial = await s.calculate();
   assert.equal(initial.available, 4);
   assert.equal(saved().items[s.itemId].units, 2);
+  assert.equal(saved().lastSuccessfulAt, undefined);
   assert.equal(saved().attemptedAt, undefined, 'an item calculation is not a company-wide check');
 
   t.mock.timers.tick(5 * 60_000);
@@ -1232,6 +1254,24 @@ test('calculation and publication save their verified observations and reject ex
   await assert.rejects(s.available(), /two-minute/);
   assert.deepEqual(saved().items[s.itemId], latest);
   assert.match(saved().issues[s.itemId], /two-minute/);
+});
+
+test('a stock item imported during a company scan leaves that check incomplete', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  s.source.stockRead = () => {
+    s.source.stockRead = () => 6;
+    s.f.store.update((state) => {
+      state.items.push({ ...state.items[0], id: 'new-item', externalId: 'new-item' });
+    });
+    return 6;
+  };
+  assert.match((await s.scan()) ?? '', /1 stock item/);
+  const saved = s.f.store.readInventoryReservations()[s.companyId];
+  assert.equal(saved.latestWholeCheckFailed, true);
+  assert.equal(saved.lastSuccessfulAt, undefined);
+  assert.match(saved.issues['new-item'], /Tally stock changed/);
+  assert.ok(saved.items[s.itemId]);
 });
 
 test('a sale first seen by Calculate stays reserved when later checks omit it', async (t) => {

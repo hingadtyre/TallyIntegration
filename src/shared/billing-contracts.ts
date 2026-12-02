@@ -120,6 +120,19 @@ export interface BillingWorkspace {
   rule: BillingRule | null;
   report: BillingReport | null;
   trackingFrom?: string;
+  lastTrackedCheckAt?: string;
+  previewChecks?: Partial<Record<BillingPreviewPeriod, string>>;
+}
+
+export type BillingPreviewPeriod = 1 | 7 | 30 | 'tracking';
+
+export function billingPreviewPeriod(
+  report: Pick<BillingReport, 'period' | 'from' | 'to'>,
+): BillingPreviewPeriod {
+  if (report.period === 'tracking') return 'tracking';
+  const elapsed = Date.parse(report.to) - Date.parse(report.from);
+  if (elapsed >= 7 * 86_400_000) return 30;
+  return elapsed >= 86_400_000 ? 7 : 1;
 }
 
 export interface PendingListingGroup {

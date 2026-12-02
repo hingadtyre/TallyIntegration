@@ -6,6 +6,7 @@ import type {
   TrackedBillOrder,
 } from '../../shared/billing-contracts.js';
 import { errorMessage, RequestError, requestJson } from '../api.js';
+import { CheckTime, Icon } from '../components.js';
 import { formatIndiaDay } from '../format.js';
 import type { BillTarget } from './FindTallyBill.js';
 import {
@@ -32,6 +33,7 @@ export interface TrackedBillScope {
   companyId: string;
   accountId: string;
   revision: number;
+  lastCompleteAt?: string;
   headingRef?: Ref<HTMLHeadingElement>;
   onTrackingDateChanged?: (from: string) => void;
   onFind: (order: BillTarget, trigger: HTMLButtonElement) => void;
@@ -42,7 +44,7 @@ export interface TrackedBillScope {
 }
 
 function useTrackedBillHistory(
-  { companyId, accountId, revision }: TrackedBillScope,
+  { companyId, accountId, revision, lastCompleteAt }: TrackedBillScope,
   trackingFrom?: string,
 ) {
   const initialFrom = useRef(trackingFrom);
@@ -54,11 +56,12 @@ function useTrackedBillHistory(
     retrying?: BillingFulfilment;
     retryError?: string;
     fallbackFrom?: string;
+    scopeRejected?: boolean;
   } | null>(null);
   const retryRequest = useRef<AbortController | null>(null);
   const lastRead = useRef<{ scope: string; history: TrackedBillHistory } | null>(null);
   const sellerScope = JSON.stringify([companyId, accountId]);
-  const key = JSON.stringify([companyId, accountId, revision, reload]);
+  const key = sellerScope + ':' + JSON.stringify([revision, reload]);
   useEffect(() => {
     const controller = new AbortController();
     requestJson<TrackedBillHistory>(
@@ -81,7 +84,7 @@ function useTrackedBillHistory(
             : undefined;
         if (!previous) {
           lastRead.current = null;
-          setResult({ key, error: errorMessage(cause) });
+          setResult({ key, error: errorMessage(cause), scopeRejected: !temporary });
           return;
         }
         setResult({
@@ -147,7 +150,7 @@ function useTrackedBillHistory(
       if (controller.signal.aborted) return;
       if (cause instanceof RequestError && [401, 403, 404, 409, 410].includes(cause.status)) {
         lastRead.current = null;
-        setResult({ key, error: errorMessage(cause) });
+        setResult({ key, error: errorMessage(cause), scopeRejected: true });
       } else {
         setResult({ key, history: current.history, retryError: errorMessage(cause) });
       }
@@ -155,7 +158,20 @@ function useTrackedBillHistory(
       if (retryRequest.current === controller) retryRequest.current = null;
     }
   }
-  return { current, retry, refresh: () => setReload((value) => value + 1) };
+  const previous = result?.key.startsWith(sellerScope + ':') ? result : null;
+  const previousCheck = previous?.history?.check;
+  const displayedCheck =
+    current?.history?.check ?? (previousCheck?.from === trackingFrom ? previousCheck : undefined);
+  return {
+    current,
+    lastCompleteAt: previous?.scopeRejected
+      ? undefined
+      : displayedCheck
+        ? displayedCheck.lastCompleteAt
+        : lastCompleteAt,
+    retry,
+    refresh: () => setReload((value) => value + 1),
+  };
 }
 
 type OrderFilter = 'all' | 'unresolved' | 'billed';
@@ -188,7 +204,7 @@ export function TrackedBillOrders({
   trackingFrom?: string;
   busy: boolean;
 }) {
-  const { current, retry, refresh } = useTrackedBillHistory(scope, trackingFrom);
+  const { current, lastCompleteAt, retry, refresh } = useTrackedBillHistory(scope, trackingFrom);
   const [filter, setFilter] = useState<OrderFilter>('all');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(pageSize);
@@ -228,12 +244,27 @@ export function TrackedBillOrders({
   }
 
   return (
-    <section className="panel billing-results">
-      <div className="panel-heading">
-        <div>
-          <h2 ref={scope.headingRef} tabIndex={-1}>
-            Tracked orders
-          </h2>
+    <section className="panel billing-results tracked-orders-panel">
+      <header className="tracked-orders-heading">
+        <h2 ref={scope.headingRef} tabIndex={-1}>
+          Tracked orders
+        </h2>
+        <div className="tracked-orders-refresh">
+          <button className="button secondary" disabled={locked || !current} onClick={refresh}>
+            <Icon name="refresh" />
+            Refresh tracked orders
+          </button>
+          <span className="source-check-times">
+            <CheckTime
+              source="Flipkart orders and Tally bills"
+              action="Last complete check"
+              at={lastCompleteAt}
+              format={indiaTimestamp}
+              failed={!!(current?.error || current?.retryError) || check?.complete === false}
+            />
+          </span>
+        </div>
+        <div className="tracked-orders-period">
           {displayedFrom && scope.renderDateEditor ? (
             scope.renderDateEditor(displayedFrom, !!current?.retrying)
           ) : (
@@ -244,10 +275,7 @@ export function TrackedBillOrders({
             </p>
           )}
         </div>
-        <button className="button secondary" disabled={locked || !current} onClick={refresh}>
-          Refresh tracked orders
-        </button>
-      </div>
+      </header>
       {check && (
         <div className="fulfilment-check">
           <p role="status">
@@ -265,9 +293,6 @@ export function TrackedBillOrders({
               </>
             )}
           </p>
-          {!check.complete && check.lastCompleteAt && (
-            <p>Last complete check {indiaTimestamp(check.lastCompleteAt)}</p>
-          )}
           {check.billingIssue && <p role="alert">{check.billingIssue}</p>}
           {missingCounts &&
             (check.groups.some(({ count }) => count !== null) ? (

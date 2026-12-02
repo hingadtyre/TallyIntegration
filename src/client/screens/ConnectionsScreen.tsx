@@ -1,6 +1,6 @@
 import type { Snapshot } from '../../shared/contracts.js';
 import type { Workspace } from '../useWorkspace.js';
-import { Icon } from '../components.js';
+import { CheckTime, Icon } from '../components.js';
 import { formatCompanyStockIssue, formatDateTime as time } from '../format.js';
 import { CustomerSetup } from '../CustomerSetup.js';
 
@@ -55,14 +55,18 @@ export function ConnectionsScreen({
               Open Tally settings
             </button>
           </div>
+          <div className="source-check-times">
+            <CheckTime
+              source="Tally connection"
+              action="Last checked"
+              at={state.connection.lastChecked}
+              failed={state.connection.tally === 'offline'}
+            />
+          </div>
           <dl className="connection-details">
             <div>
               <dt>Address</dt>
               <dd>{state.settings.tallyUrl}</dd>
-            </div>
-            <div>
-              <dt>Last checked</dt>
-              <dd>{time(state.connection.lastChecked)}</dd>
             </div>
             <div>
               <dt>Next stock check</dt>
@@ -83,7 +87,7 @@ export function ConnectionsScreen({
                     {company.stockIssue && (
                       <strong>{formatCompanyStockIssue(company.stockIssue)}. </strong>
                     )}
-                    Last successful read: {time(company.lastSuccess)}
+                    <CheckTime source="Tally stock" action="Last read" at={company.lastSuccess} />
                   </dd>
                 </div>
               ))}

@@ -59,6 +59,7 @@ test('a company can set and change its billing start date independently, then re
   );
   assert.ok(screen.getByRole('checkbox', { name: /all three statements/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  assert.equal(document.activeElement, screen.getByRole('button', { name: 'Set starting stock' }));
   assert.deepEqual(
     saves,
     ['2026-11-22', '2026-11-22', '2026-11-25'].map((fromDate, index) => ({

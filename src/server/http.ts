@@ -287,7 +287,7 @@ export function createApp(
             ? marketplaces
               ? await marketplaces.runLegacyCommand(
                   () => runFlipkartCommand(flipkart, path, input),
-                  path === '/api/flipkart/connect' || path === '/api/flipkart/check',
+                  path.slice('/api/flipkart/'.length),
                 )
               : await runFlipkartCommand(flipkart, path, input)
             : await runCommand(service, path, input);

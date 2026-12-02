@@ -206,7 +206,11 @@ export async function startRuntime(
 
   try {
     store = new Store(join(owner.dataDirectory, `${mode}.sqlite`), mode);
-    flipkart = new FlipkartConnection(owner.dataDirectory, mode);
+    const workspaceStore = store;
+    flipkart = new FlipkartConnection(owner.dataDirectory, mode, {
+      onChecked: (at, failed) =>
+        workspaceStore.recordConnectionCheck('flipkart-primary', at, failed),
+    });
     marketplaces = new MarketplaceService(store, owner.dataDirectory, {
       legacyConnection: flipkart,
     });

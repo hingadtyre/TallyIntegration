@@ -92,8 +92,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           to refresh. Once you confirm starting stock, it checks orders and the units reserved for
           unbilled sales. With company sync on, eligible listings can update across the company’s
           seller accounts. You can browse the saved inventory during the refresh. The result tells
-          you which checks succeeded and which need attention. Choose Refresh inventory to run them
-          again.
+          you which checks succeeded and which need attention. At the top of Inventory, Tally stock
+          shows the last stock read for this company. Look for the marketplace logo and seller name
+          to see when that seller’s listings were last refreshed. Stock reservations shows how far
+          the company-wide order check reached. Each item also shows the orders covered by its own
+          last successful check.
         </p>
         <p>
           Inventory shows the marketplace logo and seller name beside each listing’s pickup
@@ -177,8 +180,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           ledger and where you record the order reference, or choose to match bills manually.
           Preview up to 30 days of Standard and Self-ship orders, then confirm the setup for that
           seller. Set billing start date starts bill matching for the company. A company with
-          confirmed starting stock already has a date. Choose Change tracking date beside Orders
-          placed since to edit it. Saving changes the period for all participating sellers in the
+          confirmed starting stock already has a date. Choose Change tracking date beside the date
+          or in the notice below it. Saving changes the period for all participating sellers in the
           company. With starting stock confirmed, review any earlier reservations before saving.
         </p>
         <p>

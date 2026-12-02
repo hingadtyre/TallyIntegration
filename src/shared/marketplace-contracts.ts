@@ -8,6 +8,9 @@ export interface MarketplaceAccountRecord {
   name: string;
   sellerId: string | null;
   lastRefreshedAt: string | null;
+  lastRefreshFailed?: boolean;
+  connectionCheckedAt?: string | null;
+  connectionCheckFailed?: boolean;
 }
 
 export interface MarketplaceAccount extends MarketplaceAccountRecord {

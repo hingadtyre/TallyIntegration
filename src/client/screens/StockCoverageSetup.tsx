@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { StockCoverageStatus } from '../../shared/stock-coverage.js';
 import { errorMessage, RequestError, requestJson } from '../api.js';
+import { Icon } from '../components.js';
 import { formatIndiaDay } from '../format.js';
 
 const indiaDay = new Intl.DateTimeFormat('en-CA', {
@@ -36,6 +38,8 @@ export function StockCoverageSetup({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const billingButton = useRef<HTMLButtonElement>(null);
+  const stockButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     requestJson<StockCoverageStatus>(
@@ -121,6 +125,17 @@ export function StockCoverageSetup({
       onSavingChange?.(false);
     }
   }
+  const needsStockReview = !!status?.from && !status.current;
+  const changeTrackingDate = trackedFrom && status && !editing && (
+    <button
+      ref={status.from ? stockButton : billingButton}
+      className="text-button"
+      disabled={disabled}
+      onClick={() => edit(status.from ? 'stock' : 'billing')}
+    >
+      Change tracking date
+    </button>
+  );
   return (
     <section
       className={trackedFrom ? 'tracked-date' : 'panel settings-panel billing-panel'}
@@ -129,15 +144,7 @@ export function StockCoverageSetup({
       {trackedFrom ? (
         <div className="billing-actions">
           <p>Orders placed since {formatIndiaDay(trackedFrom)} (India)</p>
-          {status && !editing && (
-            <button
-              className="text-button"
-              disabled={disabled}
-              onClick={() => edit(status.from ? 'stock' : 'billing')}
-            >
-              Change tracking date
-            </button>
-          )}
+          {!needsStockReview && changeTrackingDate}
         </div>
       ) : (
         <h2>Order tracking</h2>
@@ -145,7 +152,20 @@ export function StockCoverageSetup({
       {!status && !error && <p role="status">Checking order coverage…</p>}
       {status && (
         <>
-          {(!trackedFrom || (status.from && !status.current)) && (
+          {trackedFrom && needsStockReview && (
+            <div className="tracking-notice">
+              <Icon name="info" />
+              <div>
+                <span role="status">
+                  {status.reviewNote ??
+                    status.issue ??
+                    'Review the starting stock for this company.'}
+                </span>{' '}
+                {changeTrackingDate}
+              </div>
+            </div>
+          )}
+          {!trackedFrom && (
             <p role="status">
               {status.from
                 ? status.current
@@ -163,6 +183,7 @@ export function StockCoverageSetup({
             <div className="billing-actions">
               {!trackedFrom && !status.from && (
                 <button
+                  ref={billingButton}
                   className="button secondary"
                   disabled={disabled}
                   onClick={() => edit('billing')}
@@ -172,6 +193,7 @@ export function StockCoverageSetup({
               )}
               {(!trackedFrom || !status.from) && (
                 <button
+                  ref={stockButton}
                   className="button secondary"
                   disabled={disabled}
                   onClick={() => edit('stock')}
@@ -200,6 +222,7 @@ export function StockCoverageSetup({
                 </span>
                 <input
                   type="date"
+                  autoFocus
                   min={earliest}
                   max={latest}
                   required
@@ -277,8 +300,12 @@ export function StockCoverageSetup({
                   type="button"
                   disabled={saving}
                   onClick={() => {
-                    setEditing(null);
-                    setError('');
+                    const trigger = editing === 'stock' ? stockButton : billingButton;
+                    flushSync(() => {
+                      setEditing(null);
+                      setError('');
+                    });
+                    trigger.current?.focus();
                   }}
                 >
                   Cancel

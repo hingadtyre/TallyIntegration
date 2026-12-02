@@ -12,7 +12,7 @@ import type {
 } from '../../shared/marketplace-contracts.js';
 import { isKnownMarketplaceLocationStatus } from '../../shared/marketplace-contracts.js';
 import { errorMessage, requestJson } from '../api.js';
-import { Icon, ResumeSyncButton } from '../components.js';
+import { CheckTime, Icon, ResumeSyncButton } from '../components.js';
 import { formatDateTime as time, formatRemainingSales } from '../format.js';
 import { marketplaceApi } from '../marketplace-api.js';
 import { MarketplaceAccountForm } from './MarketplaceAccountForm.js';
@@ -45,10 +45,12 @@ const money = new Intl.NumberFormat('en-IN', {
 
 export function MarketplacesScreen({
   mode,
+  accountChecks,
   active = true,
   onOpenInventory,
 }: {
   mode: Snapshot['mode'];
+  accountChecks?: Snapshot['accounts'];
   active?: boolean;
   onOpenInventory: () => void;
 }) {
@@ -61,6 +63,16 @@ export function MarketplacesScreen({
   const [imports, setImports] = useState<Record<string, ListingImport>>({});
   const importing = useRef(new Set<string>());
   const updatesDuringAccountRead = useRef<Map<string, MarketplaceAccount> | null>(null);
+  // A background connection check or listing import can finish while this screen is open.
+  const savedAccountChecks = JSON.stringify(
+    accountChecks?.map((account) => [
+      account.id,
+      account.lastRefreshedAt,
+      account.lastRefreshFailed,
+      account.connectionCheckedAt,
+      account.connectionCheckFailed,
+    ]),
+  );
   useEffect(() => {
     if (!active) {
       setLoading(true);
@@ -72,7 +84,6 @@ export function MarketplacesScreen({
     const controller = new AbortController();
     const newerAccounts = new Map<string, MarketplaceAccount>();
     updatesDuringAccountRead.current = newerAccounts;
-    setLoading(true);
     setError('');
     void marketplaceApi
       .accounts(controller.signal)
@@ -95,7 +106,7 @@ export function MarketplacesScreen({
       controller.abort();
       updatesDuringAccountRead.current = null;
     };
-  }, [loadAttempt, active]);
+  }, [loadAttempt, active, savedAccountChecks]);
   function updateAccount(account: MarketplaceAccount) {
     updatesDuringAccountRead.current?.set(account.id, account);
     setAccounts((current) =>
@@ -163,7 +174,10 @@ export function MarketplacesScreen({
               <span>{error}</span>
               <button
                 className="button secondary"
-                onClick={() => setLoadAttempt((value) => value + 1)}
+                onClick={() => {
+                  setLoading(accounts.length === 0);
+                  setLoadAttempt((value) => value + 1);
+                }}
               >
                 Retry accounts
               </button>
@@ -178,7 +192,6 @@ export function MarketplacesScreen({
           )}
           <div className="marketplace-account-grid">
             {!loading &&
-              !error &&
               accounts.map((item) => (
                 <MarketplaceAccountTile
                   key={item.id}
@@ -242,15 +255,18 @@ function MarketplaceAccountTile({
       onUpdated(await marketplaceApi.connection({ accountId: account.id, action }));
     } catch (failure) {
       setError(errorMessage(failure));
-      if (action === 'check')
-        onUpdated({
-          ...account,
-          connection: {
-            ...account.connection,
-            state: 'needs-attention',
-            message: 'Saved access could not be verified. Check again or update the credentials.',
-          },
-        });
+      if (action === 'check') {
+        // A failed credential check can still have a recorded time. Read the
+        // saved result without retrying authorization or guessing a browser time.
+        try {
+          const saved = (await marketplaceApi.accounts()).accounts.find(
+            (row) => row.id === account.id,
+          );
+          if (saved) onUpdated(saved);
+        } catch {
+          // The connection error stays visible with the last known result.
+        }
+      }
     } finally {
       setPending('');
       running.current = false;
@@ -286,10 +302,6 @@ function MarketplaceAccountTile({
                 : 'Not yet verified')}
           </dd>
         </div>
-        <div>
-          <dt>Last refresh</dt>
-          <dd>{time(account.lastRefreshedAt)}</dd>
-        </div>
       </dl>
       {error && (
         <p className="marketplace-error" role="alert">
@@ -319,6 +331,22 @@ function MarketplaceAccountTile({
         >
           {pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect locally'}
         </button>
+      </div>
+      <div className="source-check-times">
+        {!demo && (
+          <CheckTime
+            source={`${marketplaceName(account.marketplace)} connection`}
+            action="Last checked"
+            at={account.connection.checkedAt}
+            failed={account.connectionCheckFailed}
+          />
+        )}
+        <CheckTime
+          source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
+          action="Last refreshed"
+          at={account.lastRefreshedAt}
+          failed={account.lastRefreshFailed}
+        />
       </div>
     </article>
   );
@@ -425,7 +453,7 @@ function MarketplaceListings({
           readInFlight.current = false;
       });
     return () => controller.abort();
-  }, [account.id, query, revision, importRevision, resultRevision]);
+  }, [account.id, account.lastRefreshedAt, query, revision, importRevision, resultRevision]);
   const awaitingStock =
     !demo &&
     data?.changes.some(
@@ -505,7 +533,7 @@ function MarketplaceListings({
       <button className="text-button marketplace-back" onClick={onBack}>
         ← All marketplace accounts
       </button>
-      <div className="page-heading">
+      <div className="page-heading heading-with-checks">
         <div>
           <div className="eyebrow">
             {marketplaceName(account.marketplace)} · {demo ? 'SAMPLE ACCOUNT' : 'SELLER ACCOUNT'}
@@ -525,6 +553,17 @@ function MarketplaceListings({
           <Icon name="refresh" className={refreshing ? 'spin' : ''} />
           {refreshing ? 'Refreshing listings…' : 'Refresh listings'}
         </button>
+        <div className="source-check-times">
+          <CheckTime
+            source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
+            action="Last refreshed"
+            at={lastSuccess}
+            failed={
+              !!refreshError ||
+              (account.lastRefreshFailed && lastSuccess === account.lastRefreshedAt)
+            }
+          />
+        </div>
       </div>
       <span role="status" className="sr-only">
         {refreshing
@@ -539,7 +578,6 @@ function MarketplaceListings({
         >
           {demo ? 'Sample simulation' : connectionLabels[account.connection.state]}
         </span>
-        <span>Last successful refresh: {time(lastSuccess)}</span>
       </div>
       {verifyBeforeEditing && !!data?.listings.length && (
         <p className="marketplace-help">

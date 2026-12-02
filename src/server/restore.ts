@@ -403,7 +403,12 @@ function restoredMarketplace(backup: MarketplaceData, current: MarketplaceData):
     if (savedListing) savedListing.version = Math.max(savedListing.version, listing.version);
     else restored.listings.push(structuredClone(listing));
   }
-  for (const account of restored.accounts) account.lastRefreshedAt = null;
+  for (const account of restored.accounts) {
+    account.lastRefreshedAt = null;
+    delete account.lastRefreshFailed;
+    delete account.connectionCheckedAt;
+    delete account.connectionCheckFailed;
+  }
   for (const listing of restored.listings) {
     listing.sellerId ??=
       restored.accounts.find((row) => row.id === listing.accountId)?.sellerId ?? null;

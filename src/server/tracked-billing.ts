@@ -42,6 +42,12 @@ import type { Store } from './store.js';
 import { InputError, requireText } from './validation.js';
 
 type Check = NonNullable<TrackedBillHistory['check']>;
+export function trackedBillCheckSignature(
+  ctx: ReturnType<typeof stockConfiguration>,
+  trackingFrom?: string,
+) {
+  return fingerprint([ctx.signature, ctx.reviewState, trackingFrom]);
+}
 type Access = (id: string) => Promise<{ token: string | null; verify: () => void }>;
 type GroupResult = {
   accountId: string;
@@ -222,7 +228,7 @@ export class TrackedBillingService {
     if (!start) throw new InputError('Choose a billing tracking start date first.', 409);
     const from =
       inspection?.previewFrom && inspection.previewFrom < start ? inspection.previewFrom : start;
-    const signature = fingerprint([ctx.signature, ctx.reviewState, trackingFrom]);
+    const signature = trackedBillCheckSignature(ctx, trackingFrom);
     const previous = this.sessions.get(key);
     const retry = input.retryGroup !== undefined || input.checkId !== undefined;
     const group = billingFulfilments.find((value) => value === input.retryGroup);
@@ -560,7 +566,20 @@ export class TrackedBillingService {
       complete: !billingIssue && checks.every((row) => row.count !== null && !row.error),
       ...(billingIssue && { billingIssue }),
     };
+    const checked = {
+      check,
+      evidence,
+      groupsByOrder,
+      stockOrders,
+      ...(stockCoverageCurrent && { stockCoverageFrom: stock.from }),
+      failedGroups,
+      observed,
+      unreadableBills,
+      uncheckedItems,
+    } satisfies ExpandedBillEvidence;
     if (!inspection) {
+      await this.availability?.verifyTrackedDeductions(accountId, checked);
+      verify();
       if (check.complete) {
         check.lastCompleteAt = new Date().toISOString();
         this.store.saveLastBillingCheck(companyId, accountId, signature, check.lastCompleteAt);
@@ -578,18 +597,6 @@ export class TrackedBillingService {
         expires: Date.now() + 600_000,
       });
     }
-    const checked = {
-      check,
-      evidence,
-      groupsByOrder,
-      stockOrders,
-      ...(stockCoverageCurrent && { stockCoverageFrom: stock.from }),
-      failedGroups,
-      observed,
-      unreadableBills,
-      uncheckedItems,
-    } satisfies ExpandedBillEvidence;
-    if (!inspection) await this.availability?.verifyTrackedDeductions(accountId, checked);
     return checked;
   }
 }

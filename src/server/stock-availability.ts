@@ -36,13 +36,25 @@ const day = 86_400_000;
 const nowIso = () => new Date().toISOString();
 const hold = (reason: string) => new InputError(reason, 409);
 
-export function coverageIssue(coverage: StockSyncCoverage, signature: string, now: number) {
+function coverageProblem(coverage: StockSyncCoverage, signature: string, now: number) {
   if (coverage.signature !== signature)
-    return 'This company’s stock or billing setup changed. In Order matching, choose Change tracking date and check the affected sales.';
+    return {
+      issue:
+        'This company’s stock or billing setup changed. In Order matching, choose Change tracking date and check the affected sales.',
+      reviewNote: 'Stock or billing setup changed. Check affected sales in Tally.',
+    };
   const lastCheck = Date.parse(coverage.checkedThrough ?? coverage.from);
   if (!Number.isFinite(lastCheck) || lastCheck > now || now - lastCheck > 30 * day)
-    return 'Stockbridge has a gap in order coverage. In Order matching, choose Change tracking date after reconciling earlier sales.';
+    return {
+      issue:
+        'Stockbridge has a gap in order coverage. In Order matching, choose Change tracking date after reconciling earlier sales.',
+      reviewNote: 'Order coverage has a gap. Reconcile earlier sales in Tally.',
+    };
   return null;
+}
+
+export function coverageIssue(coverage: StockSyncCoverage, signature: string, now: number) {
+  return coverageProblem(coverage, signature, now)?.issue ?? null;
 }
 
 export function hasAutomaticBillReceipt(order: StockCoverageOrder) {
@@ -937,15 +949,17 @@ export class StockAvailabilityService {
       }
     } else if (path !== '/api/billing/coverage')
       throw new InputError('Unknown stock coverage action.', 404);
-    const issue = saved ? coverageIssue(saved, ctx.signature, Date.now()) : startTrackingMessage;
+    const problem = saved ? coverageProblem(saved, ctx.signature, Date.now()) : null;
+    const issue = saved ? problem?.issue : startTrackingMessage;
     const billingFrom = !saved && this.store.readBillingTrackingStart(companyId);
     return {
       setupVersion: setupVersion(),
       from: saved?.from ?? null,
       ...(billingFrom && { billingFrom }),
-      current: issue === null,
+      current: !issue,
       checkedThrough: issue ? null : (saved?.checkedThrough ?? null),
       ...(issue && { issue }),
+      ...(problem && { reviewNote: problem.reviewNote }),
     };
   }
 
@@ -1070,8 +1084,10 @@ export class StockAvailabilityService {
     const trackingStarted = !!coverage && ctx.rules.some((rule) => rule.accountId === accountId);
     const checkedThrough =
       trackingStarted &&
+      coverage.signature === ctx.signature &&
       coverage.checkedThrough &&
-      !coverageIssue(coverage, ctx.signature, Date.now())
+      coverage.checkedThrough >= coverage.from &&
+      Date.parse(coverage.checkedThrough) <= Date.now()
         ? coverage.checkedThrough
         : undefined;
     const orders = (coverage?.orders ?? []).flatMap(({ accountId: seller, order }) => {
@@ -1709,6 +1725,12 @@ export class StockAvailabilityService {
               if (!(error instanceof InputError)) throw error;
               issues[item.id] = error.message;
             }
+          }
+          // A concurrent Tally refresh can add an item after this scan selected its stock.
+          for (const item of current.items.values()) {
+            if (item.companyId === companyId && !ctx.items.has(item.id))
+              issues[item.id] =
+                'Tally stock changed during this check. Retry with the current balance.';
           }
           // A keep-back awaiting unit confirmation can use the raw reservation total in
           // its edit preview. The dashboard retains only a fully verified stock balance.

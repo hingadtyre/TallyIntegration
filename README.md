@@ -10,7 +10,7 @@ A fresh live workspace has no company or seller account in its selectors. Tally 
 
 ## Current milestone
 
-Inventory retains each item's last verified available stock, unbilled reservations by seller and order cutoff across navigation and restart. On the first visit after restart, the saved figures stay visible while Stockbridge checks again. Scheduled order checks, Refresh inventory and stock verification during Calculate and Publish update the affected items. [Using Inventory](docs/customer-setup.md)
+Inventory retains each item's last verified available stock, unbilled reservations by seller and order cutoff across navigation and restart. Below **Refresh inventory**, separate lines show when Stockbridge last read the company’s Tally stock, refreshed the selected seller’s listings and verified company-wide reservations. On the first visit after restart, the saved figures stay visible while Stockbridge checks again. Scheduled order checks, Refresh inventory and stock verification during Calculate and Publish update the affected items. [Using Inventory](docs/customer-setup.md)
 
 If Tally changes a stock item's base unit, confirm its positive keep-back amount in the new unit before publishing from that item. Inventory shows the saved amount and its original unit when known. After upgrading or restoring an older workspace, confirm each positive keep-back amount whose original unit was never recorded. Zero kept back needs no confirmation.
 

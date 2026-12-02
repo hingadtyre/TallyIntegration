@@ -1053,11 +1053,110 @@ small {
   margin-bottom: 8px;
 }
 
-.page-heading.inventory-heading {
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
+.inventory-heading {
+  container-type: inline-size;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
   margin-bottom: 18px;
+}
+.inventory-toolbar {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) auto;
+  grid-template-areas: 'title checks refresh';
+  align-items: center;
+  gap: 20px;
+}
+.inventory-toolbar h1 {
+  grid-area: title;
+  margin: 0;
+}
+.inventory-toolbar > .button {
+  grid-area: refresh;
+  justify-self: end;
+}
+.inventory-checks {
+  grid-area: checks;
+  min-width: 0;
+  padding-inline-end: 20px;
+  border-inline-end: 1px solid var(--line);
+}
+.inventory-checks dl {
+  display: grid;
+  grid-template-columns: fit-content(14rem) minmax(0, 1fr);
+  gap: 4px 18px;
+  margin: 0;
+  font-size: var(--font-control);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.inventory-checks dt {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.inventory-checks dt > .icon,
+.inventory-checks dt > img {
+  flex: none;
+  align-self: flex-start;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+}
+.inventory-checks dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.inventory-checks dd:not(:has(time)) .text-amber::before {
+  content: '· ';
+}
+@container (max-width: 52rem) {
+  .inventory-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'title refresh' 'checks checks';
+    gap: 12px;
+  }
+  .inventory-checks {
+    border: 0;
+    padding: 0;
+  }
+}
+@container (max-width: 30rem) {
+  .inventory-toolbar h1 {
+    font-size: clamp(1.4rem, 7cqi, 1.875rem);
+  }
+  .inventory-toolbar > .button {
+    padding-inline: 9px;
+    white-space: normal;
+  }
+  .inventory-checks dl {
+    grid-template-columns: minmax(0, 40%) minmax(0, 1fr);
+    gap: 7px 10px;
+  }
+}
+.heading-with-checks {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.heading-with-checks > .source-check-times,
+.billing-actions > .source-check-times {
+  width: 100%;
+}
+.heading-with-checks > .source-check-times {
+  justify-content: end;
+}
+.source-check-times {
+  display: grid;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-size: var(--font-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.connection-actions + .source-check-times,
+.marketplace-account-actions + .source-check-times {
+  margin-top: 8px;
 }
 
 .review-cell-label {
@@ -1969,6 +2068,89 @@ small {
 .fulfilment-check {
   margin: 0 var(--panel-inset) 16px;
 }
+.tracked-orders-panel {
+  container-type: inline-size;
+}
+.tracked-orders-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(44%);
+  grid-template-areas:
+    'title refresh'
+    'period refresh';
+  align-items: start;
+  gap: 5px 24px;
+  padding: 20px var(--panel-inset);
+}
+.tracked-orders-heading h2 {
+  grid-area: title;
+  margin: 0;
+}
+.tracked-orders-period {
+  grid-area: period;
+  min-width: 0;
+}
+.tracked-orders-period > p,
+.tracked-date > .billing-actions p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-body);
+  line-height: 1.5;
+}
+.tracked-orders-refresh {
+  grid-area: refresh;
+  display: grid;
+  gap: 5px;
+  justify-items: end;
+  text-align: end;
+}
+.tracked-orders-refresh .check-time {
+  text-wrap: balance;
+}
+.tracked-orders-refresh time {
+  display: inline-block;
+}
+.tracked-orders-heading:has(.billing-form) {
+  grid-template-areas:
+    'title refresh'
+    'period period';
+}
+.tracking-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: fit-content;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fff8e8;
+  color: #704d20;
+  font-size: var(--font-control);
+  line-height: 1.5;
+}
+.tracking-notice svg {
+  flex: none;
+  align-self: flex-start;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+}
+.tracking-notice .text-button {
+  margin-inline-start: 3px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@container (max-width: 44rem) {
+  .tracked-orders-heading,
+  .tracked-orders-heading:has(.billing-form) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'title' 'refresh' 'period';
+  }
+  .tracked-orders-refresh {
+    justify-items: start;
+    margin-block: 4px 7px;
+    text-align: start;
+  }
+}
 .tracked-date,
 .exact-order-lookup {
   display: grid;
@@ -2556,6 +2738,9 @@ small {
     gap: 14px;
     padding-block: 18px;
   }
+  .panel-heading.heading-with-checks > .source-check-times {
+    justify-content: start;
+  }
   .account-select {
     width: 100%;
   }
@@ -2652,6 +2837,9 @@ small {
   .page-heading {
     flex-direction: column;
     gap: 14px;
+  }
+  .page-heading.heading-with-checks > .source-check-times {
+    justify-content: start;
   }
   .page-heading > .button {
     margin: 0;
@@ -3208,9 +3396,6 @@ small {
   height: 7px;
   border-radius: 50%;
   background: #778e49;
-}
-.inventory-heading h1 {
-  margin: 0;
 }
 .stat-icon,
 .stock-group-icon,

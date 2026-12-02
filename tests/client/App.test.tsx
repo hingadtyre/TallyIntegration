@@ -32,6 +32,28 @@ const disconnectedFlipkart: FlipkartConnectionStatus = {
   message: 'No Flipkart API credentials are saved.',
 };
 
+test('Inventory labels the three source checks and identifies the selected seller and marketplace', async (t) => {
+  const state = initialState('demo', 'unused');
+  t.mock.method(globalThis, 'fetch', async () => response(state));
+  render(<App />);
+
+  await screen.findByRole('button', { name: 'Refresh inventory' });
+  const title = screen.getByRole('heading', { name: 'Inventory', level: 1 });
+  const heading = within(title.closest('header')!);
+  const refresh = heading.getByRole('button', { name: 'Refresh inventory' });
+  const times = heading.getByRole('group', { name: 'Inventory check times' });
+  assert.ok(title.compareDocumentPosition(times) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(times.compareDocumentPosition(refresh) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  const terms = within(times).getAllByRole('term');
+  assert.equal(terms.length, 3);
+  assert.equal(terms[0].textContent, 'Tally stock');
+  assert.ok(within(terms[1]).getByText(state.accounts[0].name));
+  assert.equal(terms[2].textContent, 'Stock reservations');
+  assert.equal(within(times).getAllByRole('definition').length, terms.length);
+  const logo = within(terms[1]).getByRole('img', { name: 'Flipkart' });
+  assert.ok(logo.closest('[title="Flipkart"]'));
+});
+
 test('Inventory orders mapped listings by the displayed Set of, then SKU and pickup location', async (t) => {
   const state = initialState('demo', 'unused');
   const base = state.listings.find((listing) => listing.itemId === 'item-a')!;
@@ -760,6 +782,10 @@ test('an empty live workspace puts Tally setup first and hides unavailable stock
   });
   render(<App />);
   await screen.findByRole('heading', { name: 'Start with your Tally company' });
+  const times = within(screen.getByRole('group', { name: 'Inventory check times' }));
+  assert.ok(times.getByText('Marketplace listings'));
+  assert.match(times.getAllByRole('definition')[1].textContent!, /^No seller selected\.?$/);
+  assert.equal(times.queryByRole('img', { name: 'Flipkart' }), null);
   assert.equal(screen.queryByRole('combobox', { name: 'Seller account' }), null);
   assert.equal(screen.queryByRole('group', { name: 'Inventory views' }), null);
   for (const name of ['Calculate', /Set to zero/, /Review changes/])
@@ -1754,6 +1780,102 @@ test('first inventory discovery keeps its partial result and can retry for the d
     { accountId },
     { companyId: discovered.companies[0].id, accountId },
   ]);
+});
+
+test('Inventory shows saved source check times for the selected company and seller after refresh and navigation', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const state = initialState('demo', 'unused');
+  const [main, branch] = state.companies;
+  const first = state.accounts[0];
+  const item = state.items[0];
+  const tallyAt = '2026-03-10T10:00:00.000Z';
+  const listingsAt = '2026-03-10T10:01:00.000Z';
+  const ordersThrough = '2026-03-10T10:02:00.000Z';
+  const itemOnly = '2026-03-10T10:10:00.000Z';
+  main.lastSuccess = tallyAt;
+  main.stockIssue = 'read-failed';
+  branch.lastSuccess = null;
+  branch.stockIssue = 'not-checked';
+  first.lastRefreshedAt = listingsAt;
+  const outlet = { ...first, id: 'outlet', name: 'Outlet', lastRefreshedAt: null };
+  state.accounts.push(outlet);
+  state.inventoryReservations = {
+    [main.id]: {
+      items: {
+        [item.id]: {
+          checkedAt: itemOnly,
+          itemVersion: item.version,
+          physical: item.physical!,
+          unit: item.unit,
+          keepBackUnits: 0,
+          units: 0,
+          bySeller: [],
+        },
+      },
+      issues: {},
+      lastSuccessfulAt: ordersThrough,
+      attemptedAt: itemOnly,
+      latestWholeCheckFailed: true,
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/state') return response(state);
+    assert.equal(url, '/api/inventory/refresh');
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      companyId: branch.id,
+      accountId: outlet.id,
+    });
+    branch.lastSuccess = itemOnly;
+    delete branch.stockIssue;
+    state.accounts[1].lastRefreshFailed = true;
+    state.inventoryReservations![branch.id] = { items: {}, issues: {}, lastSuccessfulAt: itemOnly };
+    return response({
+      ...state,
+      refresh: { partial: true, message: 'Outlet listings could not be refreshed.' },
+    });
+  });
+  render(<App />);
+  await screen.findByRole('group', { name: 'Inventory check times' });
+  const checks = () => within(screen.getByRole('group', { name: 'Inventory check times' }));
+  function checkReceipt(index: number, action: string, at: string | null, failed = false) {
+    const definition = checks().getAllByRole('definition')[index];
+    const time = definition.querySelector('time');
+    if (at) {
+      assert.ok(definition.textContent?.includes(action));
+      assert.equal(time?.dateTime, at);
+      assert.equal(time?.textContent, formatDateTime(at));
+    } else {
+      assert.match(definition.textContent!, /No successful check yet/i);
+      assert.equal(time, null);
+    }
+    assert.equal(definition.textContent?.includes('Latest check failed'), failed);
+  }
+  checkReceipt(0, 'Last read', tallyAt, true);
+  checkReceipt(1, 'Listings last refreshed', listingsAt);
+  checkReceipt(2, 'Orders checked through', ordersThrough, true);
+  fireEvent.click(screen.getByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart Outlet' }));
+  const sellerTerm = checks().getAllByRole('term')[1];
+  assert.ok(within(sellerTerm).getByText(outlet.name));
+  assert.ok(within(sellerTerm).getByRole('img', { name: 'Flipkart' }));
+  assert.match(sellerTerm.textContent!, /listings/i);
+  checkReceipt(0, 'Last read', tallyAt, true);
+  checkReceipt(1, 'Listings last refreshed', null);
+  checkReceipt(2, 'Orders checked through', ordersThrough, true);
+  fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: branch.id } });
+  checkReceipt(0, 'Last read', null);
+  checkReceipt(1, 'Listings last refreshed', null);
+  checkReceipt(2, 'Orders checked through', null);
+  const outletAt = '2026-03-10T10:05:00.000Z';
+  state.accounts[1].lastRefreshedAt = outletAt;
+  await act(async () => t.mock.timers.tick(15_000));
+  checkReceipt(1, 'Listings last refreshed', outletAt);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh inventory' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Activity' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
+  checkReceipt(0, 'Last read', itemOnly);
+  checkReceipt(1, 'Listings last refreshed', outletAt, true);
+  checkReceipt(2, 'Orders checked through', itemOnly);
 });
 
 test('inventory refresh feedback stays with the initiating company and seller', async (t) => {

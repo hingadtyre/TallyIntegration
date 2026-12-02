@@ -124,4 +124,5 @@ export interface StockCoverageStatus {
   current: boolean;
   checkedThrough: string | null;
   issue?: string;
+  reviewNote?: string;
 }

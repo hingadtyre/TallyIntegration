@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  BillingPreviewPeriod,
   BillingReport,
   BillingRule,
   BillingWorkspace,
   TrackedBillOrder,
 } from '../../shared/billing-contracts.js';
+import { billingPreviewPeriod } from '../../shared/billing-contracts.js';
+import { CheckTime } from '../components.js';
+import { formatIndiaDay } from '../format.js';
 import type { Snapshot } from '../../shared/contracts.js';
 import { errorMessage, requestJson } from '../api.js';
 import { marketplaceName } from '../../shared/marketplaces.js';
@@ -15,6 +19,7 @@ import { BillingSetup, fieldLabels, referenceLabels } from './BillingSetup.js';
 import { BillingListingMappings, TrackedListingMapping } from './BillingListingMappings.js';
 import type { SaveMapping } from './MappingDialog.js';
 import { FindTallyBill, type BillTarget } from './FindTallyBill.js';
+import { indiaTimestamp } from './MarketplaceOrderLookup.js';
 
 type Scope = { companyId: string; accountId: string };
 type MappingAccess = {
@@ -119,13 +124,8 @@ function LoadWorkspace({ companyId, accountId, ...mapping }: Scope & MappingAcce
 }
 
 type RuleInput = Pick<BillingRule, 'ledgerId' | 'reference' | 'field'>;
-type OrderPeriod = 'tracking' | 1 | 7 | 30;
-
-function orderPeriod(report: BillingReport): OrderPeriod {
-  if (report.period === 'tracking') return 'tracking';
-  const elapsed = Date.parse(report.to) - Date.parse(report.from);
-  if (elapsed >= 7 * 86_400_000) return 30;
-  return elapsed >= 86_400_000 ? 7 : 1;
+function sameRule(a: RuleInput | null, b: RuleInput) {
+  return a?.ledgerId === b.ledgerId && a.field === b.field && a.reference === b.reference;
 }
 
 function BillingReview({
@@ -139,13 +139,17 @@ function BillingReview({
   const [workspace, setWorkspace] = useState(initial);
   const [editing, setEditing] = useState(!initial.rule && !initial.report);
   const [setupOpen, setSetupOpen] = useState(false);
-  const [days, setDays] = useState<OrderPeriod>(
-    initial.trackingFrom ? 'tracking' : initial.report ? orderPeriod(initial.report) : 7,
+  const [days, setDays] = useState<BillingPreviewPeriod>(
+    initial.trackingFrom ? 'tracking' : initial.report ? billingPreviewPeriod(initial.report) : 7,
   );
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [requiresRefresh, setRequiresRefresh] = useState(false);
+  const [failedPreview, setFailedPreview] = useState<{
+    draft: RuleInput;
+    period: BillingPreviewPeriod;
+  } | null>(null);
   const [trackingRevision, setTrackingRevision] = useState(0);
   // Saving a date here resets the filters. A date discovered during a check only
   // invalidates the settings form; the order list already has the correct results.
@@ -169,7 +173,7 @@ function BillingReview({
     }
   }, [tracked, trackingRevision]);
   const locked = !!busy || coverageSaving || mappingBusy || !!findOrder;
-  const periodChanged = !!report && days !== orderPeriod(report);
+  const periodChanged = !!report && days !== billingPreviewPeriod(report);
   const visibleReport = requiresRefresh || periodChanged ? null : report;
   const confirmed = !!(
     rule &&
@@ -207,7 +211,7 @@ function BillingReview({
       setBusy('');
     }
   }
-  async function preview(draft: RuleInput, period: OrderPeriod) {
+  async function preview(draft: RuleInput, period: BillingPreviewPeriod) {
     previewRequest.current?.abort();
     const controller = new AbortController();
     previewRequest.current = controller;
@@ -215,6 +219,7 @@ function BillingReview({
     setError('');
     setNotice('');
     setRequiresRefresh(true);
+    setFailedPreview(null);
     try {
       const latest = await requestJson<BillingReport>(
         '/billing/preview',
@@ -229,12 +234,21 @@ function BillingReview({
         controller.signal,
       );
       if (!controller.signal.aborted) {
-        setWorkspace((previous) => ({ ...previous, report: latest }));
+        setWorkspace((previous) => ({
+          ...previous,
+          report: latest,
+          ...(sameRule(previous.rule, latest.rule) && {
+            previewChecks: { ...previous.previewChecks, [period]: latest.checkedAt },
+          }),
+        }));
         setRequiresRefresh(false);
         setEditing(false);
       }
     } catch (cause) {
-      if (!controller.signal.aborted) setError(errorMessage(cause));
+      if (!controller.signal.aborted) {
+        setError(errorMessage(cause));
+        setFailedPreview({ draft, period });
+      }
     } finally {
       if (!controller.signal.aborted) {
         previewRequest.current = null;
@@ -252,7 +266,13 @@ function BillingReview({
     if (!rule) return;
     focusTrackedHeading.current = true;
     setLocalTrackingDate(from);
-    setWorkspace((previous) => ({ ...previous, trackingFrom: from, report: null }));
+    setWorkspace((previous) => ({
+      ...previous,
+      trackingFrom: from,
+      report: null,
+      lastTrackedCheckAt: undefined,
+      previewChecks: { ...previous.previewChecks, tracking: undefined },
+    }));
     setTrackingRevision((value) => value + 1);
     setDays('tracking');
     setEditing(false);
@@ -261,7 +281,13 @@ function BillingReview({
     setNotice('');
   }
   const syncCheckedDate = useCallback((from: string) => {
-    setWorkspace((previous) => ({ ...previous, trackingFrom: from, report: null }));
+    setWorkspace((previous) => ({
+      ...previous,
+      trackingFrom: from,
+      report: null,
+      lastTrackedCheckAt: undefined,
+      previewChecks: { ...previous.previewChecks, tracking: undefined },
+    }));
     setCoverageRevision((value) => value + 1);
   }, []);
   function backToTracked() {
@@ -373,6 +399,16 @@ function BillingReview({
     }
   }
   const shownRule = tracked ? rule : (report?.rule ?? rule);
+  const previewAt =
+    report && !periodChanged
+      ? report.checkedAt
+      : shownRule && sameRule(rule, shownRule)
+        ? workspace.previewChecks?.[days]
+        : undefined;
+  const currentPreviewAt =
+    previewAt && formatIndiaDay(previewAt) === formatIndiaDay(new Date().toISOString())
+      ? previewAt
+      : undefined;
   function coverageSetup(trackedFrom?: string, checking = false) {
     return (
       <StockCoverageSetup
@@ -411,6 +447,7 @@ function BillingReview({
             companyId,
             accountId,
             revision: trackingRevision,
+            lastCompleteAt: workspace.lastTrackedCheckAt,
             headingRef: trackedHeading,
             onTrackingDateChanged: syncCheckedDate,
             renderDateEditor: coverageSetup,
@@ -520,6 +557,7 @@ function BillingReview({
                 {!tracked && (
                   <button
                     className="button secondary"
+                    aria-describedby="billing-preview-check-time"
                     disabled={locked}
                     onClick={() => void preview(shownRule, days)}
                   >
@@ -568,6 +606,21 @@ function BillingReview({
                       Return to saved setup
                     </button>
                   )
+                )}
+                {!tracked && (
+                  <span className="source-check-times" id="billing-preview-check-time">
+                    <CheckTime
+                      source="Order and bill preview"
+                      action="Checked"
+                      at={currentPreviewAt}
+                      format={indiaTimestamp}
+                      failed={
+                        !!failedPreview &&
+                        failedPreview.period === days &&
+                        sameRule(shownRule, failedPreview.draft)
+                      }
+                    />
+                  </span>
                 )}
               </div>
             </>

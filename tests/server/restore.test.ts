@@ -163,6 +163,7 @@ test('restore keeps current matching decisions in configured scopes and restores
       { scope: readInventoryReservationScope(db, first.id)!, complete: true },
     );
     assert.equal(readInventoryReservations(db)[first.id].items[item.id].units, 2);
+    assert.equal(readInventoryReservations(db)[first.id].lastSuccessfulAt, coverage.from);
   });
   const currentRule = { ...rule, ledgerName: 'Marketplace sales account' };
   const newLink = { ...link, billId: 'subsequent-confirmation' };

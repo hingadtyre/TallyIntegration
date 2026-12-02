@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { BillingReport, BillingRow } from '../../shared/billing-contracts.js';
-import { formatDateTime, formatIndiaDay, formatUnits } from '../format.js';
+import { formatIndiaDay, formatUnits } from '../format.js';
 import { BilledOrders } from './BilledOrders.js';
 import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 import { TrackedBillOrders, type TrackedBillScope } from './TrackedBillOrders.js';
@@ -59,8 +59,7 @@ function BillingPreview({
             ) : (
               <>
                 <p>
-                  {formatIndiaDay(report.from)} through {formatIndiaDay(report.to)} (India) ·
-                  Checked {formatDateTime(report.checkedAt)}
+                  {formatIndiaDay(report.from)} through {formatIndiaDay(report.to)} (India)
                 </p>
                 <p>
                   This preview covers recent seller-fulfilled standard and self-ship orders returned

@@ -35,6 +35,11 @@ export interface SellerAccount {
   marketplace: 'flipkart';
   name: string;
   status: 'not-connected' | 'demo';
+  /** Last successful catalogue import for this seller. */
+  lastRefreshedAt?: string | null;
+  lastRefreshFailed?: boolean;
+  connectionCheckedAt?: string | null;
+  connectionCheckFailed?: boolean;
 }
 export const reservationCheckMaxAgeMs = 120_000;
 
@@ -56,6 +61,9 @@ export interface InventoryReservationCheck {
   issues: Record<string, string>;
   error?: string;
   attemptedAt?: string;
+  /** Original order cutoff for the latest full check that verified every company item. */
+  lastSuccessfulAt?: string;
+  latestWholeCheckFailed?: boolean;
 }
 /** Token issuance is not verification of seller identity, listings or publication access. */
 export interface FlipkartConnectionStatus {

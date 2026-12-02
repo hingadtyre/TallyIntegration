@@ -10,8 +10,9 @@ import type {
 import { MarketplaceSeller } from '../MarketplaceSeller.js';
 import type { Listing, SellerAccount, Snapshot } from '../../shared/contracts.js';
 import { errorMessage, requestJson } from '../api.js';
-import { Modal } from '../components.js';
-import { formatDateTime, formatIndiaDay, formatUnits } from '../format.js';
+import { CheckTime, Modal } from '../components.js';
+import { formatIndiaDay, formatUnits } from '../format.js';
+import { indiaTimestamp } from './MarketplaceOrderLookup.js';
 import { SearchablePicker } from '../SearchablePicker.js';
 import { PackForm, type SaveMapping } from './MappingDialog.js';
 
@@ -294,9 +295,6 @@ export function BillingListingMappings({
               orders outside the selected preview period.
             </p>
           )}
-          {pending?.checkedThrough && (
-            <p>Last company-wide order check through {formatDateTime(pending.checkedThrough)}.</p>
-          )}
         </div>
         <button
           className="button secondary"
@@ -308,6 +306,16 @@ export function BillingListingMappings({
           Refresh tracked listings
         </button>
       </div>
+      {pending && (
+        <p className="source-check-times">
+          <CheckTime
+            source="Company-wide orders"
+            action="Checked through"
+            at={pending.checkedThrough}
+            format={indiaTimestamp}
+          />
+        </p>
+      )}
       {!unmapped.length && !loadError && (
         <p role="status">
           {loading

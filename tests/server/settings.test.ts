@@ -63,11 +63,14 @@ test('changing Tally address requires each company to be refreshed before its st
   });
   assert.deepEqual(equivalent.items, initial.items);
   assert.deepEqual(equivalent.companies, initial.companies);
+  assert.ok(initial.connection.lastChecked);
+  assert.equal(equivalent.connection.lastChecked, initial.connection.lastChecked);
 
   const changed = f.service.settings({
     ...equivalent.settings,
     tallyUrl: 'http://127.0.0.1:9001/',
   });
+  assert.equal(changed.connection.lastChecked, null);
   assert.ok(changed.items.every((item) => item.observedAt === null && item.physical === 4));
   assert.ok(changed.companies.every((company) => company.lastSuccess === null));
   assert.deepEqual(changed.listings, initial.listings);
@@ -76,6 +79,7 @@ test('changing Tally address requires each company to be refreshed before its st
   f.reopen();
   const partial = await f.service.refresh('tally:a');
   assert.equal(partial.connection.tally, 'online');
+  assert.ok(partial.connection.lastChecked);
   assert.equal(partial.items.find((item) => item.companyId === 'tally:a')!.physical, 12);
   assert.equal(partial.items.find((item) => item.companyId === 'tally:b')!.observedAt, null);
   assert.throws(() => f.service.calculate('tally:b', ['company-b-listing']), InputError);

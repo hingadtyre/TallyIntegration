@@ -319,7 +319,16 @@ test('verified connections import immediately, while saved-only credentials requ
   );
 
   f.setFailImport(true);
-  await f.service.changeConnection({ accountId: third.id, action: 'check' });
+  const lastImport = f.store
+    .readMarketplace()
+    .accounts.find((row) => row.id === third.id)!.lastRefreshedAt;
+  const checked = await f.service.changeConnection({ accountId: third.id, action: 'check' });
+  assert.equal(checked.lastRefreshedAt, lastImport);
+  assert.equal(checked.lastRefreshFailed, true);
+  await f.restart();
+  const reopened = (await f.service.accounts()).accounts.find((row) => row.id === third.id)!;
+  assert.equal(reopened.lastRefreshedAt, lastImport);
+  assert.equal(reopened.lastRefreshFailed, true);
   await f.service.changeConnection({
     accountId: third.id,
     action: 'save',
@@ -3843,6 +3852,7 @@ test('a recreated SKU cannot inherit mappings, policies, pause or unresolved upd
         { ...old, id: 'different-listing', productId: 'different-product' },
       ]);
       await assert.rejects(f.service.refresh(account.id), /listing identity changed/);
+      before.accounts[0].lastRefreshFailed = true;
       assert.deepEqual(f.store.readMarketplace(), before);
       assert.deepEqual(f.store.read().listings, inventoryBefore);
     });
@@ -3866,6 +3876,7 @@ test('a protected identity failure rolls back earlier safe replacements in the s
     { ...protectedListing, id: 'replacement-two' },
   ]);
   await assert.rejects(f.service.refresh(account.id), /listing identity changed/);
+  before.accounts[0].lastRefreshFailed = true;
   assert.deepEqual(f.store.readMarketplace(), before);
   assert.deepEqual(f.store.read(), inventoryBefore);
 });

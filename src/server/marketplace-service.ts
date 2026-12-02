@@ -85,6 +85,16 @@ const sampleStatus: FlipkartConnectionStatus = {
   message: 'Sample account. No marketplace connection or external updates.',
 };
 
+function resetCredentialChecks(
+  account: MarketplaceAccountRecord,
+  status: FlipkartConnectionStatus,
+) {
+  account.lastRefreshedAt = null;
+  delete account.lastRefreshFailed;
+  account.connectionCheckedAt = status.checkedAt;
+  delete account.connectionCheckFailed;
+}
+
 /** Account commands serialize credentials, imports and writes within each seller account. */
 export class MarketplaceService {
   readonly blockedSyncReasons = new Map<string, string>();
@@ -209,7 +219,12 @@ export class MarketplaceService {
             ? this.dataDirectory
             : join(this.dataDirectory, 'marketplace-credentials', id);
         mkdirSync(directory, { recursive: true });
-        this.connections.set(id, new FlipkartConnection(directory, this.mode));
+        this.connections.set(
+          id,
+          new FlipkartConnection(directory, this.mode, {
+            onChecked: (at, failed) => this.store.recordConnectionCheck(id, at, failed),
+          }),
+        );
       }
     }
     return this.connections.get(id)!;
@@ -230,7 +245,10 @@ export class MarketplaceService {
       ...(this.verifiedImportErrors.has(account.id) && {
         catalogImportError: this.verifiedImportErrors.get(account.id)!,
       }),
-      connection,
+      connection: {
+        ...connection,
+        checkedAt: connection.checkedAt ?? account.connectionCheckedAt ?? null,
+      },
     };
   }
 
@@ -258,6 +276,7 @@ export class MarketplaceService {
           name: account.name,
           sellerId: null,
           lastRefreshedAt: null,
+          connectionCheckedAt: oldStatus.checkedAt,
         });
     });
   }
@@ -287,13 +306,14 @@ export class MarketplaceService {
       if (typeof input.verify !== 'boolean')
         throw new InputError('Choose whether to verify the credentials now.');
       const id = randomUUID();
+      let connectionCheckedAt: string | null = null;
       if (this.mode === 'live') {
         const connection = this.connection(id);
         const credentials = {
           applicationId: input.applicationId,
           applicationSecret: input.applicationSecret,
         };
-        if (input.verify) await connection.connect(credentials);
+        if (input.verify) connectionCheckedAt = (await connection.connect(credentials)).checkedAt;
         else await connection.save(credentials);
       }
       const account: MarketplaceAccountRecord = {
@@ -301,6 +321,7 @@ export class MarketplaceService {
         name,
         sellerId: this.mode === 'demo' ? `sample-${id}` : null,
         lastRefreshedAt: null,
+        connectionCheckedAt,
       };
       try {
         this.store.updateMarketplace((data, state) => {
@@ -353,22 +374,20 @@ export class MarketplaceService {
 
   runLegacyCommand(
     operation: () => Promise<FlipkartConnectionStatus>,
-    verifyAndImport = false,
+    action = 'save',
   ): Promise<FlipkartConnectionStatus> {
     return this.serial('flipkart-primary', async (isLatest) => {
       this.invalidate('flipkart-primary');
       this.verifiedImportErrors.delete('flipkart-primary');
       this.store.update((state) => markPackageCountsUnavailable(state, 'flipkart-primary'));
-      let result: FlipkartConnectionStatus;
-      try {
-        result = await operation();
-      } finally {
+      const result = await operation();
+      if (action !== 'check') {
         this.store.updateMarketplace((data) => {
           const account = data.accounts.find((row) => row.id === 'flipkart-primary');
-          if (account) account.lastRefreshedAt = null;
+          if (account) resetCredentialChecks(account, result);
         });
       }
-      if (verifyAndImport && result.state === 'verified') {
+      if ((action === 'check' || action === 'connect') && result.state === 'verified') {
         await this.adoptLegacyAccount();
         const account = await this.importVerifiedAccount('flipkart-primary', isLatest);
         return { ...result, message: account.catalogImportError ?? account.connection.message };
@@ -386,21 +405,22 @@ export class MarketplaceService {
       this.invalidate(account.id);
       this.verifiedImportErrors.delete(account.id);
       this.store.update((state) => markPackageCountsUnavailable(state, account.id));
+      let status: FlipkartConnectionStatus;
       switch (input.action) {
         case 'check':
-          await connection.check();
+          status = await connection.check();
           break;
         case 'disconnect':
-          await connection.disconnect();
+          status = await connection.disconnect();
           break;
         case 'save':
-          await connection.save({
+          status = await connection.save({
             applicationId: input.applicationId,
             applicationSecret: input.applicationSecret,
           });
           break;
         case 'connect':
-          await connection.connect({
+          status = await connection.connect({
             applicationId: input.applicationId,
             applicationSecret: input.applicationSecret,
           });
@@ -409,7 +429,8 @@ export class MarketplaceService {
           throw new InputError('Unknown account connection action.');
       }
       this.store.updateMarketplace((data, state) => {
-        data.accounts.find((row) => row.id === account.id)!.lastRefreshedAt = null;
+        const current = data.accounts.find((row) => row.id === account.id)!;
+        if (input.action !== 'check') resetCredentialChecks(current, status);
         recordActivity(
           state,
           'marketplace-connection',
@@ -476,7 +497,9 @@ export class MarketplaceService {
     if (this.mode === 'demo') {
       this.store.updateMarketplace((data, state) => {
         const observedAt = new Date().toISOString();
-        data.accounts.find((row) => row.id === account.id)!.lastRefreshedAt = observedAt;
+        const current = data.accounts.find((row) => row.id === account.id)!;
+        current.lastRefreshedAt = observedAt;
+        delete current.lastRefreshFailed;
         for (const listing of data.listings.filter((row) => row.accountId === account.id)) {
           listing.observedAt = observedAt;
           updateInventoryObservations(state, listing, quantityChanges);
@@ -670,6 +693,7 @@ export class MarketplaceService {
           const current = data.accounts.find((row) => row.id === account.id)!;
           current.sellerId = sellerId;
           current.lastRefreshedAt = new Date().toISOString();
+          delete current.lastRefreshFailed;
           recordActivity(
             state,
             'marketplace-refresh',
@@ -678,7 +702,10 @@ export class MarketplaceService {
         });
         if (listings.length) this.verifiedAccounts.add(account.id);
       } catch (error) {
-        this.store.update((state) => markPackageCountsUnavailable(state, account.id));
+        this.store.updateMarketplace((data, state) => {
+          data.accounts.find((row) => row.id === account.id)!.lastRefreshFailed = true;
+          markPackageCountsUnavailable(state, account.id);
+        });
         throw error;
       }
     }

@@ -1,12 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 19;
+export const CURRENT_SCHEMA_VERSION = 20;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
 export function createSchema(
   database: DatabaseSync,
-  version: 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 = CURRENT_SCHEMA_VERSION,
+  version:
+    6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -121,6 +122,31 @@ export function createSchema(
   if (version >= 17) addProposalResumeOnPublish(database);
   if (version >= 18) createBillingCheckReceipts(database);
   if (version >= 19) createInventoryReservationHistory(database);
+  if (version >= 20) addRefreshStatus(database);
+}
+
+export function addRefreshStatus(database: DatabaseSync): void {
+  database.exec(`
+    ALTER TABLE marketplace_accounts ADD COLUMN last_refresh_failed INTEGER NOT NULL
+      DEFAULT 0 CHECK (last_refresh_failed IN (0, 1));
+    ALTER TABLE marketplace_accounts ADD COLUMN connection_checked_at TEXT
+      CHECK (connection_checked_at IS NULL OR julianday(connection_checked_at) IS NOT NULL);
+    ALTER TABLE marketplace_accounts ADD COLUMN connection_check_failed INTEGER NOT NULL
+      DEFAULT 0 CHECK (connection_check_failed IN (0, 1));
+    CREATE TABLE billing_preview_receipts (
+      company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL REFERENCES seller_accounts(id) ON DELETE CASCADE,
+      period TEXT NOT NULL CHECK (period IN ('1', '7', '30', 'tracking')),
+      signature TEXT NOT NULL,
+      completed_at TEXT NOT NULL CHECK (completed_at GLOB '????-??-??T??:??:??.???Z' AND julianday(completed_at) IS NOT NULL),
+      PRIMARY KEY (company_id, account_id, period)
+    ) STRICT;
+    ALTER TABLE inventory_reservation_checks ADD COLUMN last_successful_at TEXT
+      CHECK (last_successful_at IS NULL OR julianday(last_successful_at) IS NOT NULL);
+    ALTER TABLE inventory_reservation_checks ADD COLUMN latest_failed INTEGER
+      CHECK (latest_failed IN (0, 1));
+    UPDATE inventory_reservation_checks SET latest_failed = 1 WHERE issue IS NOT NULL;
+  `);
 }
 
 export function createInventoryReservationHistory(database: DatabaseSync): void {

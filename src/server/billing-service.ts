@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { FlipkartBillingClient, FlipkartBillingError } from '../adapters/flipkart-billing.js';
 import { TallyClient } from '../adapters/tally.js';
 import type {
+  BillingPreviewPeriod,
   BillingReport,
   BillingRule,
   BillingWorkspace,
@@ -9,6 +10,7 @@ import type {
   PendingListingGroup,
   PendingListings,
 } from '../shared/billing-contracts.js';
+import { billingPreviewPeriod } from '../shared/billing-contracts.js';
 import type { Company, Snapshot } from '../shared/contracts.js';
 import {
   hasUnverifiedCourierReturn,
@@ -29,7 +31,7 @@ import { invalidateReservationDrafts } from './proposals.js';
 import type { BillingData } from './storage/billing-records.js';
 import { mergeRetainedBillOrders, type StockAvailabilityService } from './stock-availability.js';
 import { stockConfiguration } from './stock-configuration.js';
-import type { TrackedBillingService } from './tracked-billing.js';
+import { trackedBillCheckSignature, type TrackedBillingService } from './tracked-billing.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany, requireText } from './validation.js';
 
@@ -40,6 +42,7 @@ type Decision = 'confirm' | 'match' | 'unmatch';
 interface ReviewSession {
   report: BillingReport;
   accountId: string;
+  sellerId: string | null;
   tallyUrl: string;
   savedDecisions: string;
   reviewedEvidence: string;
@@ -140,6 +143,26 @@ function reviewPeriodCurrent(spec: ReviewSpec, originalFrom?: string, currentFro
 
 function reviewExpired(report: BillingReport) {
   return Date.now() - Date.parse(report.checkedAt) >= 600_000;
+}
+
+/** A historical preview time applies only to the same seller, source, rule and date range. */
+function previewSignature(
+  tallyUrl: string,
+  sellerId: string | null,
+  spec: ReviewSpec,
+  trackingFrom?: string,
+) {
+  const { ledgerId, field, reference } = spec.rule;
+  return fingerprint([
+    tallyUrl,
+    sellerId,
+    ledgerId,
+    field,
+    reference,
+    spec.from,
+    saleDay(spec.to),
+    spec.period === 'tracking' ? trackingFrom : null,
+  ]);
 }
 
 function currentReview(
@@ -245,6 +268,8 @@ export class BillingService {
       !session.report.rows.some((row) => row.orderItemId === orderItemId) ||
       session.savedDecisions !== decisionsDigest(saved, scope, session.report.rule.ledgerId) ||
       session.tallyUrl !== this.store.read().settings.tallyUrl ||
+      session.sellerId !==
+        this.store.readMarketplace().accounts.find((row) => row.id === scope.accountId)?.sellerId ||
       !reviewPeriodCurrent(
         session.report,
         session.trackingFrom,
@@ -426,8 +451,9 @@ export class BillingService {
     const state = this.store.read();
     const company = requireCompany(state, input.companyId);
     const accountId = requireText(input.accountId, 'Seller account');
-    if (!this.store.readMarketplace().accounts.some((account) => account.id === accountId))
-      throw new InputError('Select an added seller account.');
+    const market = this.store.readMarketplace();
+    const account = market.accounts.find((row) => row.id === accountId);
+    if (!account) throw new InputError('Select an added seller account.');
     const scope: BillingScope = { companyId: company.id, accountId };
     const key = JSON.stringify([company.id, accountId]);
     const session = this.sessions.get(key);
@@ -442,12 +468,39 @@ export class BillingService {
         reviewPeriodCurrent(session.report, session.trackingFrom, trackingFrom) &&
         !reviewExpired(session.report) &&
         session.tallyUrl === state.settings.tallyUrl &&
+        session.sellerId === account.sellerId &&
         fingerprint(session.report.rule) === fingerprint(rule) &&
         session.savedDecisions === decisionsDigest(saved, scope, session.report.rule.ledgerId);
+      const previewChecks: Partial<Record<BillingPreviewPeriod, string>> = {};
+      if (rule) {
+        for (const days of [1, 7, 30, 'tracking'] as const) {
+          if (days === 'tracking' && !trackingFrom) continue;
+          const spec = newReview({ ...rule, days }, trackingFrom);
+          const at = this.store.readBillingPreviewCheck(
+            company.id,
+            accountId,
+            days,
+            previewSignature(state.settings.tallyUrl, account.sellerId, spec, trackingFrom),
+          );
+          if (at) previewChecks[days] = at;
+        }
+      }
+      const lastTrackedCheckAt =
+        trackingFrom &&
+        this.store.readLastBillingCheck(
+          company.id,
+          accountId,
+          trackedBillCheckSignature(
+            stockConfiguration(state, market, saved, company.id),
+            trackingFrom,
+          ),
+        );
       return {
         rule,
         report: current ? session.report : null,
         ...(trackingFrom && { trackingFrom }),
+        ...(lastTrackedCheckAt && { lastTrackedCheckAt }),
+        ...(Object.keys(previewChecks).length && { previewChecks }),
       } satisfies BillingWorkspace;
     }
     const action = path.slice('/api/billing/'.length);
@@ -468,7 +521,9 @@ export class BillingService {
     const baseline = decisionsDigest(saved, scope, spec.rule.ledgerId);
     if (
       previous &&
-      (previous.savedDecisions !== baseline || previous.tallyUrl !== state.settings.tallyUrl)
+      (previous.savedDecisions !== baseline ||
+        previous.tallyUrl !== state.settings.tallyUrl ||
+        previous.sellerId !== account.sellerId)
     )
       throw new InputError('A billing decision or Tally connection changed. Preview again.', 409);
 
@@ -581,8 +636,10 @@ export class BillingService {
       throw new InputError(`The ${periodName} changed during the read. Preview again.`, 409);
     if (previous && reviewExpired(previous.report))
       throw new InputError('This review expired. Preview the current orders and bills again.', 409);
+    const currentMarket = this.store.readMarketplace();
     if (
       current.settings.tallyUrl !== state.settings.tallyUrl ||
+      currentMarket.accounts.find((row) => row.id === accountId)?.sellerId !== account.sellerId ||
       decisionsDigest(decisions, scope, spec.rule.ledgerId) !== baseline ||
       (previous && previous !== this.sessions.get(key))
     )
@@ -591,7 +648,7 @@ export class BillingService {
         409,
       );
     const requested = { ...spec.rule, ledgerName };
-    const catalogue = this.store.readMarketplace().listings;
+    const catalogue = currentMarket.listings;
     const matchCurrent = () =>
       matchBills(scope, requested, evidence, decisions, current, catalogue);
     let match = matchCurrent();
@@ -617,8 +674,20 @@ export class BillingService {
       rows: match.rows,
       stock: match.stock,
     };
+    // A draft is visible in its own report. Keep the saved rule's historical time
+    // available if the seller leaves that draft without confirming it.
+    if (action !== 'preview' || !rule || fingerprint(rule) === fingerprint(requested)) {
+      this.store.saveBillingPreviewCheck(
+        company.id,
+        accountId,
+        billingPreviewPeriod(report),
+        previewSignature(current.settings.tallyUrl, account.sellerId, report, trackingFrom),
+        report.checkedAt,
+      );
+    }
     this.sessions.set(key, {
       accountId,
+      sellerId: account.sellerId,
       report,
       ...(spec.period && { trackingFrom }),
       tallyUrl: current.settings.tallyUrl,

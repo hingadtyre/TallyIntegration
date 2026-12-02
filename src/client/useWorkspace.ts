@@ -18,7 +18,6 @@ interface BackupResult {
 type InventoryRefreshFeedback = {
   pending: boolean;
   result?: ActionResult<string>;
-  lastSuccess?: string;
 };
 
 function inventoryScope(companyId: string, accountId: string) {
@@ -242,7 +241,7 @@ export function useWorkspace() {
       let resultKey = key;
       setInventoryRefreshes((current) => ({
         ...current,
-        [key]: { lastSuccess: current[key]?.lastSuccess, pending: true },
+        [key]: { pending: true },
       }));
       const result = await runAction(
         label,
@@ -264,16 +263,11 @@ export function useWorkspace() {
         },
         null,
       );
-      const finished = new Date().toISOString();
       if (mounted.current)
         setInventoryRefreshes((current) => {
           const updated = { ...current };
           if (resultKey !== key) delete updated[key];
-          updated[resultKey] = {
-            pending: false,
-            result,
-            lastSuccess: result.ok ? finished : current[resultKey]?.lastSuccess,
-          };
+          updated[resultKey] = { pending: false, result };
           return updated;
         });
     },

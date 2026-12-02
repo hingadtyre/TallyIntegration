@@ -16,6 +16,7 @@ function fixture(mode: 'live' | 'demo' = 'live', available = true) {
   let writes = 0;
   let failWrite = false;
   let failAuth = false;
+  const checks: Array<{ at: string; failed: boolean }> = [];
   const store: FlipkartCredentialStore = {
     available,
     async read() {
@@ -33,6 +34,7 @@ function fixture(mode: 'live' | 'demo' = 'live', available = true) {
   const connection = new FlipkartConnection(resolve('.data/test-not-used'), mode, {
     credentialStore: store,
     now: () => time,
+    onChecked: (at, failed) => checks.push({ at, failed }),
     client: {
       async createAccessToken() {
         calls++;
@@ -44,6 +46,7 @@ function fixture(mode: 'live' | 'demo' = 'live', available = true) {
   });
   return {
     connection,
+    checks,
     store,
     saved: () => saved,
     calls: () => calls,
@@ -69,8 +72,21 @@ test('connecting saves only verified credentials and public status contains neit
   assert.equal(connected.applicationIdHint, '***-one');
   assert.match(connected.message, /Seller identity.*not yet verified/);
   assert.equal(f.calls(), 1);
+  assert.deepEqual(f.checks, [{ at: connected.checkedAt, failed: false }]);
   assert.deepEqual(f.saved(), first);
   assert.doesNotMatch(JSON.stringify(await f.connection.status()), /private-test|application-one/);
+});
+
+test('reading saved access leaves the connection check time alone and a failed renewal records the attempt', async () => {
+  const f = fixture();
+  await f.connection.connect(first);
+  await f.connection.status();
+  await f.connection.getAccessToken();
+  assert.equal(f.checks.length, 1);
+  f.advance(120_000);
+  f.failAuth();
+  await assert.rejects(f.connection.getAccessToken());
+  assert.deepEqual(f.checks[1], { at: (await f.connection.status()).checkedAt, failed: true });
 });
 
 test('save preserves pending credentials exactly without contacting Flipkart or claiming verification', async () => {

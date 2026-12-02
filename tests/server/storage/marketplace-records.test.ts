@@ -23,6 +23,9 @@ test('marketplace observations and changes survive restart and Inventory updates
   const f = fixture(t);
   const store = f.open();
   const expected = marketplaceData(store.read().accounts[0].id);
+  expected.accounts[0].lastRefreshFailed = true;
+  expected.accounts[0].connectionCheckedAt = '2026-11-18T09:00:00.000Z';
+  expected.accounts[0].connectionCheckFailed = true;
   expected.listings[0].productUrl = 'https://www.flipkart.com/tyre/p/itm123?pid=product-1';
   const result = store.updateMarketplace((market, state) => {
     Object.assign(market, expected);

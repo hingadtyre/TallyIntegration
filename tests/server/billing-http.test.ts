@@ -375,7 +375,7 @@ test('recent billing previews expire after ten minutes and at Indian midnight, i
   t.mock.timers.enable({ apis: ['Date'], now: start });
   const f = serverFixture(t);
   f.store.updateMarketplace(seedSampleMarketplace);
-  const billing = new BillingService(f.store);
+  let billing = new BillingService(f.store);
   const scope = { companyId: 'demo-a', accountId: 'flipkart-primary' };
   const command = (action: string, data: Record<string, unknown> = {}) =>
     billing.command('/api/billing/' + action, { ...scope, ...data }, async () => null);
@@ -399,15 +399,34 @@ test('recent billing previews expire after ten minutes and at Indian midnight, i
   t.mock.timers.setTime(Date.parse('2026-11-25T18:30:00Z'));
   await assert.rejects(firstConfirmation, /period changed/);
   assert.equal((await workspace()).rule, null);
-  await confirm(await preview());
-  assert.ok((await workspace()).report);
+  const confirmed = (await confirm(await preview())) as BillingWorkspace;
+  const completedAt = confirmed.report!.checkedAt;
+  assert.deepEqual((await workspace()).previewChecks, { 1: completedAt });
   t.mock.timers.tick(600_000);
   assert.equal((await workspace()).report, null);
+  f.reopen();
+  billing = new BillingService(f.store);
+  const reopened = await workspace();
+  assert.equal(reopened.report, null);
+  assert.deepEqual(reopened.previewChecks, { 1: completedAt });
+  const endpoint = f.store.read().settings.tallyUrl;
+  f.store.update((state) => {
+    state.settings.tallyUrl = 'http://localhost:9009';
+  });
+  assert.equal((await workspace()).previewChecks, undefined);
+  f.store.update((state) => {
+    state.settings.tallyUrl = endpoint;
+  });
+  await assert.rejects(confirm(confirmed.report!), /preview|review/i);
+  await assert.rejects(command('preview', { ...reopened.rule, ledgerId: 'missing', days: 1 }));
+  await command('preview', { ...reopened.rule, field: 'manual', days: 1 });
+  assert.deepEqual((await workspace()).previewChecks, { 1: completedAt });
 
   t.mock.timers.setTime(Date.parse('2026-11-26T18:29:59Z'));
   const saved = await preview();
   t.mock.timers.setTime(Date.parse('2026-11-26T18:30:00Z'));
   assert.equal((await workspace()).report, null);
+  assert.equal((await workspace()).previewChecks, undefined);
   await assert.rejects(confirm(saved), /period changed/);
 });
 

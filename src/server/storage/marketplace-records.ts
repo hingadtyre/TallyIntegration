@@ -79,6 +79,11 @@ function account(value: unknown, field: string): MarketplaceAccountRecord {
     name: text(row.name, `${field}.name`),
     sellerId: row.sellerId === null ? null : text(row.sellerId, `${field}.sellerId`),
     lastRefreshedAt: nullableTimestamp(row.lastRefreshedAt, `${field}.lastRefreshedAt`),
+    ...(row.lastRefreshFailed === true && { lastRefreshFailed: true }),
+    ...(row.connectionCheckedAt != null && {
+      connectionCheckedAt: timestamp(row.connectionCheckedAt, `${field}.connectionCheckedAt`),
+    }),
+    ...(row.connectionCheckFailed === true && { connectionCheckFailed: true }),
   };
 }
 
@@ -230,11 +235,17 @@ function json(value: unknown, field: string): unknown {
 export function readMarketplace(database: DatabaseSync): MarketplaceData {
   return validateMarketplace({
     accounts: database
-      .prepare(
-        `SELECT account_id AS id, name, seller_id AS sellerId,
-      last_refreshed_at AS lastRefreshedAt FROM marketplace_accounts ORDER BY sort_order`,
-      )
-      .all(),
+      .prepare('SELECT * FROM marketplace_accounts ORDER BY sort_order')
+      .all()
+      .map((row) => ({
+        id: row.account_id,
+        name: row.name,
+        sellerId: row.seller_id,
+        lastRefreshedAt: row.last_refreshed_at,
+        lastRefreshFailed: row.last_refresh_failed === 1,
+        connectionCheckedAt: row.connection_checked_at,
+        connectionCheckFailed: row.connection_check_failed === 1,
+      })),
     listings: database
       .prepare('SELECT * FROM marketplace_listings ORDER BY sort_order')
       .all()
@@ -316,6 +327,9 @@ export function writeMarketplace(database: DatabaseSync, input: MarketplaceData)
       name: row.name,
       seller_id: row.sellerId,
       last_refreshed_at: row.lastRefreshedAt,
+      last_refresh_failed: row.lastRefreshFailed ? 1 : 0,
+      connection_checked_at: row.connectionCheckedAt ?? null,
+      connection_check_failed: row.connectionCheckFailed ? 1 : 0,
       sort_order: index,
     })),
   );

@@ -17,6 +17,7 @@ import {
   type BillingFulfilment,
   type BillLookup,
   type BillingReport,
+  type BillingWorkspace,
   type MarketplaceOrderLookup,
   type TrackedBillHistory,
 } from '../../src/shared/billing-contracts.js';
@@ -820,6 +821,12 @@ test('a failed shipment refresh retains the last verified status and the last co
   f.orders.set('standard', [original]);
   const first = await f.history();
   assert.ok(first.check?.lastCompleteAt);
+  const workspace = (await new BillingService(f.store).command(
+    '/api/billing/workspace',
+    { companyId: f.companyId, accountId: f.accountId },
+    async () => null,
+  )) as BillingWorkspace;
+  assert.equal(workspace.lastTrackedCheckAt, first.check.lastCompleteAt);
   f.reopenLookup();
   for (const group of billingFulfilments) f.errors.add(group);
   const partial = await f.history();

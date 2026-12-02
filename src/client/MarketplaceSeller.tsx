@@ -13,7 +13,9 @@ export function MarketplaceLogo({
   size?: number;
 }) {
   const brand = marketplaceBrand(marketplace);
-  return brand ? <img src={brand.logo} alt={brand.name} width={size} height={size} /> : null;
+  return brand ? (
+    <img src={brand.logo} alt={brand.name} title={brand.name} width={size} height={size} />
+  ) : null;
 }
 
 export function MarketplaceSeller({

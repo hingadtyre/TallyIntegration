@@ -185,6 +185,8 @@ For an active, unpaused mapping, a successful Flipkart listing check can identif
 
 When a sale arrives after publication, the next successful marketplace order check reserves its unbilled units and queues the affected destinations, including the sold listing. A check triggered only by an order can lower a freshly observed quantity to the calculated target. It waits when the quantity is unavailable and leaves a lower observed quantity in place.
 
+At **Refresh inventory**, show independent times for the selected company’s last successful Tally stock read, the selected seller’s successful catalogue import and the last order cutoff fully verified for company-wide reservations. An individual item check updates its row. A partial company check keeps the previous company-wide cutoff and records the failure. Scope each saved time to its source and retain it across restarts. These display times grant no permission to publish stock.
+
 Parent rows show unique Tally stock items. Each child shows a mapped listing and its location-specific inventory. Display source quantity, title/SKU, the **Set of** column, observed quantity/time, proposed quantity and row actions. Low-stock highlighting defaults to five or fewer physical base units, configurable per item.
 
 When Flipkart supplies a public product URL for a matched listing, show an external-link icon beside the child row’s SKU. Open the supplied product page in a new tab. Demo rows and listings awaiting a product URL show the SKU alone.

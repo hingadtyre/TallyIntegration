@@ -67,6 +67,8 @@ export function readInventoryReservations(
   for (const row of database.prepare('SELECT * FROM inventory_reservation_checks').iterate()) {
     const check = company(String(row.company_id));
     check.attemptedAt = String(row.attempted_at);
+    if (typeof row.last_successful_at === 'string') check.lastSuccessfulAt = row.last_successful_at;
+    if (row.latest_failed === 1) check.latestWholeCheckFailed = true;
     if (row.issue !== null) check.error = String(row.issue);
   }
   for (const row of database.prepare('SELECT * FROM inventory_reservation_items').iterate()) {
@@ -107,16 +109,29 @@ export function writeInventoryReservationCheck(
   )
     return;
   if (options.complete || options.companyIssue) {
+    const failed = Boolean(options.companyIssue) || Object.keys(issues).length > 0;
     database
       .prepare(
         `
-      INSERT INTO inventory_reservation_checks (company_id, attempted_at, issue) VALUES (?, ?, ?)
-      ON CONFLICT(company_id) DO UPDATE SET attempted_at = excluded.attempted_at, issue = excluded.issue
+      INSERT INTO inventory_reservation_checks (company_id, attempted_at, issue, latest_failed) VALUES (?, ?, ?, ?)
+      ON CONFLICT(company_id) DO UPDATE SET
+        attempted_at = excluded.attempted_at, issue = excluded.issue, latest_failed = excluded.latest_failed
       WHERE excluded.attempted_at > attempted_at OR
-        (excluded.attempted_at = attempted_at AND issue IS NOT NULL AND excluded.issue IS NULL)
+        (excluded.attempted_at = attempted_at AND
+          (latest_failed IS NULL OR (latest_failed = 1 AND excluded.latest_failed = 0)))
     `,
       )
-      .run(companyId, checkedAt, options.companyIssue ?? null);
+      .run(companyId, checkedAt, options.companyIssue ?? null, Number(failed));
+    // A slower, successful pass can arrive after a newer failure. Keep both facts.
+    if (!failed)
+      database
+        .prepare(
+          `
+        UPDATE inventory_reservation_checks SET last_successful_at = ?
+        WHERE company_id = ? AND (last_successful_at IS NULL OR last_successful_at < ?)
+      `,
+        )
+        .run(checkedAt, companyId, checkedAt);
   }
   if (!Object.keys(items).length && !Object.keys(issues).length) return;
   const save = database.prepare(`

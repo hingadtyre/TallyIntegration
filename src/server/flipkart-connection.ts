@@ -25,6 +25,7 @@ export interface FlipkartConnectionDependencies {
   credentialStore?: FlipkartCredentialStore;
   client?: Pick<FlipkartClient, 'createAccessToken'>;
   now?: () => number;
+  onChecked?: (at: string, failed: boolean) => void;
 }
 
 function emptyStatus(
@@ -63,7 +64,7 @@ export class FlipkartConnection {
   constructor(
     dataDirectory: string,
     private readonly mode: 'live' | 'demo',
-    dependencies: FlipkartConnectionDependencies = {},
+    private readonly dependencies: FlipkartConnectionDependencies = {},
   ) {
     this.credentials =
       dependencies.credentialStore ?? new ProtectedFlipkartCredentialStore(dataDirectory);
@@ -110,14 +111,16 @@ export class FlipkartConnection {
     token: FlipkartAccessToken,
   ): FlipkartConnectionStatus {
     this.token = token;
+    const checkedAt = new Date(this.now()).toISOString();
     this.current = {
       state: 'verified',
-      checkedAt: new Date(this.now()).toISOString(),
+      checkedAt,
       expiresAt: new Date(token.expiresAt).toISOString(),
       applicationIdHint: `***${credentials.applicationId.slice(-4)}`,
       message:
         'API credentials verified. Seller identity, listings and stock synchronization are not yet verified.',
     };
+    this.dependencies.onChecked?.(checkedAt, false);
     return { ...this.current };
   }
 
@@ -216,13 +219,15 @@ export class FlipkartConnection {
     } catch (error) {
       this.token = null;
       const failure = publicFailure(error);
+      const checkedAt = new Date(this.now()).toISOString();
       this.current = {
         ...this.current,
         state: 'needs-attention',
-        checkedAt: new Date(this.now()).toISOString(),
+        checkedAt,
         expiresAt: null,
         message: failure.message,
       };
+      this.dependencies.onChecked?.(checkedAt, true);
       throw failure;
     }
   }

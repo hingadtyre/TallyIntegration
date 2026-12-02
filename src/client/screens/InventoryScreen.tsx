@@ -15,9 +15,9 @@ import {
   isLowStock,
   type StockView,
 } from '../selectors.js';
-import { Icon, Stat } from '../components.js';
-import { SellerAccountPicker } from '../MarketplaceSeller.js';
-import { formatCompanyStockIssue, formatDateTime as time } from '../format.js';
+import { CheckResult, Icon, Stat } from '../components.js';
+import { MarketplaceLogo, SellerAccountPicker } from '../MarketplaceSeller.js';
+import { formatCompanyStockIssue } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
 import { ItemRows } from './InventoryTable.js';
 import { HistoryDialog, RemoveMappingDialog, ReviewDialog } from './InventoryDialogs.js';
@@ -295,19 +295,76 @@ export function InventoryScreen({
   }
   const heading = (
     <>
-      <div className="page-heading inventory-heading">
-        <h1>Inventory</h1>
-        <button
-          className="button secondary"
-          ref={refreshButton}
-          disabled={!!busy && !refreshFeedback?.pending}
-          aria-disabled={!!busy}
-          onClick={() => void refreshInventory()}
-        >
-          <Icon name="refresh" className={refreshFeedback?.pending ? 'spin' : ''} />
-          {refreshFeedback?.pending ? 'Refreshing inventory…' : 'Refresh inventory'}
-        </button>
-      </div>
+      <header className="inventory-heading">
+        <div className="inventory-toolbar">
+          <h1>Inventory</h1>
+          <div className="inventory-checks" role="group" aria-label="Inventory check times">
+            <dl>
+              <dt>
+                <Icon name="database" />
+                Tally stock
+              </dt>
+              <dd>
+                <CheckResult
+                  action="Last read"
+                  at={company?.lastSuccess}
+                  failed={
+                    company?.stockIssue === 'read-failed' || company?.stockIssue === 'unloaded'
+                  }
+                />
+              </dd>
+              <dt>
+                {account ? (
+                  <>
+                    <MarketplaceLogo marketplace={account.marketplace} />
+                    <span>
+                      <span className="sr-only">Listings for </span>
+                      {account.name}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Icon name="marketplaces" />
+                    Marketplace listings
+                  </>
+                )}
+              </dt>
+              <dd>
+                {account ? (
+                  <CheckResult
+                    action="Listings last refreshed"
+                    at={account.lastRefreshedAt}
+                    failed={account.lastRefreshFailed}
+                  />
+                ) : (
+                  'No seller selected'
+                )}
+              </dd>
+              <dt>
+                <Icon name="box" />
+                Stock reservations
+              </dt>
+              <dd>
+                <CheckResult
+                  action="Orders checked through"
+                  at={reservations?.lastSuccessfulAt}
+                  failed={reservations?.latestWholeCheckFailed}
+                />
+              </dd>
+            </dl>
+          </div>
+          <button
+            className="button primary"
+            ref={refreshButton}
+            disabled={!!busy && !refreshFeedback?.pending}
+            aria-disabled={!!busy}
+            onClick={() => void refreshInventory()}
+          >
+            <Icon name="refresh" className={refreshFeedback?.pending ? 'spin' : ''} />
+            {refreshFeedback?.pending ? 'Refreshing inventory…' : 'Refresh inventory'}
+          </button>
+        </div>
+      </header>
       {refreshFeedback?.result && (
         <div
           className={refreshFeedback.result.ok ? 'message success' : 'message error'}
@@ -736,16 +793,6 @@ export function InventoryScreen({
             </table>
           </div>
         )}
-        <div className="table-footer">
-          <span>
-            <span className="status-dot" />
-            {company?.stockIssue && `${formatCompanyStockIssue(company.stockIssue)}. `}
-            Last successful Tally read: {time(company?.lastSuccess)}
-            {refreshFeedback?.lastSuccess && (
-              <> - Last successful inventory refresh: {time(refreshFeedback.lastSuccess)}</>
-            )}
-          </span>
-        </div>
       </section>
       <div className="info-strip">
         <Icon name="info" />

@@ -269,6 +269,7 @@ export function App() {
           </div>
           <MarketplacesScreen
             active={screen === 'marketplaces'}
+            accountChecks={state.accounts}
             mode={state.mode}
             onOpenInventory={() => selectScreen('inventory')}
           />

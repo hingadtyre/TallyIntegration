@@ -235,6 +235,76 @@ test('a newer verified import clears a previous manual refresh failure', async (
   assert.equal(screen.queryByRole('button', { name: 'Retry refresh' }), null);
 });
 
+test('a scheduled seller import updates the open catalogue and a later failure retains its time', async (t) => {
+  let saved = account();
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    if (input === '/api/marketplaces') return response({ accounts: [saved] });
+    assert.match(input, /^\/api\/marketplaces\/listings\?/);
+    return response({ ...page(), lastRefreshedAt: saved.lastRefreshedAt });
+  });
+  const view = () => (
+    <MarketplacesScreen
+      mode="live"
+      accountChecks={[
+        {
+          id: saved.id,
+          name: saved.name,
+          marketplace: 'flipkart',
+          status: 'not-connected',
+          lastRefreshedAt: saved.lastRefreshedAt,
+          lastRefreshFailed: saved.lastRefreshFailed,
+        },
+      ]}
+      onOpenInventory={() => {}}
+    />
+  );
+  const { rerender } = render(view());
+  await openListings();
+  saved = { ...saved, lastRefreshedAt: '2026-11-19T10:00:00Z' };
+  rerender(view());
+  const stamp = await screen.findByText(formatDateTime(saved.lastRefreshedAt));
+  assert.match(
+    stamp.closest('.check-time')!.textContent!,
+    /Flipkart listings \(Main store\) · Last refreshed/,
+  );
+  saved = { ...saved, lastRefreshFailed: true };
+  rerender(view());
+  await screen.findByText(/Latest check failed/);
+  assert.equal(stamp.getAttribute('datetime'), saved.lastRefreshedAt);
+});
+
+test('an open account tile picks up a connection check while its catalogue stays unchanged', async (t) => {
+  let saved = account();
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    assert.equal(input, '/api/marketplaces');
+    return response({ accounts: [saved] });
+  });
+  const view = () => (
+    <MarketplacesScreen
+      mode="live"
+      accountChecks={[{ ...saved, status: 'not-connected' }]}
+      onOpenInventory={() => {}}
+    />
+  );
+  const { rerender } = render(view());
+  const tile = within(await screen.findByRole('article', { name: 'Main store' }));
+  const catalogueTime = tile.getByText(formatDateTime(saved.lastRefreshedAt));
+  const checkedAt = '2026-11-19T14:00:00Z';
+  saved = {
+    ...saved,
+    connectionCheckedAt: checkedAt,
+    connection: { ...saved.connection, checkedAt },
+  };
+  rerender(view());
+  const checkedTime = await tile.findByText(formatDateTime(checkedAt));
+  assert.equal(checkedTime.getAttribute('datetime'), checkedAt);
+  saved = { ...saved, connectionCheckFailed: true };
+  rerender(view());
+  const failure = await tile.findByText(/Latest check failed/);
+  assert.ok(failure.closest('.check-time')?.contains(checkedTime));
+  assert.equal(catalogueTime.getAttribute('datetime'), saved.lastRefreshedAt);
+});
+
 test('empty live marketplace view has Add account and no invented marketplace tiles or Tally requirement', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => response({ accounts: [] }));
   render(<MarketplacesScreen mode="live" onOpenInventory={() => {}} />);

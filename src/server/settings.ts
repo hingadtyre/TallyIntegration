@@ -54,6 +54,7 @@ export function saveSettings(store: Store, input: unknown): boolean {
     const sourceChanged = validateTallyUrl(state.settings.tallyUrl) !== settings.tallyUrl;
     if (sourceChanged) {
       state.connection.tally = 'not-checked';
+      state.connection.lastChecked = null;
       state.connection.message = 'Tally address changed. Refresh required.';
       // A selected-company refresh must not validate another company's old-source stock.
       const tallyCompanies = state.companies.filter((company) => company.source === 'tally');

@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { Snapshot, VerifiedItemReservations } from '../shared/contracts.js';
-import type { BillingFulfilment } from '../shared/billing-contracts.js';
+import type { BillingFulfilment, BillingPreviewPeriod } from '../shared/billing-contracts.js';
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
 import {
   isVerifiedCancellation,
@@ -54,7 +54,7 @@ export class Store {
         if (mode === 'live') {
           state.connection.tally = 'not-checked';
           state.connection.message = 'Fresh Tally verification required after startup.';
-          for (const company of state.companies) company.stockIssue = 'not-checked';
+          for (const company of state.companies) company.stockIssue ??= 'not-checked';
         }
       });
     } catch (error) {
@@ -107,6 +107,14 @@ export class Store {
       this.database.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  recordConnectionCheck(accountId: string, checkedAt: string, failed: boolean): void {
+    this.database
+      .prepare(
+        'UPDATE marketplace_accounts SET connection_checked_at = ?, connection_check_failed = ? WHERE account_id = ?',
+      )
+      .run(checkedAt, failed ? 1 : 0, accountId);
   }
 
   /** Persist the outbound intention and any Inventory pause in one commit. */
@@ -262,6 +270,38 @@ export class Store {
       )
       .get(companyId, accountId, signature);
     return row && String(row.completed_at);
+  }
+
+  readBillingPreviewCheck(
+    companyId: string,
+    accountId: string,
+    period: BillingPreviewPeriod,
+    signature: string,
+  ): string | undefined {
+    const row = this.database
+      .prepare(
+        'SELECT completed_at FROM billing_preview_receipts WHERE company_id = ? AND account_id = ? AND period = ? AND signature = ?',
+      )
+      .get(companyId, accountId, String(period), signature);
+    return row && String(row.completed_at);
+  }
+
+  saveBillingPreviewCheck(
+    companyId: string,
+    accountId: string,
+    period: BillingPreviewPeriod,
+    signature: string,
+    completedAt: string,
+  ): void {
+    this.database
+      .prepare(
+        `
+      INSERT INTO billing_preview_receipts (company_id, account_id, period, signature, completed_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(company_id, account_id, period) DO UPDATE SET signature = excluded.signature, completed_at = excluded.completed_at
+      WHERE excluded.completed_at >= completed_at
+    `,
+      )
+      .run(companyId, accountId, String(period), signature, completedAt);
   }
 
   saveLastBillingCheck(

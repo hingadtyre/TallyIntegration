@@ -3,6 +3,34 @@ import test from 'node:test';
 import { queryFile, storageFixture as fixture } from '../support/server-fixture.js';
 import type { StockSyncCoverage } from '../../src/shared/stock-coverage.js';
 
+test('restart retains the last Tally stock failure while requiring fresh verification for every company', (t) => {
+  const f = fixture(t);
+  const lastSuccess = '2026-11-04T01:00:00.000Z';
+  f.open('live').update((state) => {
+    for (const stockIssue of [undefined, 'read-failed', 'unloaded'] as const) {
+      const id = stockIssue ?? 'healthy';
+      state.companies.push({
+        id,
+        name: id,
+        source: 'tally',
+        automation: false,
+        lastSuccess,
+        stockIssue,
+      });
+    }
+  });
+  const reopened = f.open('live').read();
+  assert.equal(reopened.connection.tally, 'not-checked');
+  assert.deepEqual(
+    Object.fromEntries(reopened.companies.map((c) => [c.id, [c.stockIssue, c.lastSuccess]])),
+    {
+      healthy: ['not-checked', lastSuccess],
+      'read-failed': ['read-failed', lastSuccess],
+      unloaded: ['unloaded', lastSuccess],
+    },
+  );
+});
+
 test('reservation history keeps the last verified item, its later failure and company scope across restart', (t) => {
   const f = fixture(t);
   const store = f.open();
@@ -50,6 +78,8 @@ test('reservation history keeps the last verified item, its later failure and co
     items: { [item.id]: balance },
     issues: { [item.id]: 'Tally changed' },
     attemptedAt: second,
+    lastSuccessfulAt: first,
+    latestWholeCheckFailed: true,
   });
   const latest = { ...balance, checkedAt: third, units: 0, bySeller: [] };
   reopened.saveInventoryReservationCheck(company, third, { [item.id]: latest }, {}, { scope });
@@ -73,6 +103,8 @@ test('reservation history keeps the last verified item, its later failure and co
     issues: {},
     error: 'Seller check failed',
     attemptedAt: third,
+    lastSuccessfulAt: second,
+    latestWholeCheckFailed: true,
   });
   reopened.saveInventoryReservationCheck(
     company,
@@ -95,6 +127,13 @@ test('reservation history keeps the last verified item, its later failure and co
   assert.deepEqual(recovered.issues, {});
   assert.equal(recovered.items[sibling.id].checkedAt, fourth);
   assert.equal(recovered.attemptedAt, third);
+  assert.equal(recovered.lastSuccessfulAt, second);
+  assert.equal(recovered.latestWholeCheckFailed, true);
+  reopened.saveInventoryReservationCheck(company, fourth, {}, {}, { scope, complete: true });
+  const complete = reopened.readInventoryReservations()[company];
+  assert.equal(complete.lastSuccessfulAt, fourth);
+  assert.equal(complete.latestWholeCheckFailed, undefined);
+  assert.equal(complete.error, undefined);
   reopened.saveStockCoverage({ ...baseline, signature: 'changed' });
   reopened.saveStockCoverage(baseline);
   reopened.saveInventoryReservationCheck(

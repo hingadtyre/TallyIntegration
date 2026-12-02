@@ -20,6 +20,7 @@ export type IconName =
   | 'lock'
   | 'pause'
   | 'box'
+  | 'database'
   | 'info';
 const iconPaths: Record<IconName, ReactNode> = {
   billing: <path d="M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm3 5h8m-8 4h3m1 3 2 2 4-5" />,
@@ -95,6 +96,12 @@ const iconPaths: Record<IconName, ReactNode> = {
       <path d="m3 8 9 5 9-5M12 13v9m-5-17 9 5" />
     </>
   ),
+  database: (
+    <>
+      <ellipse cx="12" cy="5.5" rx="8" ry="3.5" />
+      <path d="M4 5.5v13c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5v-13M4 12c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5" />
+    </>
+  ),
   info: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -146,6 +153,36 @@ export function ResumeSyncButton({
     </button>
   );
 }
+type CheckResultProps = {
+  action: string;
+  at?: string | null;
+  failed?: boolean;
+  format?: (value: string) => string;
+};
+
+export function CheckResult({ action, at, failed, format = time }: CheckResultProps) {
+  return (
+    <>
+      {at ? (
+        <>
+          {action} <time dateTime={at}>{format(at)}</time>
+        </>
+      ) : (
+        'No successful check yet.'
+      )}
+      {failed && <span className="text-amber">{at ? ' · ' : ' '}Latest check failed</span>}
+    </>
+  );
+}
+
+export function CheckTime({ source, ...result }: CheckResultProps & { source: string }) {
+  return (
+    <span className="check-time">
+      {source} · <CheckResult {...result} />
+    </span>
+  );
+}
+
 export function Modal({
   title,
   children,
