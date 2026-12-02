@@ -1007,56 +1007,65 @@ test('the short setup preview preserves a previously verified bill after cancell
   assert.equal(amended.rows[0].canFindBill, true);
 });
 
-test('an exact order-item match with a missing return flag checks the other seller’s invoice before claiming the voucher', async (t) => {
-  const f = fixture(t);
-  const peer = marketplaceData('peer', 'other-seller');
-  f.store.updateMarketplace((market, state) => {
-    market.accounts.push(...peer.accounts);
-    market.listings.push({ ...peer.listings[0], id: 'peer-listing' });
-    state.accounts.push({ ...state.accounts[0], id: 'peer' });
-    state.listings.push({ ...state.listings[0], accountId: 'peer', id: 'peer-mapping' });
+for (const reference of ['orderItemId', 'invoiceNumber'] as const) {
+  test(`a first ${reference} match in narration checks the other seller’s invoice when courier-return status is missing`, async (t) => {
+    const f = fixture(t);
+    const peer = marketplaceData('peer', 'other-seller');
+    f.store.updateMarketplace((market, state) => {
+      market.accounts.push(...peer.accounts);
+      market.listings.push({ ...peer.listings[0], id: 'peer-listing' });
+      state.accounts.push({ ...state.accounts[0], id: 'peer' });
+      state.listings.push({ ...state.listings[0], accountId: 'peer', id: 'peer-mapping' });
+    });
+    f.store.updateBilling((billing) => {
+      billing.rules.push({ ...billing.rules[0], accountId: 'peer', ledgerId: 'peer-ledger' });
+      billing.rules[0].reference = reference;
+      billing.rules[0].field = 'narration';
+    });
+    const order = { ...f.sale('ceat-line', 'ceat-order'), invoiceNumber: 'FK-CEAT' };
+    f.orders.set('standard', [
+      {
+        ...order,
+        marketplaceStatus: 'SHIPPED',
+        stockShipmentId: 'shipment',
+        postDispatchWithoutCourierReturn: true,
+        stockDispatchObserved: true,
+        stockDisposition: 'uncertain',
+        eligibilityUnverified: true,
+      },
+    ]);
+    const read = f.sources.orders.readFulfilmentOrders!;
+    f.sources.orders.readFulfilmentOrders = async (token, from, to, group, includeInvoices) => {
+      if (token !== 'peer' || group !== 'standard')
+        return read(token, from, to, group, includeInvoices);
+      assert.equal(includeInvoices, true);
+      return [
+        {
+          ...f.sale('peer-line', 'peer-order'),
+          listingId: 'peer-listing',
+          invoiceNumber: 'FK-PEER',
+        },
+      ];
+    };
+    const bill = f.voucher('SALE-42', 'FK-PEER');
+    bill.narration = order[reference];
+    f.bills.push(bill);
+    const contested = await f.history();
+    assert.equal(contested.check?.complete, true);
+    assert.deepEqual(contested.billed, []);
+    const review = (await f.command('find-bill', {
+      orderItemId: order.orderItemId,
+      billNumber: bill.number,
+    })) as BillLookup;
+    assert.match(review.bills[0].issue ?? '', /another known order/);
+    bill.reference = '';
+    assert.equal((await f.history()).billed[0]?.method, 'automatic');
+    f.orders.set('express', [{ ...f.sale('four-tyres'), quantity: 2, invoiceLookup: 'failed' }]);
+    const partial = await f.history();
+    assert.equal(partial.check?.complete, false);
+    assert.equal(partial.billed[0]?.bill.number, 'SALE-42');
   });
-  f.store.updateBilling((billing) => {
-    billing.rules.push({ ...billing.rules[0], accountId: 'peer', ledgerId: 'peer-ledger' });
-    billing.rules[0].reference = 'orderItemId';
-  });
-  const order = f.sale('ceat-line', 'ceat-order');
-  f.orders.set('standard', [
-    {
-      ...order,
-      marketplaceStatus: 'SHIPPED',
-      stockShipmentId: 'shipment',
-      postDispatchWithoutCourierReturn: true,
-      stockDispatchObserved: true,
-      stockDisposition: 'uncertain',
-      eligibilityUnverified: true,
-    },
-  ]);
-  const read = f.sources.orders.readFulfilmentOrders!;
-  f.sources.orders.readFulfilmentOrders = async (token, from, to, group, includeInvoices) => {
-    if (token !== 'peer' || group !== 'standard')
-      return read(token, from, to, group, includeInvoices);
-    assert.equal(includeInvoices, true);
-    return [
-      { ...f.sale('peer-line', 'peer-order'), listingId: 'peer-listing', invoiceNumber: 'FK-PEER' },
-    ];
-  };
-  const bill = f.voucher('SALE-42', order.orderItemId);
-  bill.narration = 'Seller invoice FK-PEER';
-  f.bills.push(bill);
-  assert.deepEqual((await f.history()).billed, []);
-  const review = (await f.command('find-bill', {
-    orderItemId: order.orderItemId,
-    billNumber: bill.number,
-  })) as BillLookup;
-  assert.match(review.bills[0].issue ?? '', /another known order/);
-  bill.narration = '';
-  assert.equal((await f.history()).billed[0]?.method, 'automatic');
-  f.orders.set('express', [{ ...f.sale('four-tyres'), quantity: 2, invoiceLookup: 'failed' }]);
-  const partial = await f.history();
-  assert.equal(partial.check?.complete, false);
-  assert.equal(partial.billed[0]?.bill.number, 'SALE-42');
-});
+}
 
 test('exact order and handover diagnostics stay within the seller and verified pickup location and never journal stock', async (t) => {
   const f = fixture(t);

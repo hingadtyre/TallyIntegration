@@ -515,7 +515,7 @@ test('voucher inspection explains stock, date, ownership and order status blocke
   checkBill(f.bill, /already assigned/);
 });
 
-test('a sole missing courier-return flag allows a verified voucher but only an exact configured order-item ID matches automatically', () => {
+test('a sole missing courier-return flag permits an exact configured order-item ID or a seller-confirmed voucher', () => {
   const phases: Partial<FlipkartBillingOrder>[] = [
     { marketplaceStatus: 'APPROVED', preDispatchWithoutCourierReturn: true },
     {
@@ -563,6 +563,49 @@ test('a sole missing courier-return flag allows a verified voucher but only an e
     f.order.stockReconciliationRequired = true;
     assert.equal(f.match().rows[0].bill, null);
   }
+});
+
+test('a shipped order with missing courier-return status can match a unique invoice in the configured Tally field', () => {
+  const f = fixture();
+  Object.assign(f.order, {
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true,
+    postDispatchWithoutCourierReturn: true,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    quantity: 2,
+  });
+  f.rule.field = 'narration';
+  f.rule.reference = 'invoiceNumber';
+  f.bill.date = '2026-11-21';
+  f.bill.number = 'TALLY-805';
+  f.bill.reference = '';
+  f.bill.narration = 'Invoice ' + f.order.invoiceNumber;
+  f.bill.lines[0].quantity = 2;
+
+  const result = f.match();
+  assert.equal(result.rows[0].bill?.id, f.bill.externalId);
+  assert.equal(result.rows[0].courierReturnUnreported, true);
+  assert.equal(result.stock[0].unmatchedUnits, 0);
+  assert.equal(f.match([{ ...f.order, invoiceLookup: 'failed' }]).rows[0].bill, null);
+  assert.equal(f.match([{ ...f.order, invoiceNumber: null }]).rows[0].bill, null);
+  assert.equal(
+    f.match([f.order], [{ ...f.bill, narration: f.order.invoiceNumber + '3' }]).rows[0].bill,
+    null,
+  );
+
+  const duplicate = { ...f.bill, externalId: 'second-voucher' };
+  assert.equal(f.match([f.order], [f.bill, duplicate]).rows[0].bill, null);
+  const sibling = { ...f.order, orderItemId: 'another-order-item' };
+  assert.deepEqual(
+    f.match([f.order, sibling]).rows.map((row) => row.bill),
+    [null, null],
+  );
+
+  const peer = { ...sibling, orderId: 'OTHER-ORDER', invoiceNumber: 'OTHER-INVOICE' };
+  const known = [{ accountId: 'another-seller', order: peer }];
+  f.bill.reference = peer.orderId;
+  assert.equal(f.find(f.bill.number, known).rows[0].bill, null);
 });
 
 test('a cancellation or return needs the seller to confirm a newly found original bill and revalidates a previously matched deduction', () => {

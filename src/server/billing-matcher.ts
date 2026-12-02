@@ -58,6 +58,13 @@ export function usesInvoiceNumber(rule: BillingRule): boolean {
   return rule.field !== 'manual' && rule.reference === 'invoiceNumber';
 }
 
+export function canMatchWithoutCourierReturn(rule: BillingRule): boolean {
+  return (
+    rule.field !== 'manual' &&
+    (rule.reference === 'orderItemId' || rule.reference === 'invoiceNumber')
+  );
+}
+
 export function billItemKey(billId: string, itemExternalId: string) {
   return JSON.stringify([billId, itemExternalId]);
 }
@@ -556,7 +563,7 @@ export function matchBills(
       if (inspectMatchingBill && prior?.billId !== bill.externalId) {
         const eligibleAutomatic =
           evidence.previouslyMatchedBills?.get(order.orderItemId) === bill.externalId ||
-          (!terminal && rule.reference === 'orderItemId');
+          (!terminal && canMatchWithoutCourierReturn(rule));
         if (!refMatches || !eligibleAutomatic) {
           if (refMatches) {
             row.status = 'review';

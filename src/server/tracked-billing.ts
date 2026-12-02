@@ -19,10 +19,10 @@ import {
   type StockSyncCoverage,
 } from '../shared/stock-coverage.js';
 import {
+  canMatchWithoutCourierReturn,
   fingerprint,
   isInspectedBillLink,
   saleDay,
-  usesInvoiceNumber,
   type BillingScope,
 } from './billing-matcher.js';
 import { sampleBills, sampleOrderDate } from './billing-sample.js';
@@ -260,7 +260,7 @@ export class TrackedBillingService {
     // Exact voucher inspection also checks the invoice references of competing sellers.
     const checkCompetingInvoices =
       !!inspection ||
-      rules.some((rule) => rule.field !== 'manual' && rule.reference === 'orderItemId') ||
+      rules.some(canMatchWithoutCourierReturn) ||
       coverage.orders.some(
         ({ accountId: seller, order }) =>
           hasAutomaticBillReceipt(order) && rules.some((rule) => rule.accountId === seller),
@@ -276,11 +276,6 @@ export class TrackedBillingService {
           isInspectedBillLink(link) &&
           rules.some((rule) => rule.accountId === link.accountId),
       );
-    const invoiceAccounts = new Set(
-      rules
-        .filter((rule) => checkCompetingInvoices || usesInvoiceNumber(rule))
-        .map((rule) => rule.accountId),
-    );
     const revisions = new Map<string, number>();
     for (const rule of rules) {
       const id = JSON.stringify([companyId, rule.accountId]);
@@ -348,7 +343,7 @@ export class TrackedBillingService {
               from,
               to,
               fulfilment,
-              invoiceAccounts.has(rule.accountId),
+              checkCompetingInvoices,
             );
           else
             throw new FlipkartBillingError(
@@ -453,7 +448,7 @@ export class TrackedBillingService {
           .filter((row) => row.accountId === rule.accountId)
           .map(({ order }) => [order.orderItemId, order]),
       );
-      if (invoiceAccounts.has(rule.accountId)) {
+      if (checkCompetingInvoices) {
         const incomplete = new Set(
           observations
             .filter(({ order }) => {

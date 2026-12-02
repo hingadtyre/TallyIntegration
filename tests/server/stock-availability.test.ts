@@ -445,33 +445,48 @@ test('a bill verified while packing survives cancellation and reversal without r
   assert.equal((await s.available()).reservedUnits, 0);
 });
 
-test('a missing-flag automatic bill checks a competing seller invoice even with an order-ID rule', async (t) => {
-  const s = setup(t, [1, 1]);
-  s.f.store.updateBilling((data) => {
-    data.rules[0].reference = 'orderItemId';
+for (const reference of ['orderItemId', 'invoiceNumber'] as const) {
+  test(`a first ${reference} match in narration checks the invoice of a seller using order ID before releasing stock`, async (t) => {
+    const s = setup(t, [1, 1]);
+    s.f.store.updateBilling((data) => {
+      data.rules[0].reference = reference;
+      data.rules[0].field = 'narration';
+    });
+    s.confirm();
+    const sale: FlipkartBillingOrder = {
+      ...s.orders.get('seller-0')![0],
+      invoiceNumber: 'FK-SALE',
+      marketplaceStatus: 'SHIPPED',
+      marketplaceHold: false,
+      postDispatchWithoutCourierReturn: true,
+      stockShipmentId: 'first-shipment',
+      stockDispatchObserved: true,
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    };
+    s.orders.set('seller-0', [sale]);
+    s.orders.set('seller-1', [
+      { ...s.orders.get('seller-1')![0], orderItemId: 'peer-line', invoiceNumber: 'FK-PEER' },
+    ]);
+    const bill = { ...s.bill(), reference: 'FK-PEER', narration: sale[reference]! };
+    s.bills.set('seller-0', [bill]);
+    await assert.rejects(s.available(), /unresolved|another known order/);
+    const coverage = s.f.store.readStockCoverage(s.companyId)!;
+    assert.equal(coverage.orders[0].order.verifiedDeduction, undefined);
+    assert.equal(
+      coverage.orders.find((row) => row.accountId === 'seller-1')?.order.invoiceNumber,
+      'FK-PEER',
+    );
+    bill.reference = '';
+    const available = await s.available();
+    assert.equal(available.reservedUnits, 1);
+    assert.equal(available.available, 5);
+    assert.equal(
+      s.f.store.readStockCoverage(s.companyId)!.orders[0].order.verifiedDeduction?.billId,
+      bill.externalId,
+    );
   });
-  s.confirm();
-  const sale: FlipkartBillingOrder = {
-    ...s.orders.get('seller-0')![0],
-    marketplaceStatus: 'SHIPPED',
-    marketplaceHold: false,
-    postDispatchWithoutCourierReturn: true,
-    stockShipmentId: 'first-shipment',
-    stockDispatchObserved: true,
-    stockDisposition: 'uncertain',
-    eligibilityUnverified: true,
-  };
-  s.orders.set('seller-0', [sale]);
-  s.orders.set('seller-1', [
-    { ...s.orders.get('seller-1')![0], orderItemId: 'peer-line', invoiceNumber: 'FK-PEER' },
-  ]);
-  s.bills.set('seller-0', [{ ...s.bill(), reference: sale.orderItemId, narration: 'FK-PEER' }]);
-  await assert.rejects(s.available(), /unresolved|another known order/);
-  assert.equal(
-    s.f.store.readStockCoverage(s.companyId)!.orders[0].order.verifiedDeduction,
-    undefined,
-  );
-});
+}
 
 test('an old or simultaneous missing-only observation cannot qualify a newer unresolved shipment', async (t) => {
   const s = setup(t);

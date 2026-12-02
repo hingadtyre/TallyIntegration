@@ -1,6 +1,6 @@
 # Flipkart connection and listing validation
 
-**Updated 2026-12-01.** Local fixtures cover all five tracked billing checks. The authenticated reads on 23 and 28 November found orders with no courier-return value before and after dispatch. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
+**Updated 2026-12-02.** Local fixtures cover all five tracked billing checks. The authenticated reads on 23 and 28 November found orders with no courier-return value before and after dispatch. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
 
 ## Stock publication with a missing quantity on 29 November 2026
 
@@ -8,9 +8,9 @@ Local tests simulate a listing detail response that identifies the enabled picku
 
 ## Order evidence for Tally billing review
 
-### Bill eligibility with missing courier-return status on 1 December 2026
+### Bill eligibility with missing courier-return status
 
-Stockbridge shows the verified shipment status and reports when Flipkart omitted courier-return status on an otherwise identified sale. An exact order-item ID in its configured Tally field can identify one qualifying stock deduction. The seller can also confirm a qualifying voucher manually. A first link found after a verified cancellation or return requires seller confirmation. A billed return continues to use the stock reversal entered in Tally. Customer acceptance of these bill links and resulting stock calculations remains open.
+Stockbridge shows the verified shipment status and reports when Flipkart omitted courier-return status on an otherwise identified sale. On 1 December 2026, a first automatic match in this case required the exact order-item ID in its configured Tally field. The 2 December change also accepts the exact invoice number when Flipkart verifies it for that order item and the seller uses invoice-number matching. Both rules require one qualifying stock deduction with no competing claim. The seller can also confirm a qualifying voucher manually. A first link found after a verified cancellation or return requires seller confirmation. A billed return continues to use the stock reversal entered in Tally. Customer acceptance of these bill links and resulting stock calculations remains open.
 
 Flipkart documents a standard return from creation through completion or cancellation. Its returns search accepts return IDs, tracking IDs or date windows and supplies the order-item ID on each result. An empty page from one return source or time window cannot verify a sale’s stock deduction. The public references give no guaranteed delay between a Seller Hub status change and its appearance in the returns API. [Return lifecycle](https://flipkart.github.io/fk-api-platform-docs/docs/order-management-intro) · [Fetch returns](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/2.0.0/get-returns)
 

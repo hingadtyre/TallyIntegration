@@ -17,11 +17,13 @@ import {
 } from '../shared/stock-coverage.js';
 import {
   billItemKey,
+  canMatchWithoutCourierReturn,
   competingInvoiceMessage,
   fingerprint,
   isInspectedBillLink,
   matchBills,
   saleDay,
+  usesInvoiceNumber,
 } from './billing-matcher.js';
 import { sampleBills, sampleOrderDate } from './billing-sample.js';
 import { checkCalculationStock, saveCalculation } from './inventory-calculation.js';
@@ -1338,7 +1340,7 @@ export class StockAvailabilityService {
       mode === 'bills' ||
       ctx.billing.links.some((link) => link.companyId === companyId && isInspectedBillLink(link));
     const checkCompetingInvoices =
-      rules.some((rule) => rule.field !== 'manual' && rule.reference === 'orderItemId') ||
+      rules.some(canMatchWithoutCourierReturn) ||
       coverage.orders.some(({ order }) => hasAutomaticBillReceipt(order)) ||
       initialClaims.some(({ orders }) => orders.some(hasAutomaticBillReceipt));
     const claimsVersion = versionOfClaims(initialClaims);
@@ -1381,9 +1383,7 @@ export class StockAvailabilityService {
           auth.verify();
           if (!auth.token || !this.sources.orders.readStockOrders)
             throw hold('Verify each participating seller account and its shipment access.');
-          const requireInvoices =
-            requireInspectedInvoices ||
-            (rule.field !== 'manual' && rule.reference === 'invoiceNumber');
+          const requireInvoices = requireInspectedInvoices || usesInvoiceNumber(rule);
           orders = await this.sources.orders.readStockOrders(
             auth.token,
             coverage.from,

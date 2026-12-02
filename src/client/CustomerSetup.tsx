@@ -204,9 +204,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Choose Map listing beside an unmapped sale to confirm the Tally item and its Set of at the
           order’s pickup location. A billing-only mapping keeps stock updates paused. If you know
           the Tally bill number, use Find Tally bill from approval onward. Check the mapped item and
-          outward quantity before confirming, including when the reference is blank or mistyped.
-          With courier-return status missing, automatic matching requires the exact order-item ID in
-          its configured field and one qualifying voucher. If you find the original bill after a
+          outward quantity before confirming, including when the reference is blank or mistyped. If
+          only courier-return status is missing, Stockbridge can match one qualifying bill by the
+          exact order-item ID or verified Flipkart invoice number in your chosen bill field. If you
+          use Order ID, confirm the first link yourself. If you find the original bill after a
           cancellation or return, open the item under All and confirm the original deduction. Record
           any stock reversal in Tally. Release manual match undoes your link.
         </p>
