@@ -81,10 +81,12 @@ export function calculateStock(input: {
   packSize: number;
   /** Existing callers model the original tyre policy. New mappings explicitly select a rule. */
   tyreFloor?: boolean;
+  tyreAdvertise100?: boolean;
   policy: StockPolicy;
 }): StockCalculation {
   const packs = completePacks(input.physical, input.packSize);
-  const advertised = input.tyreFloor === false ? packs : applyFlipkartTyreFloor(packs);
+  const normalQuantity = input.tyreFloor === false ? packs : applyFlipkartTyreFloor(packs);
+  const advertised = input.tyreAdvertise100 && packs >= 5 ? 100 : normalQuantity;
   const { mode, remaining } = input.policy;
   if (remaining !== null) requireNonnegativeUnits(remaining, 'Remaining allowance');
 

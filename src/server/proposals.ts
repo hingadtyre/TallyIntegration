@@ -10,9 +10,13 @@ import {
 } from '../shared/contracts.js';
 import { hasCurrentTallyObservation, InputError } from './validation.js';
 
+function tyreFloorEnabled(state: Snapshot, listing: Listing): boolean {
+  return listing.tyreFloor ?? state.mode === 'demo';
+}
+
 function ruleVersion(state: Snapshot, listing: Listing): string {
-  const useTyreFloor = listing.tyreFloor ?? state.mode === 'demo';
-  return useTyreFloor ? 'flipkart-tyres-v1' : 'complete-packs-v1';
+  const base = tyreFloorEnabled(state, listing) ? 'flipkart-tyres-v1' : 'complete-packs-v1';
+  return listing.tyreAdvertise100 ? base + '+advertise-100-v1' : base;
 }
 
 export function requireStockSource(
@@ -60,7 +64,8 @@ export function desiredStock(
   return calculateStock({
     physical,
     packSize: source.packSize,
-    tyreFloor: ruleVersion(state, listing) === 'flipkart-tyres-v1',
+    tyreFloor: tyreFloorEnabled(state, listing),
+    tyreAdvertise100: !manualCeiling && listing.tyreAdvertise100,
     policy: manualCeiling
       ? { mode: 'auto', remaining: null }
       : { mode: listing.policy, remaining: listing.remaining },

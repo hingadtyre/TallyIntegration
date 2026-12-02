@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import {
   billingOnlyMapping,
   type Listing,
@@ -161,6 +161,8 @@ export function PackForm({
   );
   const [customSize, setCustomSize] = useState(listing.packSize?.toString() ?? '');
   const [tyreFloor, setTyreFloor] = useState(listing.tyreFloor === true);
+  const [tyreAdvertise100, setTyreAdvertise100] = useState(listing.tyreAdvertise100 === true);
+  const tyreExampleId = useId();
   const [confirmedSize, setConfirmedSize] = useState<number | null>(null);
   const [error, setError] = useState('');
   const choices = listing.pickupChoices ?? [];
@@ -199,6 +201,7 @@ export function PackForm({
       }),
       sourceScope: billingOnly ? null : 'company',
       tyreFloor,
+      ...(!billingOnly && { tyreAdvertise100 }),
     });
     if (result.ok) onClose();
     else setError(result.error);
@@ -307,20 +310,38 @@ export function PackForm({
           </label>
         )}
         {!billingOnly && (
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={tyreFloor}
-              onChange={(event) => {
-                setTyreFloor(event.target.checked);
-                setConfirmedSize(null);
-              }}
-            />
-            <span>
-              Apply the Flipkart tyre minimum of 5 when at least one complete set is available. Zero
-              complete sets means zero stock.
-            </span>
-          </label>
+          <>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={tyreFloor}
+                onChange={(event) => {
+                  setTyreFloor(event.target.checked);
+                  setConfirmedSize(null);
+                }}
+              />
+              <span>
+                Apply the Flipkart tyre minimum of 5 when at least one complete set is available.
+                Zero complete sets means zero stock.
+              </span>
+            </label>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={tyreAdvertise100}
+                aria-describedby={tyreExampleId}
+                onChange={(event) => {
+                  setTyreAdvertise100(event.target.checked);
+                  setConfirmedSize(null);
+                }}
+              />
+              <span>Advertise 100 on Flipkart when at least 5 complete sets are available.</span>
+            </label>
+            <p id={tyreExampleId}>
+              With Set of 2, 10 available tyres make 5 complete sets. This rule advertises 100
+              before any sales allowance.
+            </p>
+          </>
         )}
         {billingOnly && (
           <p>

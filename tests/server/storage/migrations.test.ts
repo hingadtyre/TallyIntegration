@@ -135,6 +135,42 @@ test('schema 19 keeps known reservation failures without treating an old attempt
   });
 });
 
+for (const mode of ['demo', 'live'] as const) {
+  test(`schema 20 ${mode} listings keep the existing tyre rule and opt into advertising 100 independently`, (t) => {
+    const f = fixture(t);
+    const state = legacyState(f.directory);
+    state.mode = mode;
+    state.listings[0].tyreFloor = true;
+    const oldSnapshot = queryFile(f.file, (db) => {
+      createSchema(db, 20);
+      db.exec('PRAGMA user_version = 20');
+      writeSnapshot(db, state);
+      return readSnapshot(db);
+    });
+    const store = f.open(mode);
+    assert.deepEqual(store.read().listings, oldSnapshot.listings);
+    assert.ok(store.migrationBackupPath);
+    assert.equal(inspectPilotBackup(store.migrationBackupPath, mode).schemaVersion, 20);
+    assert.ok(store.read().listings.every((row) => row.tyreAdvertise100 !== true));
+    store.update((current) => {
+      current.listings[0].tyreAdvertise100 = true;
+      current.listings[1].tyreAdvertise100 = false;
+    });
+    const reopened = f.open(mode);
+    assert.equal(reopened.read().listings[0].tyreAdvertise100, true);
+    assert.equal(reopened.read().listings[1].tyreAdvertise100, false);
+    assert.equal(reopened.read().listings[0].tyreFloor, true);
+    assert.throws(
+      () =>
+        reopened.update((current) =>
+          Object.assign(current.listings[0], { tyreAdvertise100: 'yes' }),
+        ),
+      /tyreAdvertise100 must be true or false/,
+    );
+    assert.equal(reopened.read().listings[0].tyreAdvertise100, true);
+  });
+}
+
 test('legacy migration preserves policies, drafts, identities and history with a verified safety copy', (t) => {
   const f = fixture(t);
   const original = legacyState(f.directory);
@@ -247,13 +283,14 @@ test('schema sixteen drafts retain no resume instruction and an explicit calcula
   assert.deepEqual(store.read(), reopened);
 });
 
-test('an unknown field in a legacy JSON proposal cannot grant permission to resume', (t) => {
+test('unknown fields in legacy JSON cannot authorize a resume or advertising 100', (t) => {
   const f = fixture(t);
   const original = legacyState(f.directory);
   original.proposals[0].edited = false;
   original.proposals[0].quantity = original.proposals[0].calculated;
   const imported = structuredClone(original);
   imported.proposals[0].resumeOnPublish = true;
+  imported.listings[0].tyreAdvertise100 = true;
   createLegacy(f.file, imported);
   assert.deepEqual(f.open().read(), original);
 });

@@ -34,6 +34,57 @@ test('saving an unchanged mapping preserves the review and does not queue a stoc
   assert.deepEqual(row(), sold);
 });
 
+test('the 100-set option belongs to one mapping, survives older clients, and clears on removal', (t) => {
+  const f = serverFixture(t);
+  const listingId = 'listing-9';
+  const row = () => f.store.read().listings.find((entry) => entry.id === listingId)!;
+  const save = (options: Record<string, unknown> = {}) =>
+    f.service.mapping({
+      listingId,
+      itemId: 'item-d',
+      listingVersion: row().version,
+      confirmPackEvidence: true,
+      packSize: 2,
+      packSource: 'manual',
+      sourceScope: 'company',
+      tyreFloor: false,
+      ...options,
+    });
+  save();
+  assert.equal(row().tyreAdvertise100 ?? false, false);
+  f.service.automation('demo-a', true);
+  f.store.update((state) => {
+    state.listings.find((listing) => listing.id === listingId)!.syncPendingItemVersion = null;
+  });
+  const previous = row();
+  assert.throws(() => save({ tyreAdvertise100: 'true' }), /100-set advertising/);
+  save({ tyreAdvertise100: true });
+  const enabled = row();
+  assert.equal(enabled.tyreAdvertise100, true);
+  assert.equal(enabled.tyreFloor, false);
+  assert.ok(enabled.syncPendingItemVersion != null);
+  assert.equal(enabled.packConfirmedAt, previous.packConfirmedAt);
+  assert.throws(
+    () => save({ tyreAdvertise100: false, listingVersion: previous.version }),
+    /changed/,
+  );
+  f.reopen();
+  save();
+  assert.deepEqual(row(), enabled);
+  assert.ok(
+    f.store
+      .read()
+      .listings.every((listing) => listing.id === listingId || !listing.tyreAdvertise100),
+  );
+  save({ tyreAdvertise100: false, tyreFloor: true });
+  assert.equal(row().tyreAdvertise100, false);
+  assert.equal(row().tyreFloor, true);
+  save({ tyreAdvertise100: true });
+  f.service.remove('demo-a', listingId, true);
+  save();
+  assert.equal(row().tyreAdvertise100 ?? false, false);
+});
+
 test('package confirmation survives a restart, flags a changed count and preserves a subsequent manual choice', (t) => {
   const f = serverFixture(t);
   const listingId = 'listing-9';

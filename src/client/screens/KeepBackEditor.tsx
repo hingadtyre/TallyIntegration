@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { availableForMarketplaces } from '../../domain/stock-policy.js';
+import { availableForMarketplaces, calculateStock } from '../../domain/stock-policy.js';
 import type {
   VerifiedItemReservations,
   Listing,
@@ -107,14 +107,24 @@ export function KeepBackEditor({
     else setError(result.error);
   }
   const mappedListings = editing ? allListings.filter((listing) => listing.itemId === item.id) : [];
-  const floorSize =
-    verified &&
-    available !== null &&
-    mappedListings.find((listing) => {
-      if (!listing.verified || !(listing.tyreFloor ?? demo) || !listing.packSize) return false;
-      const packs = Math.floor(available / listing.packSize);
-      return packs > 0 && packs < 5;
-    })?.packSize;
+  let tyreExample;
+  if (available !== null && available <= Number.MAX_SAFE_INTEGER) {
+    for (const listing of mappedListings) {
+      const size = listing.packSize;
+      if (!listing.verified || size === null || !Number.isSafeInteger(size) || size < 1) continue;
+      const { completePacks, advertised } = calculateStock({
+        physical: available,
+        packSize: size,
+        tyreFloor: listing.tyreFloor ?? demo,
+        tyreAdvertise100: listing.tyreAdvertise100,
+        policy: { mode: 'auto', remaining: null },
+      });
+      if (advertised !== completePacks) {
+        tyreExample = { sku: listing.sku, size, completePacks, advertised };
+        break;
+      }
+    }
+  }
   return (
     <form className="keep-back-editor" onSubmit={save}>
       <div className="keep-back-field">
@@ -219,11 +229,11 @@ export function KeepBackEditor({
                 : 'Order reservations need a fresh check before marketplace stock can be confirmed.'}
             </p>
           )}
-          {floorSize && available !== null && (
+          {tyreExample && (
             <p>
-              Set of {floorSize} can supply {Math.floor(available / floorSize)} complete{' '}
-              {Math.floor(available / floorSize) === 1 ? 'set' : 'sets'}. The tyre minimum
-              advertises 5 before any sales allowance.
+              Set of {tyreExample.size} can supply {tyreExample.completePacks} complete{' '}
+              {tyreExample.completePacks === 1 ? 'set' : 'sets'}. {tyreExample.sku} would advertise{' '}
+              {tyreExample.advertised} before any sales allowance.
             </p>
           )}
           <p>

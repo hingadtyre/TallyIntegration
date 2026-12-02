@@ -41,6 +41,34 @@ test('one physical tyre advertises five singles but no larger pack', () => {
   );
 });
 
+test('the 100-unit tyre setting uses complete packs before the optional minimum and remaining allowance', () => {
+  for (const [units, packs, withoutMinimum, withMinimum] of [
+    [0, 0, 0, 0],
+    [2, 1, 1, 5],
+    [9, 4, 4, 5],
+    [10, 5, 100, 100],
+    [12, 6, 100, 100],
+    [250, 125, 100, 100],
+  ]) {
+    const input = { physical: units, packSize: 2, policy: auto, tyreAdvertise100: true };
+    for (const tyreFloor of [false, true]) {
+      const advertised = tyreFloor ? withMinimum : withoutMinimum;
+      assert.deepEqual(calculateStock({ ...input, tyreFloor }), {
+        completePacks: packs,
+        advertised,
+        desired: advertised,
+      });
+      const limited = calculateStock({
+        ...input,
+        tyreFloor,
+        policy: { mode: 'limited', remaining: 3 },
+      });
+      assert.equal(limited.advertised, advertised);
+      assert.equal(limited.desired, Math.min(3, advertised));
+    }
+  }
+});
+
 test('four physical tyres independently supply every eligible pack and duplicate', () => {
   assert.deepEqual(
     [1, 2, 3, 4].map((packSize) => calculateStock({ physical: 4, packSize, policy: auto })),

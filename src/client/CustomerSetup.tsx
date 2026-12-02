@@ -119,9 +119,9 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           seller’s pickup location or save the mapping and choose it later in Edit Set of. Check the
           product and warehouse before selecting a suggested listing. For Set of, choose the
           shipping package count when it matches the Tally units used per sale, or enter your own
-          number. Confirm that the company-wide balance supplies the selected location. Enable the
-          tyre minimum only for eligible tyre listings. Stockbridge saves these choices in this
-          workspace and reloads them on restart.
+          number. Confirm that the company-wide balance supplies the selected location. For tyre
+          listings, you can enable the minimum of 5 or choose to advertise 100 when at least 5
+          complete sets are available. You can use either option on its own or both together.
         </p>
         <p>
           The arrow beside a mapped SKU in Inventory opens its public Flipkart product page in a new
@@ -130,10 +130,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <p>
           To set stock aside, edit Keep back from marketplaces beside the item's Tally stock. Enter
           the quantity in its Tally unit and choose Save. Stockbridge deducts it once across the
-          item's listings, then applies each listing's Set of and tyre minimum. Enter zero to
-          release the stock. If Inventory asks you to confirm a saved amount, enter the quantity you
-          want to keep back in the unit beside the field and choose Save. Eligible listings update
-          on the next sync.
+          item's listings, then applies each listing's Set of and tyre advertising rules. Enter zero
+          to release the stock. If Inventory asks you to confirm a saved amount, enter the quantity
+          you want to keep back in the unit beside the field and choose Save. Eligible listings
+          update on the next sync.
         </p>
         <p>
           Before enabling company sync, review the seller accounts, locations and expected

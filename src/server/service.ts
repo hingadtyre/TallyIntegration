@@ -959,6 +959,12 @@ export class InventoryService {
       const editingBillingMapping = editing && billingOnlyMapping(listing) && !input.orderSource;
       const billingOnly = input.sourceScope === null;
       if (
+        input.tyreAdvertise100 !== undefined &&
+        (typeof input.tyreAdvertise100 !== 'boolean' ||
+          (input.tyreAdvertise100 && (billingOnly || !input.packSource)))
+      )
+        throw new InputError('Choose the 100-set advertising option on a stock-supplying mapping.');
+      if (
         billingOnly &&
         ((!input.orderSource && !editingBillingMapping) ||
           input.keepPaused !== true ||
@@ -1130,7 +1136,15 @@ export class InventoryService {
           listing.packSource === input.packSource &&
           listing.packSize === size &&
           listing.sourceScope === input.sourceScope;
-        if (sameConversion && listing.tyreFloor === input.tyreFloor) return;
+        const tyreAdvertise100 =
+          !billingOnly &&
+          (input.tyreAdvertise100 ?? (editing && listing.tyreAdvertise100 === true));
+        if (
+          sameConversion &&
+          listing.tyreFloor === input.tyreFloor &&
+          (listing.tyreAdvertise100 ?? false) === tyreAdvertise100
+        )
+          return;
         listing.packSource = input.packSource;
         listing.packSize = size;
         if (!sameConversion) listing.packConfirmedAt = new Date().toISOString();
@@ -1142,6 +1156,7 @@ export class InventoryService {
         listing.verified = true;
         listing.sourceScope = input.sourceScope;
         listing.tyreFloor = input.tyreFloor;
+        listing.tyreAdvertise100 = tyreAdvertise100;
         listing.syncPendingItemVersion =
           !listing.paused &&
           state.companies.some((company) => company.id === item.companyId && company.automation)
@@ -1205,6 +1220,7 @@ export class InventoryService {
       delete listing.orderProposalPending;
       listing.orderSyncPending = null;
       listing.syncPendingItemVersion = null;
+      listing.tyreAdvertise100 = false;
       if (listing.packSource) {
         listing.packSource = null;
         listing.packSize = null;

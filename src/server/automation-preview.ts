@@ -170,6 +170,7 @@ export class AutomationReviews {
             listing.sourceScope,
             listing.verified,
             listing.tyreFloor,
+            !!listing.tyreAdvertise100,
             listing.paused,
             !!listing.orderProposalPending,
             listing.policy,

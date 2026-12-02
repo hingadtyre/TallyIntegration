@@ -2548,6 +2548,47 @@ test('an explicit stock correction during an order read runs immediately and sup
   );
 });
 
+test('reviewed publication and automatic sync advertise 100 only while five complete packs remain after reservations and keep-back', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 13, packSize: 2, tyreFloor: true });
+  const { companyId } = s.item;
+  const ids = [s.listing.id];
+  await s.service.calculateAvailable(companyId, ids);
+  const old = s.service.review(companyId, ids);
+  assert.equal(old.rows[0].quantity, 6);
+  const mapping = s.service.snapshot().listings.find((row) => row.id === s.listing.id)!;
+  s.service.mapping({
+    itemId: s.item.id,
+    listingId: mapping.id,
+    listingVersion: mapping.version,
+    confirmPackEvidence: true,
+    packSize: 2,
+    packSource: 'manual',
+    sourceScope: 'company',
+    tyreFloor: true,
+    tyreAdvertise100: true,
+  });
+  assert.equal((await s.service.publish(old.id)).rows[0].status, 'blocked');
+  assert.equal(s.f.writes.length, 0);
+  assert.throws(() => s.service.edit(companyId, mapping.id, 100), /exceeds the normal calculation/);
+  s.service.setKeepBack(companyId, s.item.id, s.item.version, 1);
+  recordMappedSale(s);
+
+  const calculated = await s.service.calculateAvailable(companyId, ids);
+  assert.equal(calculated.proposals.find((row) => row.listingId === mapping.id)?.quantity, 100);
+  const review = s.service.review(companyId, ids);
+  const [published] = (await s.service.publish(review.id)).rows;
+  assert.equal(published.status, 'confirmed', published.message);
+  s.service.automation(companyId, true);
+  s.setPhysical(12);
+  await s.service.refresh();
+  s.setPhysical(13);
+  await s.service.refresh();
+  assert.deepEqual(
+    s.f.writes.map((entry) => entry.quantity),
+    [100, 5, 100],
+  );
+});
+
 test('an unbilled multi-pack sale is deducted in base units before applying the tyre floor', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 5, packSize: 2, tyreFloor: true });
   s.orders.push({

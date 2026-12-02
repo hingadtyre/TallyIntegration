@@ -107,6 +107,8 @@ export interface Listing {
   packConfirmedAt?: string | null;
   sourceScope?: 'company' | null;
   tyreFloor?: boolean;
+  /** Advertise exactly 100 when at least five complete sets can be supplied. */
+  tyreAdvertise100?: boolean;
   verified: boolean;
   observed: number | null;
   observedAt: string | null;
@@ -255,6 +257,7 @@ export interface MappingInput {
   listingVersion?: number;
   sourceScope?: 'company' | null;
   tyreFloor?: boolean;
+  tyreAdvertise100?: boolean;
 }
 
 /** A seller confirmed the conversion for billing while leaving the stock source unconfirmed. */

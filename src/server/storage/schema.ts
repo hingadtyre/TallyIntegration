@@ -1,13 +1,28 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 20;
+export const CURRENT_SCHEMA_VERSION = 21;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
 export function createSchema(
   database: DatabaseSync,
   version:
-    6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 = CURRENT_SCHEMA_VERSION,
+    | 6
+    | 7
+    | 8
+    | 9
+    | 10
+    | 11
+    | 12
+    | 13
+    | 14
+    | 15
+    | 16
+    | 17
+    | 18
+    | 19
+    | 20
+    | 21 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -123,6 +138,14 @@ export function createSchema(
   if (version >= 18) createBillingCheckReceipts(database);
   if (version >= 19) createInventoryReservationHistory(database);
   if (version >= 20) addRefreshStatus(database);
+  if (version >= 21) addTyreAdvertise100(database);
+}
+
+export function addTyreAdvertise100(database: DatabaseSync): void {
+  database.exec(`
+    ALTER TABLE listing_pack_settings ADD COLUMN tyre_advertise_100 INTEGER
+      CHECK (tyre_advertise_100 IN (0, 1));
+  `);
 }
 
 export function addRefreshStatus(database: DatabaseSync): void {

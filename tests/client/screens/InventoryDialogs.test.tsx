@@ -307,6 +307,7 @@ test('a changed package count can be accepted or the confirmed number kept as a 
     packSource: 'packages',
     packageCount: 1,
     packageAvailable: true,
+    tyreAdvertise100: true,
     verified: false,
   });
   let submitted = 0;
@@ -324,6 +325,7 @@ test('a changed package count can be accepted or the confirmed number kept as a 
         assert.equal(input.packSize, submitted === 1 ? 1 : 2);
         assert.equal(input.listingVersion, listing.version);
         assert.equal(input.sourceScope, 'company');
+        assert.equal(input.tyreAdvertise100, submitted === 1);
         return { ok: false, error: 'Try again.' };
       }}
     />,
@@ -334,10 +336,13 @@ test('a changed package count can be accepted or the confirmed number kept as a 
     true,
   );
   const confirm = screen.getByRole('checkbox', { name: /I confirm/ });
+  const advertise100 = screen.getByRole<HTMLInputElement>('checkbox', { name: /Advertise 100/ });
+  assert.equal(advertise100.checked, true);
   fireEvent.click(confirm);
   fireEvent.click(screen.getByRole('button', { name: 'Save Set of' }));
   await screen.findByRole('alert');
   fireEvent.click(screen.getByLabelText(/Keep 2 as my own value/));
+  fireEvent.click(advertise100);
   assert.equal((screen.getByLabelText('Tally units per sale') as HTMLInputElement).value, '2');
   assert.equal((confirm as HTMLInputElement).checked, false);
   fireEvent.click(confirm);

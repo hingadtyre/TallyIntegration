@@ -479,12 +479,13 @@ for (const scenario of [
 test('edits keep-back on a collapsed Tally item, previews order reservations, and saves only on request', async (t) => {
   const state = initialState('demo', 'unused');
   const item = state.items.find((row) => row.id === 'item-a')!;
-  item.physical = 8;
+  item.physical = 13;
   const pair = state.listings.find((row) => row.itemId === item.id && row.packSize === 2)!;
   state.listings
     .filter((row) => row.itemId === item.id)
     .forEach((row) => {
       row.tyreFloor = row === pair;
+      row.tyreAdvertise100 = row === pair;
     });
   const writes: unknown[] = [];
   let checks = 0;
@@ -493,7 +494,7 @@ test('edits keep-back on a collapsed Tally item, previews order reservations, an
     if (url === '/api/items/keep-back/preview') {
       checks++;
       if (checks > 1) return response({ error: 'Order matching unavailable' }, 409);
-      return response({ physical: 8, reservedUnits: 1, itemVersion: item.version });
+      return response({ physical: 13, reservedUnits: 1, itemVersion: item.version });
     }
     assert.equal(url, '/api/items/keep-back');
     const input = JSON.parse(String(init?.body));
@@ -517,10 +518,13 @@ test('edits keep-back on a collapsed Tally item, previews order reservations, an
   assert.equal(checks, 0);
   fireEvent.change(field, { target: { value: '2' } });
   await form.findByText('Available for marketplaces');
+  assert.ok(form.getByText('10 tyres'));
+  assert.ok(form.getByText(/Set of 2 can supply 5 complete sets\..*would advertise 100/));
+  fireEvent.change(field, { target: { value: '7' } });
   assert.ok(form.getByText('5 tyres'));
   assert.ok(form.getByText('6 tyres'));
-  assert.ok(form.getByText(/Set of 2 can supply 2 complete sets/));
-  fireEvent.change(field, { target: { value: '4' } });
+  assert.ok(form.getByText(/Set of 2 can supply 2 complete sets\..*would advertise 5/));
+  fireEvent.change(field, { target: { value: '9' } });
   assert.ok(form.getByText('3 tyres'));
   assert.equal(checks, 1);
   assert.deepEqual(writes, []);
@@ -529,13 +533,13 @@ test('edits keep-back on a collapsed Tally item, previews order reservations, an
   });
   fireEvent.click(screen.getByRole('button', { name: 'Show unsaved edits' }));
   assert.equal(document.activeElement, field);
-  assert.equal(field.value, '4');
+  assert.equal(field.value, '9');
   fireEvent.click(form.getByRole('button', { name: 'Save' }));
   await waitFor(() => assert.ok(!form.queryByRole('button', { name: 'Save' })));
   assert.deepEqual(writes, [
-    { companyId: item.companyId, itemId: item.id, itemVersion: item.version, keepBackUnits: 4 },
+    { companyId: item.companyId, itemId: item.id, itemVersion: item.version, keepBackUnits: 9 },
   ]);
-  fireEvent.change(field, { target: { value: '12' } });
+  fireEvent.change(field, { target: { value: '14' } });
   await form.findByText(/Order reservations need a fresh check/);
   assert.ok(form.getByText('0 tyres'));
   assert.ok(!form.queryByText('Available for marketplaces'));
@@ -543,7 +547,7 @@ test('edits keep-back on a collapsed Tally item, previews order reservations, an
   fireEvent.change(field, { target: { value: '-1' } });
   assert.ok((form.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled);
   fireEvent.keyDown(field, { key: 'Escape' });
-  assert.equal(field.value, '4');
+  assert.equal(field.value, '9');
   assert.equal(writes.length, 1);
 });
 
@@ -1163,6 +1167,7 @@ test('successful mapping closes the dialog and shows the listing under the chose
         listingVersion: 1,
         sourceScope: 'company',
         tyreFloor: false,
+        tyreAdvertise100: true,
       });
       state = {
         ...state,
@@ -1189,7 +1194,15 @@ test('successful mapping closes the dialog and shows the listing under the chose
     (within(dialog).getByRole('button', { name: 'Save mapping' }) as HTMLButtonElement).disabled,
     true,
   );
-  fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm/ }));
+  const confirm = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /I confirm/ });
+  const advertise100 = within(dialog).getByRole<HTMLInputElement>('checkbox', {
+    name: 'Advertise 100 on Flipkart when at least 5 complete sets are available.',
+  });
+  assert.equal(advertise100.checked, false);
+  fireEvent.click(confirm);
+  fireEvent.click(advertise100);
+  assert.equal(confirm.checked, false);
+  fireEvent.click(confirm);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Save mapping' }));
 
   await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
@@ -2085,6 +2098,7 @@ test('failed mapping keeps the dialog, selected listing and confirmation availab
           listingVersion: 1,
           sourceScope: 'company',
           tyreFloor: false,
+          tyreAdvertise100: false,
         });
         return response({ error: 'Pack evidence changed. Check the listing again.' }, 409);
       }

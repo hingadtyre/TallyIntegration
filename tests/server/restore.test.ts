@@ -242,12 +242,20 @@ test('inspection reports date, mode and record counts without changing the backu
 
 test('offline restore preserves local settings and a verified safety copy while resetting all freshness and automation', async (t) => {
   const f = fixture(t);
+  customizeBackup(f.backupFile, (db) =>
+    db
+      .prepare(
+        'INSERT INTO listing_pack_settings (listing_id, tyre_advertise_100) VALUES (?, 1) ON CONFLICT(listing_id) DO UPDATE SET tyre_advertise_100 = 1',
+      )
+      .run(f.saved.listings[0].id),
+  );
   const before = readFileSync(f.backupFile);
   const result = await restorePilotBackup(restoreOptions(f));
   assert.equal(result.restored, true);
   assert.equal(result.publishingEnabled, false);
   assert.equal(result.requiresFreshRead, true);
   const restored = queryFile(f.destination, readSnapshot);
+  assert.equal(restored.listings[0].tyreAdvertise100, true);
   assert.deepEqual(restored.settings, f.local.settings);
   assert.equal(restored.connection.tally, 'not-checked');
   assert.equal(restored.connection.lastChecked, null);

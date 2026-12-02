@@ -120,6 +120,9 @@ export function readSnapshot(database: DatabaseSync): Snapshot {
           packConfirmedAt: pack.pack_confirmed_at,
           sourceScope: pack.source_scope,
           ...(pack.tyre_floor != null && { tyreFloor: pack.tyre_floor === 1 }),
+          ...(pack.tyre_advertise_100 != null && {
+            tyreAdvertise100: pack.tyre_advertise_100 === 1,
+          }),
           syncPendingItemVersion: pack.sync_pending_item_version,
           orderSyncPending: pack.order_sync_pending,
         }),
@@ -347,7 +350,8 @@ export function writeSnapshot(database: DatabaseSync, input: Snapshot): void {
           row.syncPendingItemVersion != null ||
           row.orderSyncPending != null ||
           row.sourceScope != null ||
-          row.tyreFloor !== undefined,
+          row.tyreFloor !== undefined ||
+          row.tyreAdvertise100 !== undefined,
       )
       .map((row) => ({
         listing_id: row.id,
@@ -358,6 +362,10 @@ export function writeSnapshot(database: DatabaseSync, input: Snapshot): void {
         pack_confirmed_at: row.packConfirmedAt ?? null,
         source_scope: row.sourceScope ?? null,
         tyre_floor: row.tyreFloor === undefined ? null : Number(row.tyreFloor),
+        ...(version >= 21 && {
+          tyre_advertise_100:
+            row.tyreAdvertise100 === undefined ? null : Number(row.tyreAdvertise100),
+        }),
         sync_pending_item_version: row.syncPendingItemVersion ?? null,
         order_sync_pending: row.orderSyncPending ?? null,
       })),

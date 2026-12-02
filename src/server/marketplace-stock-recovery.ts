@@ -78,6 +78,7 @@ export class MarketplaceStockRecovery {
       mapping.paused,
       mapping.packSize,
       mapping.tyreFloor,
+      !!mapping.tyreAdvertise100,
       item.companyId,
       item.version,
     ]);

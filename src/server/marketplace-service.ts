@@ -1035,6 +1035,7 @@ export class MarketplaceService {
         row.verified,
         row.sourceScope,
         row.tyreFloor,
+        !!row.tyreAdvertise100,
         row.paused,
         row.policy,
         row.remaining,

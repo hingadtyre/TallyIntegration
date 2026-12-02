@@ -133,7 +133,12 @@ function account(value: unknown, field: string): SellerAccount {
   };
 }
 
-function listing(value: unknown, field: string, legacyHolds?: Set<string>): Listing {
+function listing(
+  value: unknown,
+  field: string,
+  version: number,
+  legacyHolds?: Set<string>,
+): Listing {
   const row = record(value, field);
   const wasHeld = legacyHolds !== undefined && row.policy === 'hold';
   const result: Listing = {
@@ -174,6 +179,10 @@ function listing(value: unknown, field: string, legacyHolds?: Set<string>): List
           : choice(row.sourceScope, ['company'] as const, `${field}.sourceScope`),
     }),
     ...(row.tyreFloor !== undefined && { tyreFloor: boolean(row.tyreFloor, `${field}.tyreFloor`) }),
+    ...(version >= 21 &&
+      row.tyreAdvertise100 !== undefined && {
+        tyreAdvertise100: boolean(row.tyreAdvertise100, `${field}.tyreAdvertise100`),
+      }),
     ...(row.syncPendingItemVersion !== undefined && {
       syncPendingItemVersion:
         row.syncPendingItemVersion === null
@@ -298,7 +307,9 @@ export function validateSnapshot(
     companies: array(row.companies, 'companies', company),
     items: array(row.items, 'items', item),
     accounts: array(row.accounts, 'accounts', account),
-    listings: array(row.listings, 'listings', (entry, field) => listing(entry, field, legacyHolds)),
+    listings: array(row.listings, 'listings', (entry, field) =>
+      listing(entry, field, version, legacyHolds),
+    ),
     proposals: array(row.proposals, 'proposals', (entry, field) => proposal(entry, field, version)),
     activity: array(row.activity, 'activity', activity),
     settings: settings(row.settings),

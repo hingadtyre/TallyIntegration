@@ -1389,6 +1389,7 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
       fireEvent.click(picker);
       fireEvent.change(picker, { target: { value: 'sample-d' } });
       fireEvent.click(dialog.getByRole('option', { name: /sample-d$/ }));
+      assert.equal(dialog.queryByRole('checkbox', { name: /Advertise 100/ }), null);
       fireEvent.click(dialog.getByRole('checkbox', { name: /I confirm the item/ }));
       fireEvent.click(dialog.getByRole('button', { name: 'Save mapping and check orders' }));
       // Saving the mapping and rechecking tracked orders are separate real HTTP requests.
@@ -1753,6 +1754,7 @@ test('maps a listing once and checks tracked orders outside the current billing 
           packSource: 'manual',
           sourceScope: 'company',
           tyreFloor: false,
+          tyreAdvertise100: false,
           keepPaused: true,
           orderSource: { ...scope, listingId: 'FK-71', locationId: listing.location },
         });
