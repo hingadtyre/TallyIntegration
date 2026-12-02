@@ -177,7 +177,22 @@ test('demo startup adds the integration company once and preserves saved demo ch
   const second = await startRuntime(options);
   f.cleanups.push(() => second.stop());
   const reopened = (await (await fetch(`${second.record.url}/api/state`)).json()) as Snapshot;
-  assert.deepEqual(reopened.companies, initial.companies);
+  const previousVisit = initial.companies.find(
+    (row) => row.id === 'demo-integration',
+  )?.reservationCheckOnOpen;
+  const nextVisit = reopened.companies.find(
+    (row) => row.id === 'demo-integration',
+  )?.reservationCheckOnOpen;
+  assert.ok(previousVisit && nextVisit);
+  assert.notEqual(nextVisit, previousVisit, 'a new runtime requests a fresh reservation check');
+  assert.deepEqual(
+    reopened.companies,
+    initial.companies.map((company) =>
+      company.id === 'demo-integration'
+        ? { ...company, reservationCheckOnOpen: nextVisit }
+        : company,
+    ),
+  );
   assert.deepEqual(reopened.accounts, initial.accounts);
   assert.equal(reopened.listings.length, initial.listings.length);
   assert.equal(reopened.listings.find((row) => row.id === pair.id)?.itemId, null);

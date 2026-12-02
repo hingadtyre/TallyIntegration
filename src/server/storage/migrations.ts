@@ -10,6 +10,7 @@ import { readMarketplace } from './marketplace-records.js';
 import { readBilling } from './billing-records.js';
 import { verifyStockCoverage } from './stock-coverage.js';
 import { verifyBillingOrders } from './billing-orders.js';
+import { readInventoryReservations } from './inventory-reservations.js';
 import {
   createSchema,
   createMarketplaceSchema,
@@ -17,6 +18,7 @@ import {
   createBillingSchema,
   createBillingOrdersSchema,
   createBillingCheckReceipts,
+  createInventoryReservationHistory,
   createStockCoverageSchema,
   addCompanyStockIssue,
   addProposalIssue,
@@ -70,6 +72,7 @@ export function prepareDatabase(
     readBilling(database);
     verifyStockCoverage(database);
     verifyBillingOrders(database);
+    readInventoryReservations(database);
     return upgradingExisting ? migrationBackup(database, file, mode, version) : null;
   }
   if (version === 0) {
@@ -127,6 +130,7 @@ export function prepareDatabase(
       if (version < 15) addKeepBackPreviousUnit(database);
       if (version < 17) addProposalResumeOnPublish(database);
       if (version < 18) createBillingCheckReceipts(database);
+      if (version < 19) createInventoryReservationHistory(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     // The old-schema reader converted holds to pauses with their drafts and queued work.

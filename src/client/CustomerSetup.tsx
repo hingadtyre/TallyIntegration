@@ -99,8 +99,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Inventory shows the marketplace logo and seller name beside each listing’s pickup
           location. On the Tally item, hover over, focus or tap the reserved quantity to see each
           seller’s share in Tally units. Changing the seller shows its listings and keeps the
-          company-wide reservation total for that item. Use Refresh inventory if a reservation check
-          is needed.
+          company-wide reservation total for that item. The time shown is the cutoff of the last
+          successful check. Returning to Inventory keeps those figures visible. After restart, you
+          can see the saved result while Stockbridge checks again. Use Refresh inventory to check
+          before the next scheduled order check.
         </p>
         <p>
           New workspaces check Tally stock every minute, Marketplace orders every five minutes and

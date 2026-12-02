@@ -3,7 +3,7 @@ import { FlipkartBillingClient, type FlipkartBillingOrder } from '../adapters/fl
 import { TallyClient, type TallySalesBill, type TallyStockItem } from '../adapters/tally.js';
 import { availableForMarketplaces } from '../domain/stock-policy.js';
 import type { BilledOrderItem, PendingOrderResult } from '../shared/billing-contracts.js';
-import type { ItemReservations, StockItem } from '../shared/contracts.js';
+import type { ItemReservations, StockItem, VerifiedItemReservations } from '../shared/contracts.js';
 import { keepBackUnitIssue, reservationCheckMaxAgeMs } from '../shared/contracts.js';
 import {
   hasUnverifiedCourierReturn,
@@ -61,9 +61,11 @@ type CheckedStock = {
 type ReviewedOrder = { order: StockCoverageOrder; result: PendingOrderResult };
 type CompanyCheck = {
   canReuseForInventory: () => boolean;
-  inventoryBalances: () => Promise<Record<string, ItemReservations>>;
+  inventoryBalances: (
+    saveForInventory: boolean,
+  ) => Promise<{ items: Record<string, ItemReservations>; issue?: string }>;
   reservationItems: () => Set<string>;
-  forItem: (id: string) => Promise<CheckedStock>;
+  forItem: (id: string, saveForInventory?: boolean) => Promise<CheckedStock>;
   review: (accountId: string, orderItemIds?: string[]) => Promise<ReviewedOrder[]>;
   billEvidence: () => Promise<CompanyBillEvidence>;
   verifyDeductions: () => Promise<void>;
@@ -83,6 +85,7 @@ export type CompanyBillEvidence = {
   verify: () => void;
 };
 type CheckMode = 'publish' | 'preview' | 'review' | 'bills' | 'inventory';
+export type StockEvidencePurpose = boolean | 'calculate' | 'recovery';
 type ReviewScope = { accountId: string; orderItemIds?: string[] | 'all'; verifyClaims?: true };
 
 function configuration(store: Store, companyId: string) {
@@ -831,6 +834,22 @@ function reservationTotals(orders: ReconciledOrder[], itemId: string) {
   };
 }
 
+function verifiedReservations(
+  item: StockItem,
+  physical: number,
+  checkedAt: string,
+  totals: ReturnType<typeof reservationTotals>,
+): VerifiedItemReservations {
+  return {
+    itemVersion: item.version,
+    physical,
+    unit: item.unit,
+    keepBackUnits: item.keepBackUnits,
+    checkedAt,
+    ...totals,
+  };
+}
+
 export class StockAvailabilityService {
   private readonly sources: BillingSources;
   private readonly pending = new Map<string, Promise<unknown>>();
@@ -934,21 +953,58 @@ export class StockAvailabilityService {
     companyId: string,
     itemId: string,
     batch?: object,
-    readOnly = false,
+    purpose: StockEvidencePurpose = false,
   ): Promise<CheckedStock> {
-    return (await this.companyCheck(companyId, batch, readOnly ? 'preview' : 'publish')).forItem(
-      itemId,
-    );
+    if (purpose === true || purpose === 'recovery') {
+      // Recovery still journals order evidence as before. Neither review changes the dashboard.
+      const check = await this.companyCheck(
+        companyId,
+        batch,
+        purpose === true ? 'preview' : 'publish',
+      );
+      return check.forItem(itemId);
+    }
+    const recordIssue = this.reservationIssueRecorder(companyId, itemId);
+    try {
+      // Calculate, like Inventory, must retain a sale even when a later search omits it.
+      // The publishing pass owns the new sale's automatic stock instructions.
+      const check = await this.companyCheck(
+        companyId,
+        batch,
+        purpose === 'calculate' ? 'inventory' : 'publish',
+      );
+      return await check.forItem(itemId, true);
+    } catch (error) {
+      throw recordIssue(error);
+    }
   }
 
-  async checkOrders(companyId: string, batch: object): Promise<void> {
+  /** Keep a failed attempt in the tracking period it started in. The last verified figures survive. */
+  private reservationIssueRecorder(companyId: string, itemId?: string) {
+    const scope = this.store.readInventoryReservationScope(companyId);
+    const attemptedAt = nowIso();
+    return (error: unknown) => {
+      if (!(error instanceof InputError)) throw error;
+      if (scope)
+        this.store.saveInventoryReservationCheck(
+          companyId,
+          attemptedAt,
+          {},
+          itemId ? { [itemId]: error.message } : {},
+          itemId ? { scope } : { scope, complete: true, companyIssue: error.message },
+        );
+      return error;
+    };
+  }
+
+  async checkOrders(companyId: string, batch: object): Promise<string | void> {
     this.recentScans.delete(companyId);
+    const recordIssue = this.reservationIssueRecorder(companyId);
     let check: CompanyCheck | InputError;
     try {
       check = await this.companyCheck(companyId, batch);
     } catch (error) {
-      if (!(error instanceof InputError)) throw error;
-      check = error;
+      check = recordIssue(error);
     }
     const state = this.store.read();
     const companyItems = new Set(
@@ -979,16 +1035,29 @@ export class StockAvailabilityService {
       saveCalculation(this.store, state, companyId, selected, { sources, refreshStale: true });
     }
     if (check instanceof InputError) throw check;
-    this.recentScans.set(companyId, { until: Date.now() + 20_000, check: new WeakRef(check) });
+    try {
+      // Reuse the order scan and any bills already read for its calculated proposals.
+      const { issue } = await check.inventoryBalances(true);
+      this.recentScans.set(companyId, { until: Date.now() + 20_000, check: new WeakRef(check) });
+      return issue;
+    } catch (error) {
+      // The seller order scan succeeded even if Tally could not verify the balances.
+      return recordIssue(error).message;
+    }
   }
 
-  async inventoryReservations(companyId: string) {
-    const recent = this.recentScans.get(companyId);
-    const shared = recent && Date.now() <= recent.until ? recent.check.deref() : undefined;
-    if (shared?.canReuseForInventory()) return shared.inventoryBalances();
-    this.recentScans.delete(companyId);
-    const check = await this.companyCheck(companyId, undefined, 'inventory');
-    return check.inventoryBalances();
+  async inventoryReservations(companyId: string, saveForInventory = true) {
+    const recordIssue = saveForInventory && this.reservationIssueRecorder(companyId);
+    try {
+      const recent = this.recentScans.get(companyId);
+      const shared = recent && Date.now() <= recent.until ? recent.check.deref() : undefined;
+      if (shared?.canReuseForInventory()) return (await shared.inventoryBalances(false)).items;
+      this.recentScans.delete(companyId);
+      const check = await this.companyCheck(companyId, undefined, 'inventory');
+      return (await check.inventoryBalances(saveForInventory)).items;
+    } catch (error) {
+      throw recordIssue ? recordIssue(error) : error;
+    }
   }
 
   async refreshPendingOrders(companyId: string, accountId?: string): Promise<void> {
@@ -1223,6 +1292,7 @@ export class StockAvailabilityService {
           }
         : null);
     if (!coverage) throw hold(startTrackingMessage);
+    const displayScope = this.store.readInventoryReservationScope(companyId);
     const to = nowIso();
     const issue = coverageIssue(coverage, ctx.signature, Date.parse(to));
     if (issue) throw hold(issue);
@@ -1525,7 +1595,7 @@ export class StockAvailabilityService {
         verifyItem();
         return { item, physical, orders, verify: verifyItem };
       };
-      function verifyStockCheck() {
+      function requireCurrentCutoff() {
         if (saleDay(nowIso()) !== saleDay(to))
           throw hold(
             'The Tally business date changed during the order check. Refresh the company and retry.',
@@ -1534,6 +1604,9 @@ export class StockAvailabilityService {
           throw hold(
             'The order check is outside the current two-minute window. Retry, or reconcile older sales and confirm a more recent starting date in Order matching.',
           );
+      }
+      function verifyStockCheck() {
+        requireCurrentCutoff();
         return verify();
       }
       return {
@@ -1592,14 +1665,29 @@ export class StockAvailabilityService {
             return false;
           }
         },
-        inventoryBalances: async () => {
+        inventoryBalances: async (saveForInventory) => {
           const { before, after, orders } = await (books ??= readBooks());
           const current = verifyStockCheck();
-          const items: Record<string, ItemReservations> = {};
+          const items: Record<string, VerifiedItemReservations> = {};
+          const issues: Record<string, string> = {};
           const byItem = new Map<string, ReconciledOrder[]>();
           for (const row of orders) {
             if (row.result.status !== 'reserved' && row.result.status !== 'review') continue;
-            if (!row.affectedItems) return items;
+            if (!row.affectedItems) {
+              if (displayScope && saveForInventory)
+                this.store.saveInventoryReservationCheck(
+                  companyId,
+                  to,
+                  {},
+                  {},
+                  {
+                    scope: displayScope,
+                    complete: true,
+                    companyIssue: row.result.reason,
+                  },
+                );
+              return { items, issue: row.result.reason };
+            }
             for (const id of row.affectedItems) {
               const rows = byItem.get(id);
               if (rows) rows.push(row);
@@ -1607,21 +1695,39 @@ export class StockAvailabilityService {
             }
           }
           for (const item of ctx.items.values()) {
-            if (
-              item.companyId !== companyId ||
-              current.items.get(item.id)?.version !== item.version
-            )
-              continue;
+            if (item.companyId !== companyId) continue;
             try {
+              if (current.items.get(item.id)?.version !== item.version)
+                throw hold(
+                  'Tally stock changed during this check. Retry with the current balance.',
+                );
               const physical = checkedPhysical(item, before, after);
               const totals = reservationTotals(byItem.get(item.id) ?? [], item.id);
-              items[item.id] = { checkedAt: to, itemVersion: item.version, physical, ...totals };
+              items[item.id] = verifiedReservations(item, physical, to, totals);
+              if (item.keepBackPreviousUnit !== undefined) issues[item.id] = keepBackUnitIssue;
             } catch (error) {
               if (!(error instanceof InputError)) throw error;
-              // Incomplete evidence for one item leaves its balance unknown.
+              issues[item.id] = error.message;
             }
           }
-          return items;
+          // A keep-back awaiting unit confirmation can use the raw reservation total in
+          // its edit preview. The dashboard retains only a fully verified stock balance.
+          requireCurrentCutoff();
+          if (displayScope && saveForInventory) {
+            const verified = Object.fromEntries(
+              Object.entries(items).filter(([id]) => !issues[id]),
+            );
+            this.store.saveInventoryReservationCheck(companyId, to, verified, issues, {
+              scope: displayScope,
+              complete: true,
+            });
+          }
+          const affected = Object.keys(issues);
+          if (!affected.length) return { items };
+          return {
+            items,
+            issue: `Could not verify reservations for ${affected.length} stock ${affected.length === 1 ? 'item' : 'items'}. ${issues[affected[0]]}`,
+          };
         },
         billEvidence: async () => {
           try {
@@ -1653,7 +1759,7 @@ export class StockAvailabilityService {
               affectedStockItems(ctx, accountId, order),
             ),
           ),
-        forItem: async (itemId: string) => {
+        forItem: async (itemId, saveForInventory) => {
           const previous = checked.get(itemId);
           if (previous) {
             previous.verify();
@@ -1661,7 +1767,8 @@ export class StockAvailabilityService {
           }
           const evidence = await checkBalance(itemId);
           if (evidence.item.keepBackPreviousUnit !== undefined) throw hold(keepBackUnitIssue);
-          const reservedUnits = reservationTotals(evidence.orders, itemId).units;
+          const totals = reservationTotals(evidence.orders, itemId);
+          const reservedUnits = totals.units;
           const value = {
             itemVersion: evidence.item.version,
             physical: evidence.physical,
@@ -1673,6 +1780,16 @@ export class StockAvailabilityService {
             ),
             verify: evidence.verify,
           };
+          if (saveForInventory && displayScope) {
+            requireCurrentCutoff();
+            this.store.saveInventoryReservationCheck(
+              companyId,
+              to,
+              { [itemId]: verifiedReservations(evidence.item, evidence.physical, to, totals) },
+              {},
+              { scope: displayScope },
+            );
+          }
           checked.set(itemId, value);
           return value;
         },

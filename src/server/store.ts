@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Snapshot } from '../shared/contracts.js';
+import type { Snapshot, VerifiedItemReservations } from '../shared/contracts.js';
 import type { BillingFulfilment } from '../shared/billing-contracts.js';
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
 import {
@@ -20,6 +20,13 @@ import {
   type MarketplaceData,
 } from './storage/marketplace-records.js';
 import { readSnapshot, writeSnapshot } from './storage/records.js';
+import {
+  readInventoryReservationScope,
+  readInventoryReservations,
+  writeInventoryReservationCheck,
+  type InventoryReservationSaveOptions,
+} from './storage/inventory-reservations.js';
+export type { InventoryReservationScope } from './storage/inventory-reservations.js';
 import { CURRENT_SCHEMA_VERSION } from './storage/schema.js';
 import { readStockCoverage, writeStockCoverage } from './storage/stock-coverage.js';
 import { mappedSaleItem, stockConfiguration } from './stock-configuration.js';
@@ -205,6 +212,39 @@ export class Store {
       const result = readBilling(this.database);
       this.database.exec('COMMIT');
       return result;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  readInventoryReservationScope(companyId: string) {
+    return readInventoryReservationScope(this.database, companyId);
+  }
+
+  readInventoryReservations() {
+    this.database.exec('BEGIN');
+    try {
+      const history = readInventoryReservations(this.database);
+      this.database.exec('COMMIT');
+      return history;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  saveInventoryReservationCheck(
+    companyId: string,
+    checkedAt: string,
+    items: Record<string, VerifiedItemReservations>,
+    issues: Record<string, string>,
+    options: InventoryReservationSaveOptions,
+  ): void {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      writeInventoryReservationCheck(this.database, companyId, checkedAt, items, issues, options);
+      this.database.exec('COMMIT');
     } catch (error) {
       this.database.exec('ROLLBACK');
       throw error;

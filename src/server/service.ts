@@ -38,7 +38,7 @@ import {
 import { saveSettings } from './settings.js';
 import { StockRefresh, type TallyReaderFactory } from './stock-refresh.js';
 import { stockConfiguration } from './stock-configuration.js';
-import type { Store } from './store.js';
+import type { InventoryReservationScope, Store } from './store.js';
 import {
   hasCurrentTallyObservation,
   InputError,
@@ -59,7 +59,12 @@ interface InventoryDependencies {
 interface StockPass {
   ordersChecked: number;
   orderFailures: number;
+  reservationIssues: string[];
   updates: Map<string, InventoryPublishRow>;
+}
+
+function reservationScopeKey(companyId: string, scope: InventoryReservationScope) {
+  return JSON.stringify([companyId, scope.from, scope.signature, scope.generation]);
 }
 
 function draftReviewProblem(
@@ -111,6 +116,7 @@ function describeStockPass(pass: StockPass) {
   if (pass.orderFailures) messages.push('Marketplace order check incomplete. See Activity.');
   else if (pass.ordersChecked) messages.push('Checked marketplace orders for stock reservations.');
   else messages.push('Order tracking for stock is off.');
+  messages.push(...new Set(pass.reservationIssues));
 
   const rows = [...pass.updates.values()];
   const confirmed = rows.filter((row) => row.status === 'confirmed').length;
@@ -136,7 +142,12 @@ function describeStockPass(pass: StockPass) {
   if (!rows.length) messages.push('No eligible stock updates were queued.');
   return {
     message: messages.join(' '),
-    partial: pass.orderFailures > 0 || attention > 0 || waiting > 0 || awaitingConfirmation > 0,
+    partial:
+      pass.orderFailures > 0 ||
+      pass.reservationIssues.length > 0 ||
+      attention > 0 ||
+      waiting > 0 ||
+      awaitingConfirmation > 0,
   };
 }
 
@@ -145,6 +156,9 @@ export class InventoryService {
   readonly diagnostics: Diagnostics;
   private readonly stockRefresh: StockRefresh;
   private readonly inventoryRefreshes = new Set<Promise<InventoryRefreshResult>>();
+  private readonly instanceId = randomUUID();
+  private readonly inventoryVisits = new Map<string, { scope: string; pending?: Promise<void> }>();
+  private readonly reservationScans = new Map<string, Promise<string | void>>();
   private readonly polling: PollingLoop;
   private readonly catalogPolling: PollingLoop;
   private readonly orderPolling: PollingLoop;
@@ -251,9 +265,18 @@ export class InventoryService {
       if (state.mode === 'live' && listing.productUrl) row.productUrl = listing.productUrl;
     }
     this.marketplaces?.describeAutomation(state, market, state.listings, catalog);
+    state.inventoryReservations = this.store.readInventoryReservations();
     for (const company of state.companies) {
-      const from = this.store.readStockTrackingStart(company.id);
-      if (from) company.stockTrackingFrom = from;
+      const coverage = this.store.readInventoryReservationScope(company.id);
+      if (!coverage) continue;
+      company.stockTrackingFrom = coverage.from;
+      if (this.marketplaces) {
+        const scope = reservationScopeKey(company.id, coverage);
+        const visit = this.inventoryVisits.get(company.id);
+        if (visit?.scope !== scope) company.reservationCheckOnOpen = this.instanceId + ':' + scope;
+        if (this.reservationScans.has(scope) || (visit?.scope === scope && visit.pending))
+          company.checkingReservations = true;
+      }
     }
     if (state.mode === 'live') {
       const visibleAccounts = new Set(market.accounts.map((account) => account.id));
@@ -335,7 +358,13 @@ export class InventoryService {
         ? await checkCalculationStock(
             state,
             selected,
-            (itemId) => marketplaces.availableStock(companyId, itemId, batch, true),
+            (itemId) =>
+              marketplaces.availableStock(
+                companyId,
+                itemId,
+                batch,
+                options.explicit ? 'calculate' : true,
+              ),
             options.explicit,
           )
         : undefined;
@@ -444,11 +473,79 @@ export class InventoryService {
     return this.snapshot();
   }
 
-  async inventoryReservations(companyId: unknown) {
+  async inventoryReservations(companyId: unknown, saveForInventory = true) {
     const company = requireCompany(this.store.read(), companyId);
     if (!this.marketplaces || company.stockIssue)
       throw new InputError('Reservation check needed.', 409);
-    return this.marketplaces.inventoryReservations(company.id);
+    return this.marketplaces.inventoryReservations(company.id, saveForInventory);
+  }
+
+  /** The first Inventory visit after restart verifies the saved display in the background. */
+  async openInventoryReservations(companyId: unknown) {
+    const state = this.store.read();
+    const company = requireCompany(state, companyId);
+    const coverage = this.store.readInventoryReservationScope(company.id);
+    if (!this.marketplaces || !coverage) throw new InputError('Confirm starting stock first.', 409);
+    const scope = reservationScopeKey(company.id, coverage);
+    const existing = this.inventoryVisits.get(company.id);
+    if (existing?.scope === scope) {
+      await existing.pending;
+      return { ok: true };
+    }
+    const visit: { scope: string; pending?: Promise<void> } = { scope };
+    this.inventoryVisits.set(company.id, visit);
+    const check = async () => {
+      if (company.stockIssue) {
+        const attemptedAt = new Date().toISOString();
+        // On restart the saved stock stays visible until this company's first Tally read.
+        await this.polling.runScoped(async () => {
+          if (requireCompany(this.store.read(), company.id).stockIssue)
+            await this.stockRefresh.run(company.id);
+        });
+        const current = this.store.read();
+        const currentScope = this.store.readInventoryReservationScope(company.id);
+        if (!currentScope || reservationScopeKey(company.id, currentScope) !== scope)
+          throw new InputError('The stock source changed. Check the current company again.', 409);
+        if (requireCompany(current, company.id).stockIssue) {
+          const reason =
+            'Could not verify Tally stock. Check the company connection and refresh inventory.';
+          this.store.saveInventoryReservationCheck(
+            company.id,
+            attemptedAt,
+            {},
+            {},
+            {
+              scope: coverage,
+              complete: true,
+              companyIssue: reason,
+            },
+          );
+          throw new InputError(reason, 409);
+        }
+      }
+      // A first visit may share a scheduled verification. Opening Inventory on its own
+      // uses the display check and leaves ordinary sale-triggered dispatch to the stock scheduler.
+      const scheduled = this.reservationScans.get(scope);
+      if (scheduled) await scheduled;
+      else await this.inventoryReservations(company.id);
+    };
+    visit.pending = check();
+    try {
+      await visit.pending;
+    } finally {
+      delete visit.pending;
+    }
+    return { ok: true };
+  }
+
+  private checkCompanyReservations(companyId: string, scope: string, batch: object) {
+    const running = this.reservationScans.get(scope);
+    if (running) return running;
+    const check = this.marketplaces!.checkStockOrders(companyId, batch).finally(() =>
+      this.reservationScans.delete(scope),
+    );
+    this.reservationScans.set(scope, check);
+    return check;
   }
 
   async previewKeepBack(companyId: unknown, itemId: unknown) {
@@ -458,7 +555,7 @@ export class InventoryService {
     if (!item) throw new InputError('Select a stock item in this Tally company.');
     if (!this.marketplaces) throw new InputError('Order verification is unavailable.', 409);
     if (item.keepBackPreviousUnit !== undefined) {
-      const reservations = (await this.inventoryReservations(company.id))[item.id];
+      const reservations = (await this.inventoryReservations(company.id, false))[item.id];
       if (!reservations || reservations.itemVersion !== item.version)
         throw new InputError(
           'Refresh this stock item and check its order reservations again.',
@@ -1136,6 +1233,7 @@ export class InventoryService {
     const sourceChanged = saveSettings(this.store, input);
     if (sourceChanged) {
       this.stockRefresh.sourceChanged();
+      this.inventoryVisits.clear();
       for (const listing of this.store.read().listings)
         this.marketplaces?.supersedeInventoryReview(listing.id);
     }
@@ -1257,18 +1355,29 @@ export class InventoryService {
   }
 
   private async runStockPass(companyId: string | undefined, checkOrders: boolean, batch: object) {
-    const pass: StockPass = { ordersChecked: 0, orderFailures: 0, updates: new Map() };
+    const pass: StockPass = {
+      ordersChecked: 0,
+      orderFailures: 0,
+      reservationIssues: [],
+      updates: new Map(),
+    };
     if (!this.marketplaces) return pass;
     if (checkOrders) {
       // Known zero quantities can proceed before reading order history.
       await this.publishPending(companyId, batch, pass.updates, true);
       const state = this.store.read();
       for (const company of state.companies) {
-        if ((companyId && companyId !== company.id) || !this.store.readStockCoverage(company.id))
-          continue;
+        if (companyId && companyId !== company.id) continue;
+        const coverage = this.store.readInventoryReservationScope(company.id);
+        if (!coverage) continue;
         const key = 'orders:' + company.id;
         try {
-          await this.marketplaces.checkStockOrders(company.id, batch);
+          const issue = await this.checkCompanyReservations(
+            company.id,
+            reservationScopeKey(company.id, coverage),
+            batch,
+          );
+          if (issue) pass.reservationIssues.push(issue);
           pass.ordersChecked++;
           this.marketplaces.blockedSyncReasons.delete(key);
         } catch (error) {
@@ -1408,6 +1517,8 @@ export class InventoryService {
   }
   async idle(): Promise<void> {
     await Promise.allSettled(this.inventoryRefreshes);
+    await Promise.allSettled([...this.inventoryVisits.values()].map((visit) => visit.pending));
+    await Promise.allSettled(this.reservationScans.values());
     await Promise.all([
       this.polling.idle(),
       this.catalogPolling.idle(),

@@ -46,38 +46,45 @@ export function useWorkspace() {
     setNotice('');
   }, []);
 
+  const observeSnapshot = useCallback(async (signal?: AbortSignal) => {
+    if (!mounted.current || actionInFlight.current) return;
+    const generation = ++snapshotGeneration.current;
+    const isCurrent = () =>
+      mounted.current && !signal?.aborted && generation === snapshotGeneration.current;
+    try {
+      const next = await requestJson<Snapshot>('/state', undefined, signal);
+      // A slow observation must not replace a newer observation or command response.
+      if (isCurrent()) {
+        setState(next);
+        setPollError('');
+      }
+    } catch (cause) {
+      if (isCurrent()) setPollError(errorMessage(cause));
+    }
+  }, []);
+
   useEffect(() => {
     mounted.current = true;
     const abort = new AbortController();
     let pollInFlight = false;
-
-    async function loadSnapshot() {
-      if (pollInFlight || actionInFlight.current) return;
+    async function poll() {
+      if (pollInFlight) return;
       pollInFlight = true;
-      const generation = ++snapshotGeneration.current;
       try {
-        const next = await requestJson<Snapshot>('/state', undefined, abort.signal);
-        // A slow observation must not replace a newer successful command response.
-        if (!abort.signal.aborted && generation === snapshotGeneration.current) {
-          setState(next);
-          setPollError('');
-        }
-      } catch (cause) {
-        if (!abort.signal.aborted && generation === snapshotGeneration.current)
-          setPollError(errorMessage(cause));
+        await observeSnapshot(abort.signal);
       } finally {
         pollInFlight = false;
       }
     }
 
-    void loadSnapshot();
-    const timer = setInterval(() => void loadSnapshot(), 15_000);
+    void poll();
+    const timer = setInterval(() => void poll(), 15_000);
     return () => {
       mounted.current = false;
       abort.abort();
       clearInterval(timer);
     };
-  }, []);
+  }, [observeSnapshot]);
 
   const runAction = useCallback(
     async <T>(
@@ -326,6 +333,7 @@ export function useWorkspace() {
     notice,
     mutate,
     calculate,
+    observeSnapshot,
     refreshSnapshot,
     refreshInventory,
     inventoryRefreshFeedback: (companyId: string, accountId: string) =>

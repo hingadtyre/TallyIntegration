@@ -45,7 +45,7 @@ import {
   type ListingTransport,
 } from './marketplace-publication.js';
 import { desiredStock } from './proposals.js';
-import { StockAvailabilityService } from './stock-availability.js';
+import { StockAvailabilityService, type StockEvidencePurpose } from './stock-availability.js';
 import { BillLookupService } from './bill-lookup.js';
 import { TrackedBillingService } from './tracked-billing.js';
 import { MarketplaceStockRecovery } from './marketplace-stock-recovery.js';
@@ -152,7 +152,7 @@ export class MarketplaceService {
       store,
       this.client,
       this.publisher,
-      (companyId, itemId) => this.availableStock(companyId, itemId),
+      (companyId, itemId) => this.availableStock(companyId, itemId, undefined, 'recovery'),
     );
     store.updateMarketplace((data, state) => {
       seedSampleMarketplace(data, state);
@@ -929,9 +929,14 @@ export class MarketplaceService {
     );
   }
 
-  availableStock(companyId: string, itemId: string, batch?: object, readOnly = false) {
+  availableStock(
+    companyId: string,
+    itemId: string,
+    batch?: object,
+    purpose: StockEvidencePurpose = false,
+  ) {
     return this.serial('stock-evidence:' + companyId, () =>
-      this.availability.forItem(companyId, itemId, batch, readOnly),
+      this.availability.forItem(companyId, itemId, batch, purpose),
     );
   }
 
@@ -951,19 +956,20 @@ export class MarketplaceService {
     return { current, verify };
   }
 
-  checkStockOrders(companyId: string, batch: object): Promise<void> {
+  checkStockOrders(companyId: string, batch: object): Promise<string | void> {
     return this.serial('stock-evidence:' + companyId, () =>
       this.availability.checkOrders(companyId, batch),
     );
   }
 
-  inventoryReservations(companyId: string) {
-    const pending = this.inventoryReads.get(companyId);
+  inventoryReservations(companyId: string, saveForInventory = true) {
+    const key = JSON.stringify([companyId, saveForInventory]);
+    const pending = this.inventoryReads.get(key);
     if (pending) return pending;
     const read = this.serial('stock-evidence:' + companyId, () =>
-      this.availability.inventoryReservations(companyId),
-    ).finally(() => this.inventoryReads.delete(companyId));
-    this.inventoryReads.set(companyId, read);
+      this.availability.inventoryReservations(companyId, saveForInventory),
+    ).finally(() => this.inventoryReads.delete(key));
+    this.inventoryReads.set(key, read);
     return read;
   }
 

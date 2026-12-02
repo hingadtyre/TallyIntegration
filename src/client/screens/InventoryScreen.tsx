@@ -3,7 +3,6 @@ import { flushSync } from 'react-dom';
 import type { AutomationPreview } from '../../shared/automation.js';
 import type {
   CalculationRow,
-  ItemReservations,
   Listing,
   Review,
   Snapshot,
@@ -27,8 +26,7 @@ import { AutomationDialog } from './AutomationDialog.js';
 import { CalculationFeedback } from './CalculationFeedback.js';
 
 interface InventoryScreenProps {
-  reservations?: Record<string, ItemReservations>;
-  refreshReservations: () => void;
+  openingCheck: { pending?: boolean; error?: string; startedAt?: string };
   active: boolean;
   state: Snapshot;
   companyId: string;
@@ -43,8 +41,7 @@ const sellerPickerId = 'inventory-seller-account';
 
 /** App keys this screen by company and seller so pending reviews stay in their original scope. */
 export function InventoryScreen({
-  reservations,
-  refreshReservations,
+  openingCheck,
   active,
   state,
   companyId,
@@ -141,8 +138,35 @@ export function InventoryScreen({
     calculation?.filter((row) => row.status === 'blocked').map((row) => row.listingId),
   );
   const company = state.companies.find((value) => value.id === companyId);
-  const account = state.accounts.find((value) => value.id === accountId);
+  const reservations = state.inventoryReservations?.[companyId];
   const refreshFeedback = workspace.inventoryRefreshFeedback(companyId, accountId);
+  const checkingReservations =
+    openingCheck.pending ||
+    company?.checkingReservations ||
+    (company?.stockTrackingFrom &&
+      (refreshFeedback?.pending ||
+        state.accounts.some(
+          (seller) => workspace.inventoryRefreshFeedback(companyId, seller.id)?.pending,
+        )));
+  function reservationStatus(itemId: string) {
+    if (checkingReservations) return 'Checking reservations…';
+    const checkedAt = reservations?.items[itemId]?.checkedAt;
+    // A Calculate or Publish check can verify one item after a company-wide failure.
+    const companyError =
+      checkedAt && reservations?.attemptedAt && checkedAt > reservations.attemptedAt
+        ? undefined
+        : reservations?.error;
+    const openingError =
+      checkedAt && openingCheck.startedAt && checkedAt > openingCheck.startedAt
+        ? undefined
+        : openingCheck.error;
+    const issue = reservations?.issues[itemId] || companyError || openingError;
+    if (issue) return 'Last reservation check failed. ' + issue;
+    if (company?.stockIssue) return formatCompanyStockIssue(company.stockIssue) + '.';
+    if (!company?.stockTrackingFrom) return 'Confirm starting stock in Order matching.';
+    return undefined;
+  }
+  const account = state.accounts.find((value) => value.id === accountId);
   const refreshButton = useRef<HTMLButtonElement>(null);
   async function refreshInventory() {
     if (busy) return;
@@ -152,7 +176,6 @@ export function InventoryScreen({
       accountId,
       scope ? 'Refreshing inventory for ' + scope : 'Refreshing inventory',
     );
-    refreshReservations();
   }
   const sellerAccounts = useMemo(
     () => new Map(state.accounts.map((seller) => [seller.id, seller])),
@@ -666,8 +689,9 @@ export function InventoryScreen({
                     busy={!!busy}
                     accounts={sellerAccounts}
                     reservations={
-                      active && visibleItems.has(item.id) ? reservations?.[item.id] : undefined
+                      active && visibleItems.has(item.id) ? reservations?.items[item.id] : undefined
                     }
+                    reservationStatus={reservationStatus(item.id)}
                     allListings={state.listings}
                     demo={state.mode === 'demo'}
                     syncOn={!!company?.automation}

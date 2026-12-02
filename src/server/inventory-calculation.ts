@@ -36,7 +36,10 @@ export async function checkCalculationStock(
     if (sources.has(itemId) || (!explicit && edited && !listing.orderProposalPending)) continue;
     // An invalid pack belongs to this listing. Another pack of the same item can still qualify.
     try {
-      if (desiredStock(state, listing) === 0 && !listing.orderProposalPending) continue;
+      // Explicit Calculate also refreshes the item's displayed reservations when Tally
+      // alone already proves zero packs. A background zero needs no extra source read.
+      if (desiredStock(state, listing) === 0 && !listing.orderProposalPending && !explicit)
+        continue;
     } catch (error) {
       if (error instanceof InputError) continue;
       throw error;

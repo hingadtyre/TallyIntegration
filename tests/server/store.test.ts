@@ -3,6 +3,172 @@ import test from 'node:test';
 import { queryFile, storageFixture as fixture } from '../support/server-fixture.js';
 import type { StockSyncCoverage } from '../../src/shared/stock-coverage.js';
 
+test('reservation history keeps the last verified item, its later failure and company scope across restart', (t) => {
+  const f = fixture(t);
+  const store = f.open();
+  const [item, sibling] = store.read().items;
+  assert.equal(item.companyId, sibling.companyId);
+  const company = item.companyId;
+  const baseline = {
+    companyId: company,
+    from: '2026-11-01T18:30:00.000Z',
+    signature: 'mapping',
+    orders: [],
+    checkedThrough: null,
+  };
+  store.saveStockCoverage(baseline);
+  const scope = store.readInventoryReservationScope(company)!;
+  const first = '2026-11-04T01:00:00.000Z';
+  const second = '2026-11-04T01:05:00.000Z';
+  const third = '2026-11-04T01:10:00.000Z';
+  const fourth = '2026-11-04T01:15:00.000Z';
+  const balance = {
+    checkedAt: first,
+    physical: 4,
+    itemVersion: item.version,
+    unit: item.unit,
+    keepBackUnits: 0,
+    units: 2,
+    bySeller: [{ accountId: 'seller', units: 2 }],
+  };
+  store.saveInventoryReservationCheck(
+    company,
+    second,
+    {},
+    { [item.id]: 'Tally changed' },
+    { scope, complete: true },
+  );
+  store.saveInventoryReservationCheck(
+    company,
+    first,
+    { [item.id]: balance },
+    {},
+    { scope, complete: true },
+  );
+  const reopened = f.open();
+  assert.deepEqual(reopened.readInventoryReservations()[company], {
+    items: { [item.id]: balance },
+    issues: { [item.id]: 'Tally changed' },
+    attemptedAt: second,
+  });
+  const latest = { ...balance, checkedAt: third, units: 0, bySeller: [] };
+  reopened.saveInventoryReservationCheck(company, third, { [item.id]: latest }, {}, { scope });
+  reopened.saveInventoryReservationCheck(
+    company,
+    second,
+    {},
+    { [item.id]: 'Late failed check', [sibling.id]: 'Older item mismatch' },
+    { scope },
+  );
+  reopened.saveInventoryReservationCheck(
+    company,
+    third,
+    {},
+    {},
+    { scope, complete: true, companyIssue: 'Seller check failed' },
+  );
+  reopened.saveInventoryReservationCheck(company, second, {}, {}, { scope, complete: true });
+  assert.deepEqual(reopened.readInventoryReservations()[company], {
+    items: { [item.id]: latest },
+    issues: {},
+    error: 'Seller check failed',
+    attemptedAt: third,
+  });
+  reopened.saveInventoryReservationCheck(
+    company,
+    fourth,
+    {},
+    { [sibling.id]: 'Newer item mismatch' },
+    { scope },
+  );
+  const partial = reopened.readInventoryReservations()[company];
+  assert.deepEqual(partial.issues, { [sibling.id]: 'Newer item mismatch' });
+  assert.equal(partial.error, 'Seller check failed');
+  reopened.saveInventoryReservationCheck(
+    company,
+    fourth,
+    { [sibling.id]: { ...latest, checkedAt: fourth } },
+    {},
+    { scope },
+  );
+  const recovered = reopened.readInventoryReservations()[company];
+  assert.deepEqual(recovered.issues, {});
+  assert.equal(recovered.items[sibling.id].checkedAt, fourth);
+  assert.equal(recovered.attemptedAt, third);
+  reopened.saveStockCoverage({ ...baseline, signature: 'changed' });
+  reopened.saveStockCoverage(baseline);
+  reopened.saveInventoryReservationCheck(
+    company,
+    third,
+    { [item.id]: latest },
+    {},
+    { scope, complete: true },
+  );
+  assert.deepEqual(reopened.readInventoryReservations(), {});
+});
+
+test('a source or seller identity change clears only the affected companies and rejects earlier in-flight checks', (t) => {
+  const f = fixture(t);
+  const store = f.open();
+  const [first, second] = store.read().companies;
+  const seller = store.read().accounts[0].id;
+  store.updateMarketplace((market, state) => {
+    state.companies.find((c) => c.id === first.id)!.source = 'tally';
+    market.accounts.push({
+      id: seller,
+      name: 'Store',
+      sellerId: 'first-seller',
+      lastRefreshedAt: null,
+    });
+  });
+  store.updateBilling((billing) =>
+    billing.rules.push({
+      companyId: first.id,
+      accountId: seller,
+      ledgerId: 'ledger',
+      ledgerName: 'Ledger',
+      field: 'reference',
+      reference: 'orderId',
+    }),
+  );
+  const at = '2026-11-04T01:10:00.000Z';
+  for (const { id } of [first, second]) {
+    store.saveStockCoverage({
+      companyId: id,
+      from: '2026-11-01T18:30:00.000Z',
+      signature: id,
+      orders: [],
+      checkedThrough: null,
+    });
+    store.saveInventoryReservationCheck(
+      id,
+      at,
+      {},
+      {},
+      { scope: store.readInventoryReservationScope(id)!, complete: true },
+    );
+  }
+  const initial = store.readInventoryReservationScope(first.id)!;
+  store.updateMarketplace((m) => {
+    m.accounts[0].sellerId = 'second-seller';
+  });
+  assert.deepEqual(Object.keys(store.readInventoryReservations()), [second.id]);
+  store.saveInventoryReservationCheck(first.id, at, {}, {}, { scope: initial, complete: true });
+  assert.deepEqual(Object.keys(store.readInventoryReservations()), [second.id]);
+  const next = store.readInventoryReservationScope(first.id)!;
+  store.saveInventoryReservationCheck(first.id, at, {}, {}, { scope: next, complete: true });
+  assert.ok(store.readInventoryReservations()[first.id]);
+  const originalUrl = store.read().settings.tallyUrl;
+  store.update((s) => {
+    s.settings.tallyUrl = 'http://127.0.0.1:9020/';
+  });
+  store.update((s) => {
+    s.settings.tallyUrl = originalUrl;
+  });
+  store.saveInventoryReservationCheck(first.id, at, {}, {}, { scope: next, complete: true });
+  assert.deepEqual(Object.keys(store.readInventoryReservations()), [second.id]);
+});
+
 test('stock coverage retains observed orders across partial scans and restart until the start date changes', (t) => {
   const f = fixture(t);
   const store = f.open();

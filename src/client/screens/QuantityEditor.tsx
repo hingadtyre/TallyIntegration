@@ -102,7 +102,7 @@ export function QuantityEditor({
     descriptionClass = 'text-danger';
   } else if (proposal?.stale) {
     description = listing.proposalIssue
-      ? `Previous proposal. ${listing.proposalIssue}`
+      ? `Previous calculation. ${listing.proposalIssue}`
       : 'Updating proposal…';
     descriptionClass = listing.proposalIssue ? 'text-amber' : '';
   } else if (proposal?.edited) {

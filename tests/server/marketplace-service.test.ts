@@ -21,6 +21,7 @@ import {
 } from '../../src/server/marketplace-service.js';
 import type { ListingTransport } from '../../src/server/marketplace-publication.js';
 import { InventoryService } from '../../src/server/service.js';
+import { Store } from '../../src/server/store.js';
 import { createApp } from '../../src/server/http.js';
 import type { PollingTimers } from '../../src/server/polling.js';
 import type { BillingSources } from '../../src/server/billing-service.js';
@@ -484,6 +485,83 @@ async function mappedInventory(
     },
   };
 }
+
+test('opening Inventory shares one background verification and keeps the previous reading through failure and restart', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 4, packSize: 4, tyreFloor: false });
+  const { companyId, id } = s.item;
+  const prior = await s.service.calculateAvailable(companyId, [s.listing.id]);
+  const saved = prior.inventoryReservations?.[companyId].items[id];
+  assert.ok(saved);
+  assert.equal(saved.units, 0);
+  let started!: () => void;
+  let resume!: () => void;
+  const checking = new Promise<void>((resolve) => (started = resolve));
+  const continueCheck = new Promise<void>((resolve) => (resume = resolve));
+  s.onNextOrders(async () => {
+    started();
+    await continueCheck;
+  });
+  const scans = t.mock.method(s.f.service, 'inventoryReservations');
+  const first = s.service.openInventoryReservations(companyId);
+  await checking;
+  const second = s.service.openInventoryReservations(companyId);
+  const pending = s.service.snapshot();
+  assert.equal(
+    pending.companies.find((company) => company.id === companyId)?.checkingReservations,
+    true,
+  );
+  assert.deepEqual(pending.inventoryReservations?.[companyId].items[id], saved);
+  resume();
+  await Promise.all([first, second]);
+  await s.service.openInventoryReservations(companyId);
+  assert.equal(scans.mock.callCount(), 1);
+  const verified = s.service.snapshot().inventoryReservations?.[companyId].items[id];
+  assert.ok(verified);
+
+  const restarted = s.inventory();
+  assert.ok(
+    restarted.snapshot().companies.find((company) => company.id === companyId)
+      ?.reservationCheckOnOpen,
+  );
+  s.setOrdersOffline(true);
+  await assert.rejects(restarted.openInventoryReservations(companyId));
+  const failed = restarted.snapshot().inventoryReservations?.[companyId];
+  assert.deepEqual(failed?.items[id], verified);
+  assert.ok(failed?.error);
+  assert.equal(scans.mock.callCount(), 2);
+});
+
+test('a reopened live database shows its saved balance if the first Tally read fails', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 4, packSize: 4, tyreFloor: false });
+  const { companyId, id } = s.item;
+  const prior = await s.service.calculateAvailable(companyId, [s.listing.id]);
+  const saved = prior.inventoryReservations?.[companyId].items[id];
+  assert.ok(saved);
+  const reopened = new Store(s.f.file, 'live');
+  try {
+    const inventory = new InventoryService(reopened, {
+      marketplaces: s.f.service,
+      createTallyReader: () => ({
+        async listCompanies() {
+          throw new Error('Offline fixture');
+        },
+        async readStock() {
+          return [];
+        },
+      }),
+    });
+    assert.deepEqual(inventory.snapshot().inventoryReservations?.[companyId].items[id], saved);
+    await assert.rejects(inventory.openInventoryReservations(companyId), /verify Tally stock/);
+    const after = inventory.snapshot().inventoryReservations?.[companyId];
+    assert.deepEqual(after?.items[id], saved);
+    assert.match(after?.error ?? '', /Tally/);
+  } finally {
+    reopened.close();
+  }
+  const recovery = await s.service.refreshInventory(companyId);
+  assert.equal(recovery.refresh.partial, false, recovery.refresh.message);
+  assert.equal(recovery.inventoryReservations?.[companyId].error, undefined);
+});
 
 test('Inventory refresh shares concurrent reads and verifies eligible stock after the catalogue import', async (t) => {
   const s = await mappedInventory(t);

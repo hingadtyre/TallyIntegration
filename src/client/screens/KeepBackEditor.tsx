@@ -1,14 +1,14 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { availableForMarketplaces } from '../../domain/stock-policy.js';
 import type {
-  ItemReservations,
+  VerifiedItemReservations,
   Listing,
   SellerAccount,
   StockItem,
 } from '../../shared/contracts.js';
 import { ReservationDetails } from './InventoryReservations.js';
 import { requestJson, type ActionResult } from '../api.js';
-import { formatQuantity } from '../format.js';
+import { formatDateTime, formatQuantity } from '../format.js';
 
 interface OrderCheck {
   itemVersion: number;
@@ -19,6 +19,7 @@ interface OrderCheck {
 export function KeepBackEditor({
   item,
   reservations,
+  reservationStatus,
   accounts,
   busy,
   syncOn,
@@ -28,7 +29,8 @@ export function KeepBackEditor({
   onSave,
 }: {
   item: StockItem;
-  reservations?: ItemReservations;
+  reservations?: VerifiedItemReservations;
+  reservationStatus?: string;
   accounts: Map<string, SellerAccount>;
   busy: boolean;
   syncOn: boolean;
@@ -62,6 +64,13 @@ export function KeepBackEditor({
     valid && verified
       ? availableForMarketplaces(verified.physical, verified.reservedUnits, amount)
       : null;
+  const inputsChanged =
+    reservations &&
+    (needsUnitReview ||
+      reservations.itemVersion !== item.version ||
+      reservations.physical !== item.physical ||
+      reservations.unit !== item.unit ||
+      reservations.keepBackUnits !== saved);
 
   useEffect(() => {
     if (!editing) return;
@@ -152,25 +161,38 @@ export function KeepBackEditor({
             Enter the quantity to keep back in {unit}.
           </p>
         )}
-        {!editing && needsUnitReview ? null : !editing && reservations && item.physical !== null ? (
+        {!editing && reservations ? (
           <>
-            <span>Available for marketplaces</span>
+            <span>
+              {inputsChanged || reservationStatus
+                ? 'Available at last check'
+                : 'Available for marketplaces'}
+            </span>
             <div>
               <strong>
-                {formatQuantity(availableForMarketplaces(item.physical, reservations.units, saved))}{' '}
-                {unit}
+                {formatQuantity(
+                  availableForMarketplaces(
+                    reservations.physical,
+                    reservations.units,
+                    reservations.keepBackUnits,
+                  ),
+                )}{' '}
+                {reservations.unit || 'units'}
               </strong>
-              <ReservationDetails balance={reservations} accounts={accounts} unit={unit} />
+              <ReservationDetails balance={reservations} accounts={accounts} />
+              <small>Orders checked through {formatDateTime(reservations.checkedAt)}</small>
+              {inputsChanged && <small>Stock item or keep-back changed since this check.</small>}
+              {reservationStatus && <small>{reservationStatus}</small>}
             </div>
           </>
-        ) : (
+        ) : !editing && needsUnitReview ? null : (
           <>
             <span>After keep-back</span>
             <div>
               <strong>
                 {afterKeepBack === null ? '-' : `${formatQuantity(afterKeepBack)} ${unit}`}
               </strong>
-              {!editing && <small>Reservation check needed</small>}
+              {!editing && <small>{reservationStatus || 'Reservation check needed'}</small>}
             </div>
           </>
         )}

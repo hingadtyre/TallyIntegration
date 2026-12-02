@@ -177,6 +177,7 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
       lookup.command('/api/billing/' + action, { companyId, ...input }, seller),
     available: (batch?: object, target = itemId) => service.forItem(companyId, target, batch),
     preview: () => service.forItem(companyId, itemId, undefined, true),
+    calculate: () => service.forItem(companyId, itemId, undefined, 'calculate'),
     review: () => service.reviewOrders(companyId, 'seller-0'),
     track: () => new TrackedBillingService(f.store, sources, access, service).check(scope),
     returnRow: async () =>
@@ -1153,6 +1154,108 @@ test('a sale first seen in Inventory stays reserved across a restart and a short
   assert.equal((await s.inventoryBalance()).units, 1);
 });
 
+test('a scheduled check saves each verified balance and keeps prior figures for incomplete items', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-20T08:00:00Z') });
+  const s = setup(t, [3, 1]);
+  const otherId = 'spare';
+  s.f.store.update((state) => {
+    state.items[0].keepBackUnits = 1;
+    state.items.push({ ...state.items[0], id: otherId, externalId: otherId, physical: 7 });
+  });
+  s.otherStock.push({ externalId: otherId, name: 'Spare', unit: 'ea', physical: 7 });
+  s.confirm();
+  const saved = () => s.f.store.readInventoryReservations()[s.companyId];
+  const cutoff = new Date().toISOString();
+  s.source.stockRead = () => {
+    t.mock.timers.tick(1_000);
+    return 6;
+  };
+  assert.equal(await s.scan(), undefined);
+  assert.deepEqual(saved().items[s.itemId], {
+    checkedAt: cutoff,
+    physical: 6,
+    itemVersion: 1,
+    unit: 'ea',
+    keepBackUnits: 1,
+    units: 4,
+    bySeller: [
+      { accountId: 'seller-0', units: 3 },
+      { accountId: 'seller-1', units: 1 },
+    ],
+  });
+  const oldSpare = saved().items[otherId];
+  assert.equal(oldSpare.units, 0, 'items without listings also receive a verified balance');
+  assert.equal((await s.inventoryBalance()).checkedAt, cutoff);
+  assert.equal(s.source.dates.length, 2, 'drafts and the Inventory read share both Tally reads');
+
+  s.otherStock.length = 0;
+  s.bills.set('seller-0', [s.bill()]);
+  assert.match((await s.scan()) ?? '', /1 stock item/);
+  assert.equal(saved().items[s.itemId].units, 1);
+  assert.deepEqual(saved().items[otherId], oldSpare);
+  assert.match(saved().issues[otherId], /Tally balance changed/);
+  const lastGood = saved().items;
+
+  s.source.unavailableLedger = 'seller-0';
+  assert.match((await s.scan()) ?? '', /Could not verify/);
+  assert.match(saved().error ?? '', /Could not verify/);
+  assert.deepEqual(saved().items, lastGood);
+  s.restoreService();
+  assert.deepEqual(saved().items, lastGood);
+});
+
+test('calculation and publication save their verified observations and reject expired evidence', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-20T08:00:00Z') });
+  const s = setup(t, [2]);
+  s.confirm();
+  const saved = () => s.f.store.readInventoryReservations()[s.companyId];
+  await s.preview();
+  assert.equal(saved(), undefined);
+  const initial = await s.calculate();
+  assert.equal(initial.available, 4);
+  assert.equal(saved().items[s.itemId].units, 2);
+  assert.equal(saved().attemptedAt, undefined, 'an item calculation is not a company-wide check');
+
+  t.mock.timers.tick(5 * 60_000);
+  s.bills.set('seller-0', [s.bill()]);
+  assert.equal((await s.available()).available, 6);
+  const latest = saved().items[s.itemId];
+  assert.equal(latest.units, 0);
+  assert.equal(latest.checkedAt, new Date().toISOString());
+  assert.throws(initial.verify, /two-minute/);
+
+  t.mock.timers.tick(1_000);
+  s.source.stockRead = () => {
+    t.mock.timers.tick(70_000);
+    return 6;
+  };
+  await assert.rejects(s.available(), /two-minute/);
+  assert.deepEqual(saved().items[s.itemId], latest);
+  assert.match(saved().issues[s.itemId], /two-minute/);
+});
+
+test('a sale first seen by Calculate stays reserved when later checks omit it', async (t) => {
+  const s = setup(t, [2]);
+  s.confirm();
+  assert.equal((await s.calculate()).available, 4);
+  assert.equal(s.f.store.read().listings[0].orderSyncPending, undefined);
+
+  s.orders.set('seller-0', []);
+  s.restoreService();
+  assert.equal((await s.calculate()).available, 4, 'another Calculate retains the unbilled pair');
+  const order = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  assert.equal(order.orderItemId, 'line');
+  assert.ok(!order.stockSyncQueued, 'Calculate records a reservation without dispatching a sale');
+  assert.equal(
+    (await s.available()).available,
+    4,
+    'protected publication sees the same reservation',
+  );
+  s.bills.set('seller-0', [s.bill()]);
+  s.setStock(4);
+  assert.equal((await s.calculate()).reservedUnits, 0, 'the matching Tally deduction releases it');
+});
+
 test('sum pack units across accounts even when both sellers use the same order-item ID', async (t) => {
   const s = setup(t, [1, 2]);
   s.confirm();
@@ -1252,10 +1355,16 @@ test('a newly verified receipt durably queues all active destinations once even 
   s.orders.set('seller-0', [{ ...sale, eligibilityUnverified: true }]);
   s.orders.set('seller-1', []);
   await s.scan();
+  assert.equal(s.source.dates.length, 2);
   assert.ok(s.f.store.read().listings.every((l) => !l.orderSyncPending));
   s.orders.set('seller-0', [sale]);
   s.source.unavailable = 'seller-1';
   await assert.rejects(s.scan(), /verify/);
+  assert.equal(
+    s.source.dates.length,
+    2,
+    'durable sales discovery precedes the Tally balance check',
+  );
   const receipt = s.f.store.read().listings[0].orderSyncPending;
   assert.ok(receipt);
   s.restoreService();
@@ -1266,7 +1375,7 @@ test('a newly verified receipt durably queues all active destinations once even 
   s.source.unavailable = '';
   await s.scan();
   assert.ok(s.f.store.read().listings.every((l) => !l.orderSyncPending));
-  assert.deepEqual(s.source.dates, [], 'discovering orders does not require reading Tally');
+  assert.equal(s.source.dates.length, 4, 'each completed scan verifies Inventory balances once');
 });
 
 test('a later normal forward status cannot activate stock for a previously observed return', async (t) => {

@@ -146,6 +146,8 @@ async function runCommand(
       );
     case '/api/inventory/reservations':
       return service.inventoryReservations(input.companyId);
+    case '/api/inventory/reservations/open':
+      return service.openInventoryReservations(input.companyId);
     case '/api/items/keep-back/preview':
       return service.previewKeepBack(input.companyId, input.itemId);
     case '/api/automation':

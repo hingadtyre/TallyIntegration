@@ -10,6 +10,8 @@ A fresh live workspace has no company or seller account in its selectors. Tally 
 
 ## Current milestone
 
+Inventory retains each item's last verified available stock, unbilled reservations by seller and order cutoff across navigation and restart. On the first visit after restart, the saved figures stay visible while Stockbridge checks again. Scheduled order checks, Refresh inventory and stock verification during Calculate and Publish update the affected items. [Using Inventory](docs/customer-setup.md)
+
 If Tally changes a stock item's base unit, confirm its positive keep-back amount in the new unit before publishing from that item. Inventory shows the saved amount and its original unit when known. After upgrading or restoring an older workspace, confirm each positive keep-back amount whose original unit was never recorded. Zero kept back needs no confirmation.
 
 **Keep back from marketplaces** on each Tally stock item sets aside stock for other uses. Enter the quantity once in the item's Tally unit. All mapped marketplace listings draw on the same balance after this deduction and unbilled orders. For Flipkart, the listing's pack size, optional tyre minimum and sales allowance then determine the proposed stock. Saving queues eligible listings for their next sync. The field defaults to zero.

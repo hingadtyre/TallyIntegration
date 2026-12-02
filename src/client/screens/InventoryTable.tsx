@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type {
   DraftEditBaseline,
-  ItemReservations,
+  VerifiedItemReservations,
   Listing,
   Proposal,
   SellerAccount,
@@ -39,6 +39,7 @@ export function ItemRows({
   busy,
   accounts,
   reservations,
+  reservationStatus,
   allListings,
   demo,
   syncOn,
@@ -65,7 +66,8 @@ export function ItemRows({
   reviewDraftIds: Set<string>;
   busy: boolean;
   accounts: Map<string, SellerAccount>;
-  reservations?: ItemReservations;
+  reservations?: VerifiedItemReservations;
+  reservationStatus?: string;
   allListings: Listing[];
   demo: boolean;
   syncOn: boolean;
@@ -136,12 +138,8 @@ export function ItemRows({
             <KeepBackEditor
               item={item}
               accounts={accounts}
-              reservations={
-                reservations?.itemVersion === item.version &&
-                reservations.physical === item.physical
-                  ? reservations
-                  : undefined
-              }
+              reservations={reservations}
+              reservationStatus={reservationStatus}
               busy={busy}
               syncOn={syncOn}
               allListings={allListings}

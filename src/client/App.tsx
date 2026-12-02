@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './components.js';
 import { useWorkspace } from './useWorkspace.js';
 import { InventoryScreen } from './screens/InventoryScreen.js';
-import { useInventoryReservations } from './screens/InventoryReservations.js';
+import { useOpeningReservationCheck } from './screens/InventoryReservations.js';
 import { ActivityScreen } from './screens/ActivityScreen.js';
 import { ConnectionsScreen } from './screens/ConnectionsScreen.js';
 import { SettingsScreen } from './screens/SettingsScreen.js';
@@ -37,9 +37,11 @@ export function App() {
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const company =
     state?.companies.find((value) => value.id === selectedCompanyId) ?? state?.companies[0];
-  const reservations = useInventoryReservations(
-    screen === 'inventory' ? company : undefined,
-    state?.settings.marketplaceSeconds ?? 300,
+  const openingCheck = useOpeningReservationCheck(
+    company,
+    screen === 'inventory',
+    company && state?.inventoryReservations?.[company.id]?.attemptedAt,
+    workspace.observeSnapshot,
   );
   useLayoutEffect(() => {
     document.documentElement.scrollTop = 0;
@@ -250,8 +252,7 @@ export function App() {
 
           <div hidden={screen !== 'inventory'}>
             <InventoryScreen
-              reservations={reservations.items}
-              refreshReservations={reservations.refresh}
+              openingCheck={openingCheck}
               key={JSON.stringify([companyId, accountId, inventoryReset])}
               active={screen === 'inventory'}
               state={state}

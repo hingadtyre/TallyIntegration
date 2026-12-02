@@ -1,75 +1,65 @@
 import { MarketplaceSeller } from '../MarketplaceSeller.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Company, ItemReservations, SellerAccount } from '../../shared/contracts.js';
-import { reservationCheckMaxAgeMs } from '../../shared/contracts.js';
-import { requestJson } from '../api.js';
+import type { Company, VerifiedItemReservations, SellerAccount } from '../../shared/contracts.js';
+import { errorMessage, requestJson } from '../api.js';
 import { formatDateTime, formatQuantity } from '../format.js';
 
-export function useInventoryReservations(company: Company | undefined, intervalSeconds: number) {
-  const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{ key: string; items: Record<string, ItemReservations> }>();
+type OpeningCheck = {
+  token: string;
+  pending: boolean;
+  error?: string;
+  attemptedAt?: string;
+  startedAt: string;
+};
+
+export function useOpeningReservationCheck(
+  company: Company | undefined,
+  active: boolean,
+  attemptedAt: string | undefined,
+  observeSnapshot: () => Promise<void>,
+) {
+  const requested = useRef(new Map<string, string>());
+  const [checks, setChecks] = useState<Record<string, OpeningCheck>>({});
   const companyId = company?.id;
-  const activeCompany = useRef(companyId);
-  useLayoutEffect(() => {
-    activeCompany.current = companyId;
-  }, [companyId]);
-  const key =
-    company?.stockTrackingFrom && !company.stockIssue
-      ? JSON.stringify([companyId, company.stockTrackingFrom, revision])
-      : '';
+  const scope = JSON.stringify([companyId, company?.stockTrackingFrom]);
+  const token = company?.reservationCheckOnOpen;
   useEffect(() => {
-    setResult(undefined);
-    if (!key) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let expiry: ReturnType<typeof setTimeout>;
-    async function check() {
-      let items: Record<string, ItemReservations> = {};
+    if (!active || !companyId || !token || requested.current.get(scope) === token) return;
+    requested.current.set(scope, token);
+    const attempt = { token, attemptedAt, startedAt: new Date().toISOString() };
+    setChecks((current) => ({ ...current, [scope]: { ...attempt, pending: true } }));
+    async function open() {
+      let error: string | undefined;
       try {
-        items = await requestJson('/inventory/reservations', { companyId }, controller.signal);
-      } catch {
-        // A failed check leaves the shared balance unknown until a complete read.
+        await requestJson('/inventory/reservations/open', { companyId });
+      } catch (cause) {
+        error = errorMessage(cause);
       }
-      if (controller.signal.aborted) return;
-      clearTimeout(expiry);
-      // The server verifies every item against the same company observation.
-      const checkedAt = Object.values(items)[0]?.checkedAt;
-      const remaining = checkedAt
-        ? Date.parse(checkedAt) + reservationCheckMaxAgeMs - Date.now()
-        : 0;
-      if (remaining > 0) {
-        setResult({ key, items });
-        expiry = setTimeout(() => setResult(undefined), remaining);
-      } else {
-        setResult(undefined);
-      }
-      timer = setTimeout(() => void check(), intervalSeconds * 1000);
+      // A server restart can replace a request while the browser is still waiting.
+      if (requested.current.get(scope) !== token) return;
+      await observeSnapshot();
+      if (requested.current.get(scope) === token)
+        setChecks((current) => ({ ...current, [scope]: { ...attempt, pending: false, error } }));
     }
-    void check();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      clearTimeout(expiry);
-    };
-  }, [key, companyId, intervalSeconds]);
+    void open();
+  }, [active, attemptedAt, companyId, token, observeSnapshot, scope]);
+  const check = !token || checks[scope]?.token === token ? checks[scope] : undefined;
   return {
-    items: key && result?.key === key ? result.items : undefined,
-    refresh: () => {
-      if (companyId && activeCompany.current === companyId) setRevision((value) => value + 1);
-    },
+    pending: check?.pending || (active && !!token && !check),
+    error: check?.attemptedAt === attemptedAt ? check?.error : undefined,
+    startedAt: check?.startedAt,
   };
 }
 
 export function ReservationDetails({
   balance,
   accounts,
-  unit,
 }: {
-  balance: ItemReservations;
+  balance: VerifiedItemReservations;
   accounts: Map<string, SellerAccount>;
-  unit: string;
 }) {
+  const unit = balance.unit || 'units';
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -172,7 +162,11 @@ export function ReservationDetails({
                 </li>
               ))}
             </ul>
-            <small>Checked {formatDateTime(balance.checkedAt)}</small>
+            <small>
+              This check used {formatQuantity(balance.physical)} {unit} in Tally,{' '}
+              {formatQuantity(balance.keepBackUnits)} kept back.
+            </small>
+            <small>Orders checked through {formatDateTime(balance.checkedAt)}</small>
           </div>,
           document.body,
         )}

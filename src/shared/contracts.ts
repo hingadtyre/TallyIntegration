@@ -9,6 +9,8 @@ export interface Company {
   lastSuccess: string | null;
   stockTrackingFrom?: string;
   stockIssue?: 'read-failed' | 'unloaded' | 'not-checked';
+  reservationCheckOnOpen?: string;
+  checkingReservations?: boolean;
 }
 export interface StockItem {
   id: string;
@@ -43,6 +45,17 @@ export interface ItemReservations {
   checkedAt: string;
   units: number;
   bySeller: { accountId: string; units: number }[];
+}
+/** Display history keeps the Tally unit and keep-back from the same verification. */
+export interface VerifiedItemReservations extends ItemReservations {
+  unit: string;
+  keepBackUnits: number;
+}
+export interface InventoryReservationCheck {
+  items: Record<string, VerifiedItemReservations>;
+  issues: Record<string, string>;
+  error?: string;
+  attemptedAt?: string;
 }
 /** Token issuance is not verification of seller identity, listings or publication access. */
 export interface FlipkartConnectionStatus {
@@ -165,6 +178,7 @@ export interface ConnectionStatus {
   nextPoll: string | null;
 }
 export interface Snapshot {
+  inventoryReservations?: Record<string, InventoryReservationCheck>;
   mode: 'live' | 'demo';
   publishingEnabled: boolean;
   companies: Company[];

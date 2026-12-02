@@ -20,6 +20,11 @@ import { backupDigest } from '../../src/server/storage/backup.js';
 import { CURRENT_SCHEMA_VERSION } from '../../src/server/storage/schema.js';
 import { readStockCoverage, writeStockCoverage } from '../../src/server/storage/stock-coverage.js';
 import {
+  readInventoryReservations,
+  readInventoryReservationScope,
+  writeInventoryReservationCheck,
+} from '../../src/server/storage/inventory-reservations.js';
+import {
   readBilling,
   writeBilling,
   type BillingData,
@@ -138,6 +143,26 @@ test('restore keeps current matching decisions in configured scopes and restores
   customizeBackup(f.backupFile, (db) => {
     writeBilling(db, saved);
     writeStockCoverage(db, coverage);
+    const item = f.saved.items.find((row) => row.companyId === first.id)!;
+    writeInventoryReservationCheck(
+      db,
+      first.id,
+      coverage.from,
+      {
+        [item.id]: {
+          itemVersion: item.version,
+          unit: item.unit,
+          physical: 4,
+          keepBackUnits: 0,
+          units: 2,
+          checkedAt: coverage.from,
+          bySeller: [{ accountId, units: 2 }],
+        },
+      },
+      {},
+      { scope: readInventoryReservationScope(db, first.id)!, complete: true },
+    );
+    assert.equal(readInventoryReservations(db)[first.id].items[item.id].units, 2);
   });
   const currentRule = { ...rule, ledgerName: 'Marketplace sales account' };
   const newLink = { ...link, billId: 'subsequent-confirmation' };
@@ -163,6 +188,7 @@ test('restore keeps current matching decisions in configured scopes and restores
     null,
   );
   assert.equal(result.requiresFreshRead, true);
+  assert.deepEqual(queryFile(result.destination, readInventoryReservations), {});
 });
 
 test('schema-four pilot backups restore their mappings with no billing setup', async (t) => {

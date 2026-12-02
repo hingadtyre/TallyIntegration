@@ -285,7 +285,7 @@ test('a refreshed proposal updates a clean input and preserves an unsaved manual
   const { rerender } = render(editor(stale, 'Check the stock balance in Tally.'));
   const input = screen.getByRole('spinbutton') as HTMLInputElement;
   assert.equal(input.value, '5');
-  assert.ok(screen.getByText('Previous proposal. Check the stock balance in Tally.'));
+  assert.ok(screen.getByText('Previous calculation. Check the stock balance in Tally.'));
   rerender(editor({ ...proposal, quantity: 4, itemVersion: 2 }));
   assert.equal(input.value, '4');
   assert.ok(screen.getByText('Calculated draft'));

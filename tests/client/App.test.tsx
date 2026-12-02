@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import {
   render,
-  renderHook,
   screen,
   within,
   fireEvent,
@@ -22,8 +21,7 @@ import { InventoryService } from '../../src/server/service.js';
 import { MarketplaceService } from '../../src/server/marketplace-service.js';
 import { close, listen, serverFixture } from '../support/server-fixture.js';
 import { App } from '../../src/client/App.js';
-import { useInventoryReservations } from '../../src/client/screens/InventoryReservations.js';
-import { reservationCheckMaxAgeMs } from '../../src/shared/contracts.js';
+import { formatDateTime } from '../../src/client/format.js';
 import { startTrackingMessage } from '../../src/shared/stock-coverage.js';
 
 const disconnectedFlipkart: FlipkartConnectionStatus = {
@@ -126,13 +124,18 @@ test('the seller filter changes listing identities while preserving the shared i
   state.accounts.push(other);
   const listing = state.listings.find((row) => row.itemId === item.id)!;
   state.listings.push({ ...listing, id: 'other-listing', accountId: other.id });
-  state.companies[0].stockTrackingFrom = new Date().toISOString();
+  const company = state.companies[0];
+  const checkedAt = '2026-03-10T10:00:00.000Z';
+  company.stockTrackingFrom = checkedAt;
+  company.reservationCheckOnOpen = 'first-startup';
   const balances = {
     [item.id]: {
       physical: item.physical,
       itemVersion: item.version,
       units: 4,
-      checkedAt: new Date().toISOString(),
+      checkedAt,
+      unit: item.unit,
+      keepBackUnits: item.keepBackUnits,
       bySeller: [
         { accountId: first.id, units: 3 },
         { accountId: other.id, units: 1 },
@@ -140,16 +143,16 @@ test('the seller filter changes listing identities while preserving the shared i
     },
   };
   const requests: unknown[] = [];
-  let finishCheck: (value: Response) => void;
+  state.inventoryReservations = {
+    [company.id]: { items: balances, issues: {}, attemptedAt: checkedAt },
+  };
+  const check = pendingResponse();
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
-    if (url === '/api/inventory/reservations') {
+    if (url === '/api/inventory/reservations/open') {
       requests.push(JSON.parse(String(init?.body)));
-      if (requests.length > 1)
-        return new Promise<Response>((resolve) => {
-          finishCheck = resolve;
-        });
-      return response(balances);
+      return check.promise;
     }
+    assert.equal(url, '/api/state');
     return response(state);
   });
   render(<App />);
@@ -197,26 +200,194 @@ test('the seller filter changes listing identities while preserving the shared i
   assert.deepEqual(requests, [{ companyId: item.companyId }]);
   fireEvent.click(screen.getByRole('button', { name: 'Activity' }));
   fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
-  assert.equal(screen.queryByRole('button', { name: '4 reserved' }), null);
-  await act(async () => finishCheck(response(balances)));
-  await screen.findByRole('button', { name: '4 reserved' });
+  assert.ok(screen.getByRole('button', { name: '4 reserved' }));
+  assert.ok(screen.getByText('Checking reservations…'));
+  assert.ok(screen.getByText('Orders checked through ' + formatDateTime(checkedAt)));
+  const next = '2026-03-10T11:00:00.000Z';
+  balances[item.id].checkedAt = next;
+  state.inventoryReservations[company.id].attemptedAt = next;
+  delete company.reservationCheckOnOpen;
+  await act(async () => check.resolve(response({ ok: true })));
+  assert.ok(screen.getByText('Orders checked through ' + formatDateTime(next)));
+  assert.equal(screen.queryByText('Checking reservations…'), null);
+  assert.ok(screen.getByRole('button', { name: '4 reserved' }));
+  assert.deepEqual(requests, [{ companyId: item.companyId }]);
 });
 
-test('a verified zero expires even when the next scheduled order check is hours away', async (t) => {
-  const company = initialState('demo', 'unused').companies[0];
-  const checkedAt = new Date().toISOString();
-  company.stockTrackingFrom = checkedAt;
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse(checkedAt) });
-  t.mock.method(globalThis, 'fetch', async () =>
-    response({
-      item: { physical: 8, units: 0, itemVersion: 1, checkedAt, bySeller: [] },
-    }),
+test('a failed first check shows its reason and Calculate replaces it for the verified item before Review', async (t) => {
+  const state = initialState('demo', 'unused');
+  const company = state.companies[0];
+  const item = state.items[0];
+  const listing = state.listings.find((row) => row.itemId === item.id)!;
+  const failedAt = '2026-03-10T10:00:00.000Z';
+  const checkedAt = '2026-03-10T10:04:00.000Z';
+  const reason = 'Could not read orders for Main Store.';
+  company.stockTrackingFrom = failedAt;
+  company.reservationCheckOnOpen = 'first-startup';
+  item.physical = 6;
+  const firstCheck = pendingResponse();
+  const paths: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    paths.push(url);
+    if (url === '/api/inventory/reservations/open') return firstCheck.promise;
+    if (url === '/api/calculate') {
+      const history = state.inventoryReservations![company.id];
+      history.items[item.id] = {
+        physical: 6,
+        units: 4,
+        unit: item.unit,
+        keepBackUnits: 0,
+        itemVersion: item.version,
+        checkedAt,
+        bySeller: [{ accountId: listing.accountId, units: 4 }],
+      };
+      state.proposals.push({
+        listingId: listing.id,
+        quantity: 0,
+        calculated: 0,
+        createdAt: checkedAt,
+        itemVersion: item.version,
+        listingVersion: listing.version,
+        ruleVersion: 'test',
+        edited: false,
+        stale: false,
+      });
+      return response({ ...state, calculation: [{ listingId: listing.id, status: 'ready' }] });
+    }
+    assert.equal(url, '/api/state');
+    return response(state);
+  });
+  render(<App />);
+  const row = within((await screen.findByText(item.name)).closest('tr')!);
+  assert.ok(row.getByText('Checking reservations…'));
+  assert.equal(row.queryByRole('button', { name: /reserved/ }), null);
+  state.inventoryReservations = {
+    [company.id]: { items: {}, issues: {}, error: reason, attemptedAt: failedAt },
+  };
+  delete company.reservationCheckOnOpen;
+  await act(async () => firstCheck.resolve(response({ ok: true })));
+  assert.ok(row.getByText('Last reservation check failed. ' + reason));
+  assert.equal(row.queryByText(/Orders checked through/), null);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select ' + listing.sku }));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Calculate' })));
+  assert.equal(row.queryByText(/Last reservation check failed/), null);
+  assert.ok(row.getByRole('button', { name: '4 reserved' }));
+  assert.ok(row.getByText('2 tyres'));
+  assert.ok(row.getByText('Orders checked through ' + formatDateTime(checkedAt)));
+  assert.equal(
+    screen.getByLabelText<HTMLInputElement>('Proposed stock for ' + listing.sku).value,
+    '0',
   );
-  const { result } = renderHook(() => useInventoryReservations(company, 86_400));
+  assert.ok(screen.getAllByText('Last reservation check failed. ' + reason).length > 0);
+  assert.deepEqual(paths, [
+    '/api/state',
+    '/api/inventory/reservations/open',
+    '/api/state',
+    '/api/calculate',
+  ]);
+});
+
+test('a server restart starts a replacement opening check even when the tracking date and browser are unchanged', async (t) => {
+  const state = initialState('demo', 'unused');
+  const company = state.companies[0];
+  const item = state.items[0];
+  state.items = [item];
+  company.stockTrackingFrom = '2026-03-10T00:00:00.000Z';
+  company.reservationCheckOnOpen = 'first-process';
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const first = pendingResponse();
+  const second = pendingResponse();
+  const checks = [first, second];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/inventory/reservations/open') return checks.shift()!.promise;
+    assert.equal(url, '/api/state');
+    return response(state);
+  });
+  render(<App />);
   await act(async () => {});
-  assert.equal(result.current.items?.item.units, 0);
-  act(() => t.mock.timers.tick(reservationCheckMaxAgeMs));
-  assert.equal(result.current.items, undefined);
+  assert.equal(checks.length, 1);
+  company.reservationCheckOnOpen = 'second-process';
+  await act(async () => t.mock.timers.tick(15_000));
+  assert.equal(checks.length, 0);
+  delete company.reservationCheckOnOpen;
+  state.inventoryReservations = {
+    [company.id]: {
+      items: {
+        [item.id]: {
+          physical: item.physical!,
+          unit: item.unit,
+          keepBackUnits: 0,
+          units: 0,
+          bySeller: [],
+          itemVersion: item.version,
+          checkedAt: new Date().toISOString(),
+        },
+      },
+      issues: {},
+    },
+  };
+  await act(async () => second.resolve(response({ ok: true })));
+  await act(async () => first.resolve(response({ error: 'The old connection closed.' }, 503)));
+  assert.ok(screen.getByRole('button', { name: '0 reserved' }));
+  assert.equal(screen.queryByText(/old connection closed/), null);
+  assert.equal(screen.queryByText('Checking reservations…'), null);
+});
+
+test('dashboard polling shows verified zeroes, retains the original stock and unit on failure, and isolates companies', async (t) => {
+  const state = initialState('demo', 'unused');
+  const company = state.companies[0];
+  const item = state.items[0];
+  const checkedAt = '2026-03-10T10:00:00.000Z';
+  company.stockTrackingFrom = checkedAt;
+  state.settings.marketplaceSeconds = 86_400;
+  state.items = [item, ...state.items.filter((row) => row.companyId !== company.id)];
+  item.physical = 10;
+  item.keepBackUnits = 2;
+  const balance = {
+    physical: 10,
+    units: 0,
+    itemVersion: item.version,
+    checkedAt,
+    bySeller: [],
+    unit: item.unit,
+    keepBackUnits: 2,
+  };
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.parse(checkedAt) });
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(url);
+    return response(state);
+  });
+  render(<App />);
+  await act(async () => {});
+  assert.ok(screen.getByText('Reservation check needed'));
+  const history = { items: { [item.id]: balance }, issues: {} as Record<string, string> };
+  state.inventoryReservations = { [company.id]: history };
+  await act(async () => t.mock.timers.tick(150_000));
+  assert.ok(screen.getByRole('button', { name: '0 reserved' }));
+  assert.ok(screen.getByText('8 tyres'));
+  await act(async () => t.mock.timers.tick(150_000));
+  assert.ok(screen.getByRole('button', { name: '0 reserved' }));
+  item.keepBackUnits = 1;
+  item.physical = 5;
+  item.unit = 'boxes';
+  item.version++;
+  history.issues[item.id] = 'The seller connection needs attention.';
+  await act(async () => t.mock.timers.tick(15_000));
+  assert.ok(screen.getByText('Available at last check'));
+  assert.ok(screen.getByText('8 tyres'));
+  assert.ok(screen.getByText('5 boxes'));
+  assert.ok(screen.getByText('Orders checked through ' + formatDateTime(checkedAt)));
+  assert.ok(screen.getByText(/Last reservation check failed.*seller connection/));
+  fireEvent.click(screen.getByRole('button', { name: '0 reserved' }));
+  assert.ok(screen.getByText(/10 tyres in Tally, 2 kept back/));
+  fireEvent.change(screen.getByLabelText('Tally company'), {
+    target: { value: state.companies[1].id },
+  });
+  assert.equal(screen.queryByRole('button', { name: '0 reserved' }), null);
+  assert.equal(screen.queryByRole('region', { name: 'Reserved for orders' }), null);
+  assert.equal(screen.queryByText(/seller connection needs attention/), null);
+  assert.ok(requests.every((url) => url === '/api/state'));
 });
 
 for (const scenario of [
@@ -1587,6 +1758,25 @@ test('first inventory discovery keeps its partial result and can retry for the d
 
 test('inventory refresh feedback stays with the initiating company and seller', async (t) => {
   const state = initialState('demo', 'unused');
+  const item = state.items[0];
+  const checkedAt = '2026-03-10T10:00:00.000Z';
+  for (const company of state.companies) company.stockTrackingFrom = checkedAt;
+  state.inventoryReservations = {
+    [item.companyId]: {
+      items: {
+        [item.id]: {
+          itemVersion: item.version,
+          physical: item.physical!,
+          unit: item.unit,
+          keepBackUnits: 0,
+          units: 2,
+          checkedAt,
+          bySeller: [{ accountId: state.accounts[0].id, units: 2 }],
+        },
+      },
+      issues: {},
+    },
+  };
   const pending = pendingResponse();
   let requests = 0;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
@@ -1600,11 +1790,16 @@ test('inventory refresh feedback stays with the initiating company and seller', 
   button.focus();
   fireEvent.click(button);
   assert.ok(screen.getByRole('button', { name: 'Refreshing inventory…' }));
+  const row = within(screen.getByText(item.name).closest('tr')!);
+  assert.ok(row.getByText('Checking reservations…'));
+  assert.ok(row.getByRole('button', { name: '2 reserved' }));
+  assert.ok(row.getByText('Orders checked through ' + formatDateTime(checkedAt)));
   assert.equal(document.activeElement, button);
   assert.ok(screen.getByRole('row', { name: /SAMPLE-CEAT-2-2/ }));
   fireEvent.click(button);
   fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: 'demo-b' } });
   assert.ok(screen.getByRole('button', { name: 'Refresh inventory' }));
+  assert.equal(screen.queryByText('Checking reservations…'), null);
   await act(async () =>
     pending.resolve(
       response({ ...state, refresh: { partial: true, message: 'Seller catalogue unavailable.' } }),
@@ -1612,6 +1807,8 @@ test('inventory refresh feedback stays with the initiating company and seller', 
   );
   assert.equal(screen.queryByRole('alert'), null);
   fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: 'demo-a' } });
+  assert.equal(screen.queryByText('Checking reservations…'), null);
+  assert.ok(screen.getByRole('button', { name: '2 reserved' }));
   const alert = screen.getByRole('alert');
   assert.ok(within(alert).getByText('Seller catalogue unavailable.'));
   assert.equal(screen.queryByRole('button', { name: 'Retry refresh' }), null);

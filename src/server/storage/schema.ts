@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 18;
+export const CURRENT_SCHEMA_VERSION = 19;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
 export function createSchema(
   database: DatabaseSync,
-  version: 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 = CURRENT_SCHEMA_VERSION,
+  version: 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -120,6 +120,72 @@ export function createSchema(
   if (version >= 15) addKeepBackPreviousUnit(database);
   if (version >= 17) addProposalResumeOnPublish(database);
   if (version >= 18) createBillingCheckReceipts(database);
+  if (version >= 19) createInventoryReservationHistory(database);
+}
+
+export function createInventoryReservationHistory(database: DatabaseSync): void {
+  database.exec(`
+    ALTER TABLE stock_coverage ADD COLUMN reservation_generation INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE inventory_reservation_checks (
+      company_id TEXT PRIMARY KEY REFERENCES stock_coverage(company_id) ON DELETE CASCADE,
+      attempted_at TEXT NOT NULL CHECK (julianday(attempted_at) IS NOT NULL),
+      issue TEXT
+    ) STRICT;
+    CREATE TABLE inventory_reservation_items (
+      company_id TEXT NOT NULL REFERENCES stock_coverage(company_id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+      attempted_at TEXT NOT NULL CHECK (julianday(attempted_at) IS NOT NULL),
+      issue TEXT,
+      verified_at TEXT CHECK (julianday(verified_at) IS NOT NULL OR verified_at IS NULL),
+      observation TEXT CHECK (observation IS NULL OR
+        (json_valid(observation) AND json_extract(observation, '$.checkedAt') IS verified_at)),
+      CHECK ((verified_at IS NULL) = (observation IS NULL)),
+      PRIMARY KEY (company_id, item_id)
+    ) STRICT;
+    CREATE TRIGGER clear_reservations_on_scope_change
+      AFTER UPDATE OF reservation_generation ON stock_coverage
+      WHEN OLD.reservation_generation <> NEW.reservation_generation BEGIN
+        DELETE FROM inventory_reservation_checks WHERE company_id = NEW.company_id;
+        DELETE FROM inventory_reservation_items WHERE company_id = NEW.company_id;
+      END;
+    CREATE TRIGGER change_reservation_scope_on_baseline
+      AFTER UPDATE OF from_at, signature ON stock_coverage
+      WHEN OLD.from_at <> NEW.from_at OR OLD.signature <> NEW.signature BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id = NEW.company_id;
+      END;
+    CREATE TRIGGER change_reservation_scope_on_tally_address
+      AFTER UPDATE OF tally_url ON settings WHEN OLD.tally_url <> NEW.tally_url BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id IN (SELECT id FROM companies WHERE source = 'tally');
+      END;
+    CREATE TRIGGER change_reservation_scope_on_seller
+      AFTER UPDATE OF seller_id ON marketplace_accounts WHEN OLD.seller_id IS NOT NEW.seller_id BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id IN (SELECT company_id FROM billing_rules WHERE account_id = NEW.account_id);
+      END;
+    CREATE TRIGGER change_reservation_scope_on_seller_removal
+      AFTER DELETE ON marketplace_accounts BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id IN (SELECT company_id FROM billing_rules WHERE account_id = OLD.account_id);
+      END;
+    CREATE TRIGGER change_reservation_scope_on_participating_seller
+      AFTER INSERT ON billing_rules BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id = NEW.company_id;
+      END;
+    CREATE TRIGGER change_reservation_scope_on_billing_rule
+      AFTER UPDATE OF ledger_id, field, reference ON billing_rules
+      WHEN OLD.ledger_id <> NEW.ledger_id OR OLD.field <> NEW.field OR OLD.reference <> NEW.reference BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id = NEW.company_id;
+      END;
+    CREATE TRIGGER change_reservation_scope_on_removed_rule
+      AFTER DELETE ON billing_rules BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id = OLD.company_id;
+      END;
+  `);
 }
 
 export function createBillingCheckReceipts(database: DatabaseSync): void {

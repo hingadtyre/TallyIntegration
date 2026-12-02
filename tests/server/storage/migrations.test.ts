@@ -82,6 +82,21 @@ test('schema 17 upgrades without inventing a previous successful billing check',
   );
 });
 
+test('schema 18 upgrades with empty reservation history and keeps its versioned safety copy', (t) => {
+  const f = fixture(t);
+  const state = legacyState(f.directory);
+  queryFile(f.file, (db) => {
+    createSchema(db, 18);
+    db.exec('PRAGMA user_version = 18');
+    writeSnapshot(db, state);
+  });
+  const store = f.open();
+  assert.ok(store.migrationBackupPath);
+  assert.deepEqual(store.read(), state);
+  assert.deepEqual(store.readInventoryReservations(), {});
+  assert.equal(inspectPilotBackup(store.migrationBackupPath, 'demo').schemaVersion, 18);
+});
+
 test('legacy migration preserves policies, drafts, identities and history with a verified safety copy', (t) => {
   const f = fixture(t);
   const original = legacyState(f.directory);

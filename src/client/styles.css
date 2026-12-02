@@ -967,6 +967,7 @@ small {
   padding-block: 2px;
 }
 .reservation-popover small {
+  display: block;
   color: var(--muted);
 }
 
@@ -3394,6 +3395,10 @@ small {
   font-size: var(--font-body);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+.keep-back-balance small {
+  display: block;
+  margin-top: 3px;
 }
 .keep-back-edit-details {
   grid-column: 1 / -1;
