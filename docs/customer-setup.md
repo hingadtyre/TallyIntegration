@@ -120,6 +120,8 @@ Credentials are protected for the current Windows user outside the database and 
 
 The four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check.
 
+Mapped listings start expanded beneath their Tally stock items. Choose **Collapse all** to see just the stock items in the current view. If any are collapsed, **Expand all** shows their matching listings again. You can also use the arrow beside one item. Stockbridge keeps your listing selections and unsaved edits when you collapse rows.
+
 Search accepts words in any order across a Tally item and an individual mapped listing. For example, `145/70R12 X3` finds SKU `145/70R12_X3_2_2`. **All pack sizes** appears when a mapped listing for the selected company and seller has a saved **Set of**. If the selected size disappears after a refresh or mapping change, Inventory clears that filter. Selected listings keep priority for bulk actions, even when hidden by another view. Use **Clear selection** to act on the current filtered listings.
 
 Under each Tally item, listings appear in ascending **Set of** order. The number shown is the package count you accepted or the Tally units per sale you entered. Listings with the same number are ordered by seller SKU, then pickup location. **Unknown** sizes appear last.

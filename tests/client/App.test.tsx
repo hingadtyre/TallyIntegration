@@ -1075,6 +1075,51 @@ test('refreshing Inventory clears a removed pack size from the table and bulk ac
   assert.ok(screen.getByText('2 filtered listings'));
 });
 
+test('Inventory expands and collapses only matching stock items, preserving selection and unsaved quantities', async (t) => {
+  const state = initialState('demo', 'unused');
+  const [ceat, mrf, , unmapped] = state.items;
+  const listing = state.listings[0];
+  t.mock.method(globalThis, 'fetch', async () => response(state));
+  render(<App />);
+
+  const table = within(await screen.findByRole('region', { name: 'Inventory table' }));
+  const button = (name: string) => table.getByRole('button', { name });
+  const filter = (value: string) =>
+    fireEvent.change(table.getByLabelText('Search stock items and listings'), {
+      target: { value },
+    });
+  const select = () =>
+    table.getByRole<HTMLInputElement>('checkbox', { name: 'Select ' + listing.sku });
+  const quantity = { name: 'Proposed stock for ' + listing.sku };
+
+  fireEvent.click(select());
+  fireEvent.change(table.getByRole('spinbutton', quantity), { target: { value: '3' } });
+  fireEvent.click(button('Collapse all'));
+  assert.ok(button('Expand ' + ceat.name));
+  assert.ok(button('Expand ' + mrf.name));
+  assert.equal(table.queryByRole('spinbutton', quantity), null);
+  assert.ok(button('Show unsaved edits'));
+
+  filter(ceat.brand);
+  fireEvent.click(button('Expand all'));
+  assert.equal(table.getByRole<HTMLInputElement>('spinbutton', quantity).value, '3');
+  assert.equal(select().checked, true);
+  filter('');
+  assert.ok(button('Collapse ' + ceat.name));
+  assert.ok(button('Expand ' + mrf.name));
+  fireEvent.click(button('Expand all'));
+  assert.ok(button('Collapse ' + mrf.name));
+
+  filter(ceat.brand);
+  fireEvent.click(button('Collapse all'));
+  filter('');
+  assert.ok(button('Expand ' + ceat.name));
+  assert.ok(button('Collapse ' + mrf.name));
+  filter(unmapped.name);
+  assert.ok(table.getByText(unmapped.name));
+  assert.equal(table.queryByRole('button', { name: /^(Collapse|Expand) all$/ }), null);
+});
+
 test('a search with no matches disables bulk actions and can reset to all company listings', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => response(initialState('demo', 'unused')));
   render(<App />);
@@ -1083,6 +1128,7 @@ test('a search with no matches disables bulk actions and can reset to all compan
     target: { value: 'absent-stock' },
   });
   assert.ok(screen.getByRole('heading', { name: 'No matching items' }));
+  assert.equal(screen.queryByRole('button', { name: /^(Collapse|Expand) all$/ }), null);
   assert.equal(
     (screen.getByRole('button', { name: 'Calculate' }) as HTMLButtonElement).disabled,
     true,

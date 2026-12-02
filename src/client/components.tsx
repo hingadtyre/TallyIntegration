@@ -12,6 +12,8 @@ export type IconName =
   | 'search'
   | 'edit'
   | 'chevron'
+  | 'chevrons-up'
+  | 'chevrons-down'
   | 'plus'
   | 'check'
   | 'close'
@@ -71,6 +73,8 @@ const iconPaths: Record<IconName, ReactNode> = {
     </>
   ),
   chevron: <path d="m8 4 8 8-8 8" />,
+  'chevrons-up': <path d="m6 13 6-6 6 6m-12 5 6-6 6 6" />,
+  'chevrons-down': <path d="m6 6 6 6 6-6m-12 5 6 6 6-6" />,
   edit: <path d="m14.5 5.5 4 4M4 20l4.5-1 12-12-3.5-3.5-12 12L4 20Z" />,
   plus: <path d="M12 5v14M5 12h14" />,
   check: <path d="m5 12 4 4L19 6" />,

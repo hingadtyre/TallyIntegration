@@ -690,6 +690,11 @@ small {
   flex-wrap: wrap;
 }
 
+.inventory-disclosure-all {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+
 .search-input {
   display: flex;
   align-items: center;
@@ -3900,6 +3905,11 @@ small {
     width: 100%;
     min-width: 0;
     padding-right: 4px;
+  }
+  .inventory-panel .filters .inventory-disclosure-all {
+    grid-column: 2;
+    justify-self: end;
+    min-height: 36px;
   }
 }
 .guide-topic {

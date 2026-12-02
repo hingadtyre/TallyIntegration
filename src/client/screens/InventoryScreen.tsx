@@ -61,7 +61,7 @@ export function InventoryScreen({
   const [dirtyListings, setDirtyListings] = useState<string[]>([]);
   const hasUnsaved = dirtyListings.length > 0;
   useEffect(() => onUnsavedChange(hasUnsaved), [hasUnsaved, onUnsavedChange]);
-  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [collapsed, setCollapsed] = useState(() => new Set<string>());
   // Discard rotates the publish ID while keeping the same dialog and its remaining confirmations.
   const [review, setReview] = useState<{ openedId: string; value: Review } | null>(null);
   const [automationReview, setAutomationReview] = useState<{
@@ -190,6 +190,10 @@ export function InventoryScreen({
       (!accountId || listing.accountId === accountId),
   );
   const lowStock = companyItems.filter(isLowStock).length;
+  const expandableItemIds = groups
+    .filter(({ listings }) => listings.length > 0)
+    .map(({ item }) => item.id);
+  const allExpanded = expandableItemIds.every((id) => !collapsed.has(id));
   const visibleIds = groups.flatMap((group) => group.listings.map((listing) => listing.id));
   const visibleListings = new Set(visibleIds);
   const visibleItems = new Set(groups.map((group) => group.item.id));
@@ -205,7 +209,7 @@ export function InventoryScreen({
     if (!item) continue;
     if (
       !visibleItems.has(item.id) ||
-      (listing && (!visibleListings.has(id) || collapsed.includes(item.id)))
+      (listing && (!visibleListings.has(id) || collapsed.has(item.id)))
     ) {
       hiddenEdits.add(item.id);
       const group = mountedGroups.get(item.id);
@@ -267,6 +271,16 @@ export function InventoryScreen({
     );
     if (listing.paused && result.ok) setLastCalculation(null);
     return result.ok;
+  }
+  function setItemsExpanded(itemIds: Iterable<string>, expanded: boolean) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      for (const id of itemIds) {
+        if (expanded) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
   }
   function toggleSelection(id: string) {
     setSelected((current) =>
@@ -493,7 +507,7 @@ export function InventoryScreen({
                     setBrand('');
                     setPack('');
                     setView('all');
-                    setCollapsed((items) => items.filter((id) => !hiddenEdits.has(id)));
+                    setItemsExpanded(hiddenEdits, true);
                   });
                   edit?.focus();
                 }}
@@ -610,6 +624,18 @@ export function InventoryScreen({
               Clear filters
             </button>
           )}
+          {expandableItemIds.length > 0 && (
+            <button
+              type="button"
+              className="button secondary compact inventory-disclosure-all"
+              aria-controls="inventory-stock-items"
+              title="Show or hide listings for the filtered stock items"
+              onClick={() => setItemsExpanded(expandableItemIds, !allExpanded)}
+            >
+              <Icon name={allExpanded ? 'chevrons-up' : 'chevrons-down'} />
+              {allExpanded ? 'Collapse all' : 'Expand all'}
+            </button>
+          )}
         </div>
         <div className="scope-bar">
           <div>
@@ -706,7 +732,7 @@ export function InventoryScreen({
         ) : null}
         {mountedGroups.size > 0 && (
           <div className="table-scroll" hidden={!groups.length}>
-            <table ref={tableRef} className="inventory-table">
+            <table ref={tableRef} id="inventory-stock-items" className="inventory-table">
               <thead>
                 <tr>
                   <th className="select-column">
@@ -739,7 +765,7 @@ export function InventoryScreen({
                     visibleItem={visibleItems.has(item.id)}
                     visibleListings={visibleListings}
                     dirtyListings={dirtyListings}
-                    collapsed={collapsed.includes(item.id)}
+                    collapsed={collapsed.has(item.id)}
                     selected={selected}
                     proposals={proposals}
                     reviewDraftIds={reviewDraftIds}
@@ -762,13 +788,7 @@ export function InventoryScreen({
                       if (result.ok) setLastCalculation(null);
                       return result;
                     }}
-                    onToggleCollapse={() =>
-                      setCollapsed((current) =>
-                        current.includes(item.id)
-                          ? current.filter((id) => id !== item.id)
-                          : [...current, item.id],
-                      )
-                    }
+                    onToggleCollapse={() => setItemsExpanded([item.id], collapsed.has(item.id))}
                     onSelect={toggleSelection}
                     onMap={() => setMapping({ item })}
                     onEditPack={(listing) => setMapping({ item, listingId: listing.id })}

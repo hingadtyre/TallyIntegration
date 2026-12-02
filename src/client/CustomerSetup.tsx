@@ -147,6 +147,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Choose Tally stock items to see all items. You can search with words from the item name,
           listing title or SKU in any order. The brand filter appears when the company has saved
           brands. The pack size filter appears when a mapped listing for this seller has a Set of.
+          Use Collapse all to hide the mapped listings in your filtered view, or Expand all to show
+          them again.
         </p>
         <p>
           Calculate fills the selected listings with fresh quantities based on Tally stock,
