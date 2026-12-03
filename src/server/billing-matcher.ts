@@ -142,7 +142,7 @@ function voucherMentions(bill: TallySalesBill, id: string) {
   );
 }
 
-function refersTo(bill: TallySalesBill, order: FlipkartBillingOrder) {
+export function refersTo(bill: TallySalesBill, order: FlipkartBillingOrder) {
   return [
     order.orderId,
     order.orderItemId,
@@ -181,7 +181,7 @@ function sameOrderIdentity(left: FlipkartBillingOrder, right: FlipkartBillingOrd
   );
 }
 
-function validSplitQuantities(order: FlipkartBillingOrder) {
+export function validSplitQuantities(order: FlipkartBillingOrder) {
   const parts = order.shipments;
   return (
     !parts ||
@@ -482,8 +482,10 @@ export function matchBills(
   links: Map<string, Map<string, BillingLink>>;
   voucherMatches: VoucherMatch[];
   unverifiedBillItems: Set<string>;
+  lifecycleHolds: Map<string, number>;
 } {
   const rows: BillingRow[] = [];
+  const lifecycleHolds = new Map<string, number>();
   const voucherMatches: VoucherMatch[] = [];
   const voucherOrders: VoucherOrder[] = [];
   const links = new Map<string, Map<string, BillingLink>>();
@@ -680,6 +682,40 @@ export function matchBills(
       row.status = 'review';
       row.reason =
         'This order item’s sale status or identity needs verification. Refresh after checking the order.';
+      // Stock can hold the full mapped quantity while billing still needs the status.
+      // A disputed identity, bill or shipment allocation requires its own reconciliation.
+      if (
+        !order.shipments &&
+        !isBillEligible(order) &&
+        !order.stockIdentityConflict &&
+        (!recorded || (!recorded.stockIdentityConflict && sameOrderIdentity(order, recorded))) &&
+        !prior &&
+        !assignmentsByShipmentOrder.has(order.orderItemId) &&
+        !missingInvoice &&
+        !evidence.uncheckedVoucherOrders?.has(order.orderItemId)
+      ) {
+        const units = mappedUnits(order, mapping);
+        const referenced = evidence.bills.filter(
+          (bill) =>
+            bill.date >= saleDay(order.orderDate) &&
+            refersTo(bill, order) &&
+            bill.lines.some((line) => line.itemExternalId === item.externalId),
+        );
+        if (
+          units !== null &&
+          referenced.length <= 1 &&
+          referenced.every((bill) => {
+            const lines = bill.lines.filter((line) => line.itemExternalId === item.externalId);
+            return (
+              lines.length === 1 &&
+              lines[0].unit === item.unit &&
+              lines[0].quantity === units &&
+              !used.has(billItemKey(bill.externalId, item.externalId))
+            );
+          })
+        )
+          lifecycleHolds.set(order.orderItemId, units);
+      }
       continue;
     }
     const units = mappedUnits(order, mapping);
@@ -973,6 +1009,7 @@ export function matchBills(
         );
       let billedQuantity = 0;
       let outstandingUnits = 0;
+      let uncertainStatus = false;
       row.bill = null;
       for (const [index, part] of parts.entries()) {
         const current = shipmentOrder(order, part);
@@ -1061,22 +1098,21 @@ export function matchBills(
           }
         }
         if (!progress[index].bill) {
-          if (
-            savedPart ||
-            part.invoiceLookup === 'failed' ||
+          if (savedPart || part.invoiceLookup === 'failed') disputed = true;
+          const needsStatus =
             !isBillEligible(current) ||
+            (hasUnverifiedCourierReturn(current) && !isVerifiedSale(current)) ||
             knownParts.some(
               (observed) =>
                 observed.stockShipmentId === part.shipmentId &&
                 conflictingBillStatus(current, observed),
-            ) ||
-            (hasUnverifiedCourierReturn(current) && !isVerifiedSale(current))
-          )
-            disputed = true;
+            );
+          if (needsStatus) uncertainStatus = true;
           const accounted =
             isVerifiedReturn(current) &&
             evidence.accountedShipments?.get(order.orderItemId)?.has(part.shipmentId);
-          if (!isVerifiedCancellation(current) && !accounted) outstandingUnits += subtotal;
+          if (needsStatus || (!isVerifiedCancellation(current) && !accounted))
+            outstandingUnits += subtotal;
         }
       }
       // A referenced, unallocated voucher may already have deducted stock. Confirm its shipment
@@ -1089,10 +1125,11 @@ export function matchBills(
           (part) =>
             !shipmentAssignments.some((link) => link.shipmentId === part.shipmentId) && !part.bill,
         );
-      if (disputed) {
+      if (disputed || uncertainStatus) {
         row.status = 'review';
         row.reason =
           'Reconcile the shipment quantities and Tally vouchers before using this stock deduction.';
+        if (!disputed) lifecycleHolds.set(order.orderItemId, outstandingUnits);
       } else {
         row.remainingBaseUnits = outstandingUnits;
         row.status = billedQuantity === order.quantity ? 'matched' : 'unmatched';
@@ -1257,5 +1294,6 @@ export function matchBills(
     links: new Map([...links].filter(([orderItemId]) => requestedOrders.has(orderItemId))),
     voucherMatches,
     unverifiedBillItems,
+    lifecycleHolds,
   };
 }

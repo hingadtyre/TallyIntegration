@@ -3,7 +3,13 @@ import { draftStockLimitIssue } from '../shared/marketplace-contracts.js';
 import { startTrackingMessage } from '../shared/stock-coverage.js';
 import { recordActivity } from './activity.js';
 import type { MarketplaceService } from './marketplace-service.js';
-import { desiredStock, isStaleProposal, prepareProposal, requireStockSource } from './proposals.js';
+import {
+  desiredStock,
+  isStaleProposal,
+  needsStockEvidence,
+  prepareProposal,
+  requireStockSource,
+} from './proposals.js';
 import type { Store } from './store.js';
 import { InputError } from './validation.js';
 
@@ -38,8 +44,7 @@ export async function checkCalculationStock(
     try {
       // Explicit Calculate also refreshes the item's displayed reservations when Tally
       // alone already proves zero packs. A background zero needs no extra source read.
-      if (desiredStock(state, listing) === 0 && !listing.orderProposalPending && !explicit)
-        continue;
+      if (!needsStockEvidence(state, listing) && !explicit) continue;
     } catch (error) {
       if (error instanceof InputError) continue;
       throw error;
@@ -59,7 +64,7 @@ function calculationAvailability(state: Snapshot, listing: Listing, sources?: It
     if (listing.orderProposalPending) throw new InputError(startTrackingMessage, 409);
     return undefined;
   }
-  if (!listing.orderProposalPending && desiredStock(state, listing) === 0) return undefined;
+  if (!needsStockEvidence(state, listing)) return undefined;
   const source = sources.get(listing.itemId!);
   if (source instanceof InputError) throw source;
   if (!source) throw new InputError('The available stock changed. Calculate again.', 409);

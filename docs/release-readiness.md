@@ -4,6 +4,10 @@
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
 
+## Inventory during a failed stock or order check on 3 December 2026
+
+Local seller and Tally fixtures cover using a saved four-tyre reservation after an offline sale, combining reservations from two sellers during a partial refresh, and releasing billed units once. They also cover the minimum-five and Advertise 100 settings and an unchanged fallback calculation after a marketplace sale. Customer acceptance requires checking the source times, published pickup quantities and matching bill against the seller's installation. [Fallback decision and examples](adr/0010-reuse-stock-inputs-after-a-failed-refresh.md)
+
 ## Split shipments and Tally bills on 3 December 2026
 
 A read-only check of the affected seller and tracking period found six Standard order items and zero in the other four fulfilment types. Both the order-matching and stock readers counted the split item once with two units. The exact order lookup showed both one-unit shipments. Seller Hub displayed the two shipments as separate rows. [Flipkart validation](integration/flipkart-validation.md)

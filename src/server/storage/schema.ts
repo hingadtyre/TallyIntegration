@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 22;
+export const CURRENT_SCHEMA_VERSION = 23;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -23,7 +23,8 @@ export function createSchema(
     | 19
     | 20
     | 21
-    | 22 = CURRENT_SCHEMA_VERSION,
+    | 22
+    | 23 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -140,6 +141,41 @@ export function createSchema(
   if (version >= 19) createInventoryReservationHistory(database);
   if (version >= 20) addRefreshStatus(database);
   if (version >= 21) addTyreAdvertise100(database);
+  if (version >= 23) createReservationInputs(database);
+}
+
+export function createReservationInputs(database: DatabaseSync): void {
+  database.exec(`
+    ALTER TABLE listing_pack_settings ADD COLUMN fallback_sync_quantity INTEGER
+      CHECK (fallback_sync_quantity >= 0);
+    CREATE TABLE reservation_inputs (
+      company_id TEXT NOT NULL REFERENCES stock_coverage(company_id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL,
+      checked_at TEXT NOT NULL CHECK (julianday(checked_at) IS NOT NULL),
+      invalidated INTEGER NOT NULL DEFAULT 0 CHECK (invalidated IN (0, 1)),
+      unit TEXT NOT NULL,
+      units INTEGER NOT NULL CHECK (units >= 0),
+      orders TEXT CHECK (orders IS NULL OR (json_valid(orders) AND json_type(orders) = 'object')),
+      PRIMARY KEY (company_id, item_id, account_id),
+      FOREIGN KEY (company_id, account_id) REFERENCES billing_rules(company_id, account_id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TRIGGER clear_reservation_inputs_on_scope_change
+      AFTER UPDATE OF reservation_generation ON stock_coverage
+      WHEN OLD.reservation_generation <> NEW.reservation_generation BEGIN
+        DELETE FROM reservation_inputs WHERE company_id = NEW.company_id;
+      END;
+    -- Before schema 23 a saved item observation required a successful check of all
+    -- participating sellers. Only sellers with a positive reservation appeared in bySeller.
+    INSERT INTO reservation_inputs(company_id, item_id, account_id, checked_at, unit, units)
+    SELECT h.company_id, h.item_id, r.account_id, h.verified_at, i.unit,
+      COALESCE((SELECT json_extract(s.value, '$.units')
+        FROM json_each(h.observation, '$.bySeller') s
+        WHERE json_extract(s.value, '$.accountId') = r.account_id), 0)
+    FROM inventory_reservation_items h JOIN billing_rules r ON r.company_id = h.company_id
+      JOIN stock_items i ON i.id = h.item_id AND i.company_id = h.company_id
+    WHERE h.observation IS NOT NULL AND json_extract(h.observation, '$.unit') = i.unit;
+  `);
 }
 
 export function addTyreAdvertise100(database: DatabaseSync): void {

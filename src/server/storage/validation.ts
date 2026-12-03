@@ -192,6 +192,10 @@ function listing(
     ...(row.orderSyncPending != null && {
       orderSyncPending: string(row.orderSyncPending, `${field}.orderSyncPending`),
     }),
+    ...(version >= 23 &&
+      row.fallbackSyncQuantity != null && {
+        fallbackSyncQuantity: integer(row.fallbackSyncQuantity, `${field}.fallbackSyncQuantity`),
+      }),
     ...(row.proposalIssue != null && {
       proposalIssue: string(row.proposalIssue, `${field}.proposalIssue`),
     }),

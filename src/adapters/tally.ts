@@ -1,6 +1,9 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { saleDay } from '../domain/sale-day.js';
 
+/** The response identified conflicting records or a different stock source. */
+export class TallyIdentityError extends Error {}
+
 export interface TallyCompany {
   externalId: string;
   name: string;
@@ -336,7 +339,7 @@ export class TallyClient {
       new Set(companies.map((company) => company.externalId)).size !== companies.length ||
       new Set(companies.map((company) => company.name)).size !== companies.length
     ) {
-      throw new Error(
+      throw new TallyIdentityError(
         'Tally returned duplicate company identities; choose an unambiguous loaded company.',
       );
     }
@@ -345,7 +348,7 @@ export class TallyClient {
 
   private async ensureCompany(company: TallyCompany): Promise<void> {
     if (!company.externalId.trim() || !company.name.trim())
-      throw new Error('A verified Tally company is required.');
+      throw new TallyIdentityError('A verified Tally company is required.');
     const companies = await this.listCompanies();
     if (
       !companies.some(
@@ -353,7 +356,7 @@ export class TallyClient {
           candidate.externalId === company.externalId && candidate.name === company.name,
       )
     ) {
-      throw new Error(
+      throw new TallyIdentityError(
         'The selected Tally company identity changed or is no longer loaded. Refresh companies before importing stock.',
       );
     }
@@ -385,7 +388,9 @@ export class TallyClient {
     );
     const items = records(document, 'STOCKITEM').map((row) => {
       if (required(row.STOCKBRIDGECOMPANYGUID, 'the stock company GUID') !== company.externalId) {
-        throw new Error('Tally stock belongs to a different company; existing data was retained.');
+        throw new TallyIdentityError(
+          'Tally stock belongs to a different company; existing data was retained.',
+        );
       }
       const unit = text(row.BASEUNITS);
       return {
@@ -396,7 +401,7 @@ export class TallyClient {
       };
     });
     if (new Set(items.map((item) => item.externalId)).size !== items.length)
-      throw new Error('Tally returned duplicate stock item identities.');
+      throw new TallyIdentityError('Tally returned duplicate stock item identities.');
     return items;
   }
 
@@ -413,7 +418,7 @@ export class TallyClient {
     );
     const ledgers = records(document, 'LEDGER').map((row) => {
       if (required(row.STOCKBRIDGECOMPANYGUID, 'the ledger company GUID') !== company.externalId)
-        throw new Error('Tally returned a ledger from a different company.');
+        throw new TallyIdentityError('Tally returned a ledger from a different company.');
       return {
         externalId: required(row.GUID, 'a ledger GUID'),
         name: required(row.NAME ?? row['@_NAME'], 'a ledger name'),
@@ -423,7 +428,7 @@ export class TallyClient {
       new Set(ledgers.map((row) => row.externalId)).size !== ledgers.length ||
       new Set(ledgers.map((row) => row.name)).size !== ledgers.length
     )
-      throw new Error('Tally returned duplicate ledger identities.');
+      throw new TallyIdentityError('Tally returned duplicate ledger identities.');
     return ledgers;
   }
 
@@ -438,11 +443,11 @@ export class TallyClient {
     if (from > to) throw new Error('The billing end date must follow the start date.');
     await this.ensureCompany(company);
     const ledger = (await this.ledgerMasters(company)).find((row) => row.externalId === ledgerId);
-    if (!ledger) throw new Error('The selected Tally ledger is no longer available.');
+    if (!ledger) throw new TallyIdentityError('The selected Tally ledger is no longer available.');
     const stock = await this.stockMasters(company, false);
     const items = new Map(stock.map((item) => [item.name, item]));
     if (items.size !== stock.length)
-      throw new Error('Stock item names are ambiguous in this company.');
+      throw new TallyIdentityError('Stock item names are ambiguous in this company.');
     const fields = [
       'GUID',
       'Date',
@@ -477,9 +482,9 @@ export class TallyClient {
         required(row.STOCKBRIDGECOMPANYGUID, 'the voucher company GUID') !== company.externalId ||
         required(row.STOCKBRIDGELEDGERGUID, 'the voucher ledger GUID') !== ledgerId
       )
-        throw new Error('The voucher belongs to a different Tally company or ledger.');
+        throw new TallyIdentityError('The voucher belongs to a different Tally company or ledger.');
       const id = required(row.GUID, 'a voucher GUID');
-      if (ids.has(id)) throw new Error('Tally returned duplicate voucher identities.');
+      if (ids.has(id)) throw new TallyIdentityError('Tally returned duplicate voucher identities.');
       ids.add(id);
       const bill = salesBill(row, ledger.name, items);
       if (bill && bill.date >= fromDate && bill.date <= toDate) bills.push(bill);

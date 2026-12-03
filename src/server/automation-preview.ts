@@ -65,7 +65,7 @@ export function checkAutomationDestination(
   item: StockItem,
   purpose: 'preview' | 'ongoing' = 'preview',
 ): MarketplaceListing {
-  requireStockSource(state, listing, item);
+  requireStockSource(state, listing, item, purpose === 'ongoing');
   if (state.mode === 'live' && listing.sourceScope !== 'company')
     waiting('Confirm which Tally stock supplies this location.');
   if (!sellerVerified) waiting('Refresh the seller account to verify its identity.');

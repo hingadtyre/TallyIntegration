@@ -119,7 +119,7 @@ function trackedOrders(
       : expanded?.stockOrders.has(order.orderItemId);
     const billingOnly =
       expanded &&
-      result.status === 'reserved' &&
+      (result.status === 'reserved' || result.reviewHoldUnits !== undefined) &&
       (!expanded.stockOrders.has(order.orderItemId) ||
         !mappedSaleItem(ctx, accountId, order) ||
         !stockGroup);
@@ -167,7 +167,7 @@ function trackedOrders(
     const knownQuantity =
       !!item &&
       mappedUnits(order, mappedSaleListing(ctx, accountId, order, 'billing') ?? undefined) !== null;
-    const reservedUnits = result.remainingBaseUnits ?? result.baseUnits;
+    const reservedUnits = result.reviewHoldUnits ?? result.remainingBaseUnits ?? result.baseUnits;
     const canFindBill =
       checked &&
       !expanded?.check.billingIssue &&
@@ -195,7 +195,7 @@ function trackedOrders(
         !billingOnly &&
         !uncheckedClaim &&
         !(itemId && expanded?.uncheckedItems.has(itemId)) &&
-        result.status === 'reserved' &&
+        (result.status === 'reserved' || result.reviewHoldUnits !== undefined) &&
         item &&
         reservedUnits && { reserved: { quantity: reservedUnits, unit: item.unit } }),
       ...(returnReceipt && { returnReceipt }),
@@ -212,7 +212,12 @@ function trackedOrders(
             purpose: stockMapping ? 'stock' : 'billing',
           },
         }),
-      status: !checked || uncheckedClaim ? 'review' : billingOnly ? 'unmatched' : result.status,
+      status:
+        !checked || uncheckedClaim || result.status === 'review'
+          ? 'review'
+          : billingOnly
+            ? 'unmatched'
+            : result.status,
       reason:
         tallyIssue ??
         (!checked
@@ -226,7 +231,9 @@ function trackedOrders(
                 : result.status === 'unmapped' && !isVerifiedSale(order)
                   ? 'Verify the sale status and listing identity in the seller account before mapping this order.'
                   : billingOnly
-                    ? 'No verified Tally bill was found for this sale.'
+                    ? result.status === 'review'
+                      ? 'Verify the sale, return or cancellation status for this order.'
+                      : 'No verified Tally bill was found for this sale.'
                     : expanded && result.status === 'cancelled'
                       ? 'The marketplace confirmed this order was cancelled before dispatch.'
                       : result.reason),

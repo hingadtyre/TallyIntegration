@@ -141,6 +141,9 @@ export function checkedOrder(
       (order.postDispatchWithoutCourierReturn !== true ||
         (!order.stockShipmentId && !order.shipments))) ||
     (order.stockSyncQueued !== undefined && order.stockSyncQueued !== true) ||
+    (order.firstStockObservedAt !== undefined &&
+      (typeof order.firstStockObservedAt !== 'string' ||
+        !Number.isFinite(Date.parse(order.firstStockObservedAt)))) ||
     (order.firstSeenUnmapped !== undefined && order.firstSeenUnmapped !== true) ||
     (order.stockIdentityConflict !== undefined && order.stockIdentityConflict !== true) ||
     ('stockDispatchObserved' in order && order.stockDispatchObserved !== true) ||

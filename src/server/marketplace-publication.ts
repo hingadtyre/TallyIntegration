@@ -59,9 +59,11 @@ type PendingStockSync = {
   itemVersion: number;
   tallyPending: boolean;
   orderPending?: string | null;
+  fallbackQuantity?: number;
 };
 type PublicationEvidence = {
   available?: number;
+  fallbackTarget?: number;
   verify: () => void;
   keepBack?: Awaited<ReturnType<typeof checkManualKeepBack>>;
   /** A second, seller-verified detail read whose only missing field was stock. */
@@ -306,7 +308,12 @@ export class MarketplacePublication {
             (target.listing.packSource !== 'packages' ||
               listing.packageCount === target.listing.packSize)
           ) {
-            activateInventoryIntent(state, resume.intent, target.listing);
+            activateInventoryIntent(
+              state,
+              resume.intent,
+              target.listing,
+              resume.evidence?.fallbackTarget,
+            );
             resumed = true;
           }
         } catch (error) {
@@ -364,6 +371,8 @@ export class MarketplacePublication {
             row.syncPendingItemVersion = item.version;
           if (work.orderPending && row.orderSyncPending == null)
             row.orderSyncPending = work.orderPending;
+          if (work.fallbackQuantity === undefined) delete row.fallbackSyncQuantity;
+          else row.fallbackSyncQuantity = work.fallbackQuantity;
         }
       }
       recordActivity(
@@ -444,7 +453,8 @@ export class MarketplacePublication {
           409,
         );
     };
-    if (intent && !intent.draft && !intent.orderOnly) checkBackoff();
+    const reduceOnly = !!(intent?.orderOnly || intent?.reduceOnly);
+    if (intent && !intent.draft && !reduceOnly) checkBackoff();
     // Check orders and bills first. The final remote stock read must still catch
     // a sale that arrived while the seller's keep-back was being checked.
     const manualPositive =
@@ -489,7 +499,7 @@ export class MarketplacePublication {
           );
         }
         if (
-          (!intent.orderOnly && target.quantity !== edit.quantity) ||
+          (!reduceOnly && target.quantity !== edit.quantity) ||
           target.listing.location !== edit.locationId
         )
           throw new InputError('The stock target changed. Review the new calculation.', 409);
@@ -507,7 +517,7 @@ export class MarketplacePublication {
         token !== null &&
         !!evidence?.stockRecheck &&
         !target.listing.paused &&
-        !intent.orderOnly &&
+        !reduceOnly &&
         !intent.trial &&
         (!intent.draft ||
           (!!intent.calculatedReview && !intent.draft.edited && !intent.draft.resumeOnPublish));
@@ -559,7 +569,7 @@ export class MarketplacePublication {
           : cached.quantity === null &&
             (reviewedQuantity == null || reviewedQuantity === current.quantity))
       );
-      if (intent.orderOnly) {
+      if (reduceOnly) {
         edit.quantity = target.quantity;
         // A read may turn the update into a no-op or change the quantity that
         // would actually be sent. Apply backoff only to that final write.
@@ -569,7 +579,7 @@ export class MarketplacePublication {
     // Verified order-triggered updates can only lower the fresh remote quantity.
     // A sale changing the current stock is expected; a changed destination is not.
     const orderStockDrift =
-      intent?.orderOnly &&
+      reduceOnly &&
       edit.kind === 'stock' &&
       listing.locations.find((loc) => loc.id === edit.locationId)?.status ===
         before.locations.find((loc) => loc.id === edit.locationId)?.status;
@@ -682,7 +692,9 @@ export class MarketplacePublication {
               const tallyVersion = row.syncPendingItemVersion;
               const itemVersion =
                 tallyVersion ??
-                (row.orderSyncPending
+                (row.orderSyncPending ||
+                row.fallbackSyncQuantity !== undefined ||
+                evidence?.fallbackTarget !== undefined
                   ? state.items.find((item) => item.id === row.itemId)?.version
                   : null);
               return itemVersion == null
@@ -693,6 +705,7 @@ export class MarketplacePublication {
                       itemVersion,
                       tallyPending: tallyVersion != null,
                       orderPending: row.orderSyncPending,
+                      fallbackQuantity: row.fallbackSyncQuantity,
                     },
                   ];
             })
@@ -736,7 +749,8 @@ export class MarketplacePublication {
         const matched = matchesEdit(before, edit);
         // A resumable draft and its pause stay in place across the remote write,
         // including timeouts and restarts. A fresh confirmation consumes both.
-        if (!resume || matched) activateInventoryIntent(state, intent, target.listing);
+        if (!resume || matched)
+          activateInventoryIntent(state, intent, target.listing, evidence?.fallbackTarget);
         if (matched) {
           if (intent.orderOnly || intent.trial || !sameBaseline(latest, before, edit)) {
             const updated = { ...before, version: latest.version + 1 };
@@ -754,6 +768,7 @@ export class MarketplacePublication {
       } else {
         validateStockPolicy(state, latest, edit);
         for (const row of destinations) {
+          delete row.fallbackSyncQuantity;
           row.syncPendingItemVersion = null;
           row.orderSyncPending = null;
           if (row.itemId !== null) {
@@ -787,12 +802,13 @@ export class MarketplacePublication {
         intent ? 'inventory-publish' : 'marketplace-apply',
         `${publicationDestination(state, change)}: ${edit.kind} update requested${edit.kind === 'stock' && edit.automation === 'pause' ? '; Tally synchronization paused' : ''}.`,
       );
-      return pending.map(({ row, itemVersion, tallyPending, orderPending }) => ({
+      return pending.map(({ row, itemVersion, tallyPending, orderPending, fallbackQuantity }) => ({
         listingId: row.id,
         listingVersion: row.version,
         itemVersion,
         tallyPending,
         orderPending,
+        fallbackQuantity,
       }));
     });
     this.recordQuantityChanges(quantityChanges);
@@ -1009,14 +1025,21 @@ export class MarketplacePublication {
       const pending: PendingStockSync[] = [];
       for (const row of policyRows(state, observed, edit.locationId)) {
         const item = state.items.find((entry) => entry.id === row.itemId);
-        if (item && (row.syncPendingItemVersion != null || row.orderSyncPending))
+        if (
+          item &&
+          (row.syncPendingItemVersion != null ||
+            row.orderSyncPending ||
+            row.fallbackSyncQuantity !== undefined)
+        )
           pending.push({
             listingId: row.id,
             listingVersion: row.version,
             itemVersion: item.version,
             tallyPending: row.syncPendingItemVersion != null,
             orderPending: row.orderSyncPending,
+            fallbackQuantity: row.fallbackSyncQuantity,
           });
+        delete row.fallbackSyncQuantity;
         row.syncPendingItemVersion = null;
         row.orderSyncPending = null;
       }

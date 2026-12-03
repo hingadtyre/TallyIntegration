@@ -198,7 +198,11 @@ test('company reads continue past a failure and a duplicate invalidates only tha
   assert.equal(duplicate.companies[0].stockIssue, undefined);
   assert.equal(duplicate.items[0].physical, 8);
   assert.equal(duplicate.companies[1].stockIssue, 'read-failed');
-  assert.deepEqual(duplicate.items[1], partial.items[1]);
+  assert.deepEqual(duplicate.items[1], {
+    ...partial.items[1],
+    observedAt: null,
+    version: partial.items[1].version + 1,
+  });
   assert.match(f.service.logs(), /Duplicate Tally stock identity/);
 
   f.source.failDiscovery = true;

@@ -150,7 +150,8 @@ export function InventoryScreen({
         )));
   function reservationStatus(itemId: string) {
     if (checkingReservations) return 'Checking reservations…';
-    const checkedAt = reservations?.items[itemId]?.checkedAt;
+    const observation = reservations?.items[itemId];
+    const checkedAt = observation?.calculatedAt ?? observation?.checkedAt;
     // A Calculate or Publish check can verify one item after a company-wide failure.
     const companyError =
       checkedAt && reservations?.attemptedAt && checkedAt > reservations.attemptedAt

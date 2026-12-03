@@ -60,6 +60,8 @@ export function ReservationDetails({
   accounts: Map<string, SellerAccount>;
 }) {
   const unit = balance.unit || 'units';
+  const sellerUnits = new Map(balance.bySeller.map((row) => [row.accountId, row.units]));
+  const sellers = balance.sources?.sellers ?? balance.bySeller;
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -155,10 +157,18 @@ export function ReservationDetails({
               {formatQuantity(balance.units)} {unit} reserved for orders
             </strong>
             <ul>
-              {balance.bySeller.map(({ accountId, units }) => (
-                <li key={accountId}>
-                  <MarketplaceSeller account={accounts.get(accountId)} />
-                  <b>{formatQuantity(units)}</b>
+              {sellers.map((seller) => (
+                <li key={seller.accountId}>
+                  <div>
+                    <MarketplaceSeller account={accounts.get(seller.accountId)} />
+                    {'checkedAt' in seller && (
+                      <>
+                        <small>Orders checked through {formatDateTime(seller.checkedAt)}</small>
+                        {seller.issue && <small>{seller.issue}</small>}
+                      </>
+                    )}
+                  </div>
+                  <b>{formatQuantity(sellerUnits.get(seller.accountId) ?? 0)}</b>
                 </li>
               ))}
             </ul>
@@ -166,7 +176,14 @@ export function ReservationDetails({
               This check used {formatQuantity(balance.physical)} {unit} in Tally,{' '}
               {formatQuantity(balance.keepBackUnits)} kept back.
             </small>
-            <small>Orders checked through {formatDateTime(balance.checkedAt)}</small>
+            {balance.sources ? (
+              <>
+                <small>Tally stock observed {formatDateTime(balance.sources.tallyAt)}</small>
+                {balance.sources.tallyIssue && <small>{balance.sources.tallyIssue}</small>}
+              </>
+            ) : (
+              <small>Orders checked through {formatDateTime(balance.checkedAt)}</small>
+            )}
           </div>,
           document.body,
         )}

@@ -100,6 +100,8 @@ function draftReviewProblem(
           draft,
         },
         destination,
+        undefined,
+        'review',
       );
     } else {
       requireStockSource(state, listing);
@@ -113,22 +115,31 @@ function draftReviewProblem(
 
 function describeStockPass(pass: StockPass) {
   const messages = [];
-  if (pass.orderFailures) messages.push('Marketplace order check incomplete. See Activity.');
+  if (pass.orderFailures || pass.reservationIssues.length)
+    messages.push('Marketplace order check incomplete. See Activity.');
   else if (pass.ordersChecked) messages.push('Checked marketplace orders for stock reservations.');
   else messages.push('Order tracking for stock is off.');
   messages.push(...new Set(pass.reservationIssues));
 
   const rows = [...pass.updates.values()];
   const confirmed = rows.filter((row) => row.status === 'confirmed').length;
-  const unchanged = rows.filter((row) => row.status === 'unchanged').length;
+  const unchanged = rows.filter(
+    (row) => row.status === 'unchanged' && !row.unchangedCalculation,
+  ).length;
+  const rechecked = rows.filter((row) => row.unchangedCalculation).length;
   const waiting = rows.filter((row) => row.waitingFor === 'listing').length;
   const awaitingConfirmation = rows.filter((row) => row.waitingFor === 'confirmation').length;
-  const attention = rows.length - confirmed - unchanged - waiting - awaitingConfirmation;
+  const attention =
+    rows.length - confirmed - unchanged - rechecked - waiting - awaitingConfirmation;
   if (confirmed)
     messages.push(
       `${confirmed} stock ${confirmed === 1 ? 'update confirmed' : 'updates confirmed'}.`,
     );
   if (unchanged) messages.push(`${unchanged} already at the calculated stock.`);
+  if (rechecked)
+    messages.push(
+      `The stock calculation stayed the same for ${rechecked} ${rechecked === 1 ? 'listing' : 'listings'}. No update was sent.`,
+    );
   if (waiting)
     messages.push(
       `${waiting} waiting for a Flipkart listing check. Stockbridge will retry automatically.`,
@@ -485,8 +496,7 @@ export class InventoryService {
 
   async inventoryReservations(companyId: unknown, saveForInventory = true) {
     const company = requireCompany(this.store.read(), companyId);
-    if (!this.marketplaces || company.stockIssue)
-      throw new InputError('Reservation check needed.', 409);
+    if (!this.marketplaces) throw new InputError('Reservation check needed.', 409);
     return this.marketplaces.inventoryReservations(company.id, saveForInventory);
   }
 
@@ -516,7 +526,7 @@ export class InventoryService {
         const currentScope = this.store.readInventoryReservationScope(company.id);
         if (!currentScope || reservationScopeKey(company.id, currentScope) !== scope)
           throw new InputError('The stock source changed. Check the current company again.', 409);
-        if (requireCompany(current, company.id).stockIssue) {
+        if (requireCompany(current, company.id).stockIssue && !company.lastSuccess) {
           const reason =
             'Could not verify Tally stock. Check the company connection and refresh inventory.';
           this.store.saveInventoryReservationCheck(
@@ -669,6 +679,7 @@ export class InventoryService {
           if (draft) delete draft.resumeOnPublish;
         }
         if (listing.paused !== paused) {
+          delete listing.fallbackSyncQuantity;
           listing.paused = paused;
           if (paused) {
             delete listing.proposalIssue;
@@ -715,6 +726,7 @@ export class InventoryService {
           (row) => row.id === listing.itemId && row.companyId === company.id,
         );
         if (item) {
+          delete listing.fallbackSyncQuantity;
           listing.orderSyncPending = null;
           listing.syncPendingItemVersion =
             enabled && !listing.paused && listing.verified ? item.version : null;
@@ -1146,6 +1158,7 @@ export class InventoryService {
         )
           return;
         listing.packSource = input.packSource;
+        delete listing.fallbackSyncQuantity;
         listing.packSize = size;
         if (!sameConversion) listing.packConfirmedAt = new Date().toISOString();
         const units = `${size} Tally ${size === 1 ? 'unit' : 'units'} per sale`;
@@ -1216,6 +1229,7 @@ export class InventoryService {
           409,
         );
       listing.itemId = null;
+      delete listing.fallbackSyncQuantity;
       delete listing.proposalIssue;
       delete listing.orderProposalPending;
       listing.orderSyncPending = null;
@@ -1362,7 +1376,7 @@ export class InventoryService {
 
   private async refreshAndSync(companyId?: string, checkOrders = false): Promise<boolean> {
     const success = await this.stockRefresh.run(companyId);
-    if (!this.marketplaces || (!success && !checkOrders)) return success;
+    if (!this.marketplaces) return success;
     await this.syncPending(companyId, checkOrders);
     return success;
   }
@@ -1445,7 +1459,9 @@ export class InventoryService {
         attempted.has(listing.id) ||
         listing.paused ||
         !listing.verified ||
-        (listing.syncPendingItemVersion == null && !listing.orderSyncPending)
+        (listing.syncPendingItemVersion == null &&
+          !listing.orderSyncPending &&
+          listing.fallbackSyncQuantity === undefined)
       )
         continue;
       const item = state.items.find((row) => row.id === listing.itemId);
@@ -1473,6 +1489,8 @@ export class InventoryService {
           itemVersion: listing.syncPendingItemVersion ?? item.version,
           listingVersion: listing.version,
           ...(orderOnly && { orderOnly }),
+          ...(listing.syncPendingItemVersion == null &&
+            !orderOnly && { fallbackRetry: listing.fallbackSyncQuantity }),
         },
         batch,
       );

@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Snapshot, VerifiedItemReservations } from '../shared/contracts.js';
+import type { ReservationInputs, Snapshot, VerifiedItemReservations } from '../shared/contracts.js';
 import type { BillingFulfilment, BillingPreviewPeriod } from '../shared/billing-contracts.js';
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
 import {
@@ -23,7 +23,10 @@ import { readSnapshot, writeSnapshot } from './storage/records.js';
 import {
   readInventoryReservationScope,
   readInventoryReservations,
+  readReservationInputs,
+  writeReservationInputs,
   writeInventoryReservationCheck,
+  type InventoryReservationScope,
   type InventoryReservationSaveOptions,
 } from './storage/inventory-reservations.js';
 export type { InventoryReservationScope } from './storage/inventory-reservations.js';
@@ -236,6 +239,27 @@ export class Store {
       const history = readInventoryReservations(this.database);
       this.database.exec('COMMIT');
       return history;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  readReservationInputs(companyId: string, itemId?: string) {
+    return readReservationInputs(this.database, companyId, itemId);
+  }
+
+  saveReservationInputs(
+    companyId: string,
+    scope: InventoryReservationScope,
+    inputs: ReservationInputs,
+    invalid?: Record<string, string[]>,
+    attemptedAt?: string,
+  ) {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      writeReservationInputs(this.database, companyId, scope, inputs, invalid, attemptedAt);
+      this.database.exec('COMMIT');
     } catch (error) {
       this.database.exec('ROLLBACK');
       throw error;

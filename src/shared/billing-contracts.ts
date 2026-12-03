@@ -182,6 +182,8 @@ export interface PendingOrderResult extends SplitBillingProgress {
   reason: string;
   baseUnits: number | null;
   bill?: BillCandidate;
+  /** Maximum outstanding Tally units held while this order's lifecycle is under review. */
+  reviewHoldUnits?: number;
   returnReceipt?: ReturnReceiptAction;
 }
 

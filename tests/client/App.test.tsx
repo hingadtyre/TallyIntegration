@@ -135,6 +135,59 @@ for (const mode of ['live', 'demo'] as const) {
   });
 }
 
+test('Inventory explains which source times and seller units a fallback calculation used', async (t) => {
+  const state = initialState('demo', 'unused');
+  const item = state.items[0];
+  const seller = state.accounts[0];
+  const outlet = { ...seller, id: 'outlet', name: 'Outlet' };
+  state.accounts.push(outlet);
+  const savedAt = '2026-12-03T07:36:00.000Z';
+  const calculatedAt = '2026-12-03T11:07:00.000Z';
+  item.physical = 14;
+  item.observedAt = calculatedAt;
+  item.keepBackUnits = 0;
+  state.inventoryReservations = {
+    [item.companyId]: {
+      issues: {},
+      items: {
+        [item.id]: {
+          checkedAt: savedAt,
+          calculatedAt,
+          physical: 14,
+          itemVersion: item.version,
+          unit: item.unit,
+          keepBackUnits: 0,
+          units: 6,
+          bySeller: [
+            { accountId: seller.id, units: 2 },
+            { accountId: outlet.id, units: 4 },
+          ],
+          sources: {
+            tallyAt: calculatedAt,
+            sellers: [
+              { accountId: seller.id, checkedAt: calculatedAt },
+              { accountId: outlet.id, checkedAt: savedAt, issue: 'Order check unavailable.' },
+            ],
+          },
+        },
+      },
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async () => response(state));
+  render(<App />);
+  const button = await screen.findByRole('button', { name: '6 reserved' });
+  const row = within(button.closest('tr')!);
+  assert.ok(row.getByText('Available using saved inputs'));
+  assert.ok(row.getByText('8 ' + item.unit));
+  fireEvent.click(button);
+  const popup = within(screen.getByRole('region', { name: 'Reserved for orders' }));
+  const savedSeller = within(popup.getByText('Outlet').closest('li')!);
+  assert.ok(savedSeller.getByText('Orders checked through ' + formatDateTime(savedAt)));
+  assert.ok(savedSeller.getByText('4'));
+  assert.ok(savedSeller.getByText('Order check unavailable.'));
+  assert.ok(popup.getByText('Tally stock observed ' + formatDateTime(calculatedAt)));
+});
+
 test('the seller filter changes listing identities while preserving the shared item reservation breakdown', async (t) => {
   const state = initialState('demo', 'unused');
   const item = state.items[0];

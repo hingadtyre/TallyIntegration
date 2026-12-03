@@ -10,6 +10,10 @@ import { InvalidStoredState } from '../../../src/server/storage/validation.js';
 import { createSchema, CURRENT_SCHEMA_VERSION } from '../../../src/server/storage/schema.js';
 import { readSnapshot, writeSnapshot } from '../../../src/server/storage/records.js';
 import { writeStockCoverage } from '../../../src/server/storage/stock-coverage.js';
+import {
+  writeInventoryReservationCheck,
+  readInventoryReservationScope,
+} from '../../../src/server/storage/inventory-reservations.js';
 import { queryFile, storageFixture as fixture } from '../../support/server-fixture.js';
 
 function legacyState(directory: string): Snapshot {
@@ -65,6 +69,84 @@ function createLegacy(file: string, value: unknown): void {
     database.close();
   }
 }
+
+test('schema 22 preserves seller reservations and checked zeros without inventing order-level evidence', (t) => {
+  const f = fixture(t);
+  const state = legacyState(f.directory);
+  const [item, unchecked] = state.items;
+  const company = item.companyId;
+  const first = state.accounts[0];
+  const second = { ...first, id: 'second-seller' };
+  state.accounts.push(second);
+  const checkedAt = '2026-11-04T01:00:00.000Z';
+  queryFile(f.file, (db) => {
+    createSchema(db, 22);
+    db.exec('PRAGMA user_version = 22');
+    writeSnapshot(db, state);
+    for (const seller of [first, second])
+      db.prepare('INSERT INTO billing_rules VALUES (?, ?, ?, ?, ?, ?)').run(
+        company,
+        seller.id,
+        'ledger',
+        'Sales',
+        'manual',
+        'orderItemId',
+      );
+    writeStockCoverage(db, {
+      companyId: company,
+      from: '2026-11-03T18:30:00.000Z',
+      signature: 'mapping',
+      checkedThrough: checkedAt,
+      orders: [],
+    });
+    writeInventoryReservationCheck(
+      db,
+      company,
+      checkedAt,
+      {
+        [item.id]: {
+          checkedAt,
+          physical: 16,
+          unit: item.unit,
+          keepBackUnits: 0,
+          itemVersion: item.version,
+          units: 4,
+          bySeller: [{ accountId: first.id, units: 4 }],
+        },
+      },
+      {},
+      { scope: readInventoryReservationScope(db, company)! },
+    );
+  });
+  const store = f.open();
+  const inputs = store.readReservationInputs(company);
+  assert.deepEqual(inputs[item.id][first.id], { checkedAt, unit: item.unit, units: 4 });
+  assert.deepEqual(inputs[item.id][second.id], { checkedAt, unit: item.unit, units: 0 });
+  assert.equal(inputs[unchecked.id], undefined);
+  assert.ok(store.migrationBackupPath);
+  assert.equal(inspectPilotBackup(store.migrationBackupPath, 'demo').schemaVersion, 22);
+  const scope = store.readInventoryReservationScope(company)!;
+  const newer = {
+    checkedAt: '2026-11-04T02:00:00.000Z',
+    unit: item.unit,
+    units: 2,
+    orders: { sale: 2 },
+  };
+  store.saveReservationInputs(company, scope, { [item.id]: { [second.id]: newer } });
+  store.saveReservationInputs(company, scope, {
+    [item.id]: { [second.id]: inputs[item.id][second.id] },
+  });
+  assert.deepEqual(f.open().readReservationInputs(company)[item.id][second.id], newer);
+  store.saveStockCoverage({
+    companyId: company,
+    from: '2026-11-03T18:30:00.000Z',
+    signature: 'changed',
+    checkedThrough: null,
+    orders: [],
+  });
+  store.saveReservationInputs(company, scope, { [item.id]: { [second.id]: newer } });
+  assert.equal(Object.keys(store.readReservationInputs(company)).length, 0);
+});
 
 test('schema 21 retains whole-order bill links and verifies the backup with the old layout', (t) => {
   const f = fixture(t);

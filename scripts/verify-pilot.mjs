@@ -857,6 +857,10 @@ async function verifyPilot(zip) {
         latestVersion >= 21
           ? 'ALTER TABLE listing_pack_settings DROP COLUMN tyre_advertise_100;'
           : '';
+      const removeStockFallback =
+        latestVersion >= 23
+          ? 'DROP TRIGGER clear_reservation_inputs_on_scope_change; DROP TABLE reservation_inputs; ALTER TABLE listing_pack_settings DROP COLUMN fallback_sync_quantity;'
+          : '';
       const removeRefreshStatus =
         latestVersion >= 20
           ? `
@@ -889,7 +893,7 @@ async function verifyPilot(zip) {
           // not distinguish a confirmed quantity from one inherited on upgrade.
           const preparePrevious = `
             const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
-            db.exec(${JSON.stringify(downgradeBillLinks + removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
+            db.exec(${JSON.stringify(removeStockFallback + downgradeBillLinks + removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
             const row = db.prepare('SELECT keep_back_units, keep_back_previous_unit FROM stock_items WHERE id = ?').get(process.argv[2]);
             require('node:assert/strict').equal(row.keep_back_units, 1.25);
             require('node:assert/strict').equal(row.keep_back_previous_unit, null);
@@ -935,7 +939,7 @@ async function verifyPilot(zip) {
           import { DatabaseSync } from 'node:sqlite';
           import { join } from 'node:path';
           const db = new DatabaseSync(join(process.env.STOCKBRIDGE_DATA_DIR, 'live.sqlite'));
-          db.exec(${JSON.stringify(downgradeBillLinks + removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
+          db.exec(${JSON.stringify(removeStockFallback + downgradeBillLinks + removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
           db.exec('UPDATE companies SET automation = 1');
           db.prepare("INSERT INTO listings (id,account_id,sku,title,location,item_id,pack_size,pack_evidence,verified,policy,remaining,paused,version,sort_order) SELECT 'paused-pilot',?,'pilot-sku','Pilot tyre','test location',id,1,'test fixture',1,'limited',2,1,1,0 FROM stock_items LIMIT 1").run(process.argv[1]);
           if (db.prepare('PRAGMA table_info(stock_items)').all().some(row => row.name === 'keep_back_units')) db.exec('ALTER TABLE stock_items DROP COLUMN keep_back_units');

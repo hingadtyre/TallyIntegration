@@ -102,10 +102,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Inventory shows the marketplace logo and seller name beside each listing’s pickup
           location. On the Tally item, hover over, focus or tap the reserved quantity to see each
           seller’s share in Tally units. Changing the seller shows its listings and keeps the
-          company-wide reservation total for that item. The time shown is the cutoff of the last
-          successful check. Returning to Inventory keeps those figures visible. After restart, you
-          can see the saved result while Stockbridge checks again. Use Refresh inventory to check
-          before the next scheduled order check.
+          company-wide reservation total for that item. If a check fails, Calculate, Publish and
+          automatic sync can use the last successful Tally stock or seller reservation input. Open
+          the reserved quantity to see which inputs were used and when they were checked. New orders
+          from responding sellers still count. Listings that depend on a seller’s first reservation
+          check wait until it succeeds. Use Refresh inventory to check again.
         </p>
         <p>
           New workspaces check Tally stock every minute, Marketplace orders every five minutes and
@@ -151,10 +152,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           them again.
         </p>
         <p>
-          Calculate fills the selected listings with fresh quantities based on Tally stock,
-          reservations, keep-back and Set of. With no selection, it uses all listings matching your
-          filters across pages. Set to zero or Save draft stages a manual quantity. Background
-          refreshes preserve it. Calculate replaces it.
+          Calculate fills the selected listings with quantities based on Tally stock, reservations,
+          keep-back and Set of. With no selection, it uses all listings matching your filters across
+          pages. Set to zero or Save draft stages a manual quantity. Background refreshes preserve
+          it. Calculate replaces it.
         </p>
         <p>
           In Review changes, check the quantity and the sync action for each pickup location.

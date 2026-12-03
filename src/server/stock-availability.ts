@@ -5,11 +5,25 @@ import {
   summarizeShipments,
   type FlipkartBillingOrder,
 } from '../adapters/flipkart-billing.js';
-import { TallyClient, type TallySalesBill, type TallyStockItem } from '../adapters/tally.js';
+import {
+  TallyClient,
+  TallyIdentityError,
+  type TallySalesBill,
+  type TallyStockItem,
+} from '../adapters/tally.js';
 import { availableForMarketplaces } from '../domain/stock-policy.js';
 import type { BilledOrderItem, PendingOrderResult } from '../shared/billing-contracts.js';
-import type { ItemReservations, StockItem, VerifiedItemReservations } from '../shared/contracts.js';
-import { keepBackUnitIssue, reservationCheckMaxAgeMs } from '../shared/contracts.js';
+import type {
+  ItemReservations,
+  SavedReservationInput,
+  StockItem,
+  VerifiedItemReservations,
+} from '../shared/contracts.js';
+import {
+  billingOnlyMapping,
+  keepBackUnitIssue,
+  reservationCheckMaxAgeMs,
+} from '../shared/contracts.js';
 import {
   hasUnverifiedCourierReturn,
   isBillEligible,
@@ -27,10 +41,13 @@ import {
   competingInvoiceMessage,
   fingerprint,
   isInspectedBillLink,
+  mappedUnits,
   matchBills,
+  refersTo,
   saleDay,
   shipmentOrder,
   usesInvoiceNumber,
+  validSplitQuantities,
 } from './billing-matcher.js';
 import { sampleBills, sampleOrderDate } from './billing-sample.js';
 import { checkCalculationStock, saveCalculation } from './inventory-calculation.js';
@@ -108,6 +125,7 @@ type CheckedStock = {
   physical: number;
   reservedUnits: number;
   available: number;
+  fallback?: string;
   verify: () => void;
 };
 type ReviewedOrder = { order: StockCoverageOrder; result: PendingOrderResult };
@@ -136,7 +154,7 @@ export type CompanyBillEvidence = {
   orders: ReconciledOrder[];
   verify: () => void;
 };
-type CheckMode = 'publish' | 'preview' | 'review' | 'bills' | 'inventory';
+type CheckMode = 'publish' | 'recovery' | 'preview' | 'review' | 'bills' | 'inventory';
 export type StockEvidencePurpose = boolean | 'calculate' | 'recovery';
 type ReviewScope = { accountId: string; orderItemIds?: string[] | 'all'; verifyClaims?: true };
 
@@ -408,6 +426,7 @@ export function mergeOrders(
   accountId: string,
   observed: FlipkartBillingOrder[],
   ctx: ReturnType<typeof configuration>,
+  stockCheckedAt?: string,
 ) {
   const changedItems = new Set<string>();
   const proposalListings = new Set<string>();
@@ -428,6 +447,8 @@ export function mergeOrders(
         ? { ...observation, locationId: prior.locationId }
         : observation;
     const current = mergedStockObservation(prior, order);
+    if (prior?.firstStockObservedAt) current.firstStockObservedAt = prior.firstStockObservedAt;
+    else if (!prior && stockCheckedAt) current.firstStockObservedAt = stockCheckedAt;
     // A one-shipment bill or return receipt covers only that original quantity.
     const sameCoverage = prior && !includesPreviousShipment(order, prior);
     if (sameCoverage && prior.sellableReturnToken)
@@ -444,14 +465,22 @@ export function mergeOrders(
     if (order.billingShipmentDeductions) delete current.billingDeduction;
     if (order.billingDeduction) delete current.billingShipmentDeductions;
     else if (billingShipments) current.billingShipmentDeductions = billingShipments;
-    if (prior?.stockSyncQueued) current.stockSyncQueued = true;
+    if (prior?.stockSyncQueued) {
+      if (isVerifiedCancellation(prior) && lifecycleUnits(ctx, accountId, current) !== null)
+        delete current.stockSyncQueued;
+      else current.stockSyncQueued = true;
+    }
     if (prior?.firstSeenUnmapped || (!prior && !mappedSaleItem(ctx, accountId, order)))
       current.firstSeenUnmapped = true;
     journal.set(key, { accountId, order: current });
     if (prior && !isVerifiedCancellation(prior) && isVerifiedCancellation(current)) {
       for (const id of affectedStockItems(ctx, accountId, current)) releasedItems.add(id);
     }
-    if (isVerifiedSale(current) && (!prior || !isVerifiedSale(prior))) {
+    if (
+      (isVerifiedSale(current) && (!prior || !isVerifiedSale(prior))) ||
+      (lifecycleUnits(ctx, accountId, current) !== null &&
+        (!prior || lifecycleUnits(ctx, accountId, prior) === null))
+    ) {
       const listing = mappedSaleListing(ctx, accountId, current);
       if (listing?.itemId && ctx.items.get(listing.itemId)?.companyId === ctx.company.id)
         proposalListings.add(listing.id);
@@ -596,7 +625,7 @@ function saveOrderReceipts(
       reviewOnly ||
       entry.accountId !== accountId ||
       o.stockSyncQueued ||
-      !(isVerifiedSale(o) || isVerifiedReturn(o))
+      !(isVerifiedSale(o) || isVerifiedReturn(o) || lifecycleUnits(ctx, accountId, o) !== null)
     )
       continue;
     const itemId = mappedSaleItem(ctx, accountId, o);
@@ -631,6 +660,8 @@ type ReconciledOrder = ReviewedOrder & {
   // Null covers the company when the order itself changed identity.
   affectedItems: string[] | null;
   stockToken?: string;
+  missingVerifiedBill?: boolean;
+  changedBillAssignment?: boolean;
 };
 
 /** Record only vouchers this check verified. A later terminal shipment can then recheck its original bill. */
@@ -640,7 +671,12 @@ function shipmentProofs(
   links: ReturnType<Store['readBilling']>['links'],
   previous: ShipmentDeduction[] | undefined,
 ) {
-  if (row.match || !row.stockToken || row.result.status === 'review') return previous;
+  if (
+    row.match ||
+    !row.stockToken ||
+    (row.result.status === 'review' && row.result.reviewHoldUnits === undefined)
+  )
+    return previous;
   const proofs = new Map(previous?.map((proof) => [proof.shipmentId, proof]));
   for (const part of row.result.shipments ?? []) {
     if (!part.bill || !part.method) continue;
@@ -730,6 +766,24 @@ function affectedStockItems(
   const itemId = mappedSaleItem(ctx, accountId, order);
   const items = itemId ? [itemId] : unresolvedDestinations(ctx, accountId, order);
   return items.filter((id) => ctx.items.get(id)?.companyId === ctx.company.id);
+}
+
+function lifecycleUnits(
+  ctx: ReturnType<typeof configuration>,
+  accountId: string,
+  order: StockCoverageOrder,
+) {
+  if (
+    order.stockIdentityConflict ||
+    isVerifiedSale(order) ||
+    isVerifiedCancellation(order) ||
+    isVerifiedReturn(order) ||
+    !validSplitQuantities(order) ||
+    !Number.isSafeInteger(order.quantity)
+  )
+    return null;
+  const mapping = mappedSaleListing(ctx, accountId, order);
+  return mappedUnits(order, mapping ?? undefined);
 }
 
 export function reconcileOrders(
@@ -900,7 +954,7 @@ export function reconcileOrders(
           new Set(terminalParts.map((part) => part.shipmentId)),
         );
     }
-    const { rows, unverifiedBillItems } = matchBills(
+    const { rows, unverifiedBillItems, lifecycleHolds } = matchBills(
       rule,
       rule,
       {
@@ -1015,7 +1069,89 @@ export function reconcileOrders(
       }
       if (ctx.items.get(itemId)?.companyId !== ctx.company.id) continue;
       const returned = isVerifiedReturn(order);
+      // A missing lifecycle fact can change whether these units are needed, but
+      // cannot increase their verified maximum. Keep disputed deductions separate.
+      const priorBill = billingReceipts(order);
+      const item = ctx.items.get(itemId)!;
+      const originalProofs = [
+        ...(order.verifiedDeduction ? [{ ...order.verifiedDeduction, shipmentId: undefined }] : []),
+        ...(order.verifiedShipmentDeductions ?? []),
+      ];
+      if (originalProofs.length) {
+        const mapping = mappedSaleListing(ctx, rule.accountId, order, purpose);
+        const units = mappedUnits(order, mapping ?? undefined);
+        const token = units && stockIdentityToken(ctx, rule.accountId, order, item, units, purpose);
+        entry.changedBillAssignment = originalProofs.some((proof) => {
+          const assignment = ctx.billing.links.find(
+            (link) =>
+              link.companyId === ctx.company.id &&
+              link.accountId === rule.accountId &&
+              link.orderItemId === order.orderItemId &&
+              (!link.shipmentId || !proof.shipmentId || link.shipmentId === proof.shipmentId),
+          );
+          return (
+            assignment?.fingerprint !== proof.linkFingerprint ||
+            (!!assignment &&
+              (assignment.billId !== proof.billId || assignment.shipmentId !== proof.shipmentId))
+          );
+        });
+        const newerProofs = [
+          ...(priorBill.billingDeduction
+            ? [{ ...priorBill.billingDeduction, shipmentId: undefined }]
+            : []),
+          ...(priorBill.billingShipmentDeductions ?? []),
+        ];
+        entry.missingVerifiedBill =
+          !!token &&
+          validSplitQuantities(order) &&
+          !entry.changedBillAssignment &&
+          !row?.unverifiedShipmentLinks?.length &&
+          originalProofs.every((p) => p.stockToken === token) &&
+          newerProofs.every((p) =>
+            originalProofs.some(
+              (old) =>
+                old.shipmentId === p.shipmentId &&
+                old.billId === p.billId &&
+                old.stockToken === p.stockToken &&
+                old.linkFingerprint === p.linkFingerprint,
+            ),
+          ) &&
+          !knownBills.some(
+            (bill) =>
+              bill.lines.some((line) => line.itemExternalId === item.externalId) &&
+              (originalProofs.some((p) => p.billId === bill.externalId) || refersTo(bill, order)),
+          );
+      }
+      const maximumUnits = lifecycleUnits(ctx, rule.accountId, order);
+      const bound =
+        lifecycleHolds.get(order.orderItemId) ??
+        (!order.shipments && row?.status === 'unmatched' && hasUnverifiedCourierReturn(order)
+          ? row.baseUnits
+          : null);
       if (
+        bound != null &&
+        maximumUnits !== null &&
+        !order.verifiedDeduction &&
+        !priorBill.billingDeduction &&
+        (!order.shipments ||
+          [
+            ...(order.verifiedShipmentDeductions ?? []),
+            ...(priorBill.billingShipmentDeductions ?? []),
+          ].every((proof) =>
+            row?.shipments?.some(
+              (part) => part.shipmentId === proof.shipmentId && part.bill?.id === proof.billId,
+            ),
+          ))
+      ) {
+        result.status = 'review';
+        result.baseUnits = maximumUnits;
+        result.reason = `The sale, return or cancellation status needs review. ${bound} ${ctx.items.get(itemId)!.unit} held for this order until it is resolved.`;
+        result.reviewHoldUnits = bound;
+        // A billed sibling still participates in voucher-ownership checks below.
+        if (!row?.shipments?.some((part) => part.bill)) continue;
+      }
+      if (
+        result.reviewHoldUnits === undefined &&
         !isVerifiedSale(order) &&
         !returned &&
         !isVerifiedCancellation(order) &&
@@ -1032,7 +1168,6 @@ export function reconcileOrders(
         continue;
       }
       result.baseUnits = row?.baseUnits ?? null;
-      const item = ctx.items.get(itemId)!;
       if (row?.baseUnits)
         entry.stockToken =
           stockIdentityToken(ctx, rule.accountId, order, item, row.baseUnits, purpose) ?? undefined;
@@ -1066,7 +1201,12 @@ export function reconcileOrders(
           'Order matching previously found a Tally bill, but its stock deduction could not be verified. Reconcile that bill before releasing these units.';
         continue;
       }
-      if (!row || row.baseUnits === null || row.status === 'review' || row.status === 'unmapped') {
+      if (
+        !row ||
+        row.baseUnits === null ||
+        (row.status === 'review' && result.reviewHoldUnits === undefined) ||
+        row.status === 'unmapped'
+      ) {
         result.status = 'review';
         result.reason =
           'An order needs billing or pack review. ' +
@@ -1103,6 +1243,8 @@ export function reconcileOrders(
       }
       if (conflictingClaim) {
         markClaimConflict(entry);
+      } else if (result.reviewHoldUnits !== undefined) {
+        continue;
       } else if (row.status === 'matched' && (row.bill || shipmentBills.length)) {
         result.status = 'matched';
         result.reason = row.reason;
@@ -1156,6 +1298,8 @@ function markClaimConflict(
   delete entry.match;
   delete entry.result.billedQuantity;
   delete entry.result.remainingBaseUnits;
+  delete entry.result.reviewHoldUnits;
+  delete entry.missingVerifiedBill;
   if (entry.result.shipments) {
     entry.result.shipments = entry.result.shipments.map((part) => ({
       ...part,
@@ -1167,19 +1311,33 @@ function markClaimConflict(
   entry.result.reason = reason;
 }
 
+function reservedOrderUnits(entry: ReconciledOrder): number {
+  const { result } = entry;
+  if (result.status === 'review') {
+    if (result.reviewHoldUnits === undefined || !entry.itemId || !entry.affectedItems)
+      throw hold(result.reason);
+    return result.reviewHoldUnits;
+  }
+  return result.status === 'reserved' ? (result.remainingBaseUnits ?? result.baseUnits!) : 0;
+}
+
 function reservationTotals(orders: ReconciledOrder[], itemId: string) {
   let heldUnits = 0;
   const bySeller = new Map<string, number>();
   let billingIssue: string | undefined;
   for (const entry of orders) {
-    const { affectedItems, result } = entry;
-    if (affectedItems && !affectedItems.includes(itemId)) continue;
-    if (result.status === 'review') {
-      if (!entry.itemId || !affectedItems) throw hold(result.reason);
-      billingIssue ??= result.reason;
+    if (entry.affectedItems && !entry.affectedItems.includes(itemId)) continue;
+    if (
+      entry.result.status === 'review' &&
+      entry.result.reviewHoldUnits === undefined &&
+      entry.itemId &&
+      entry.affectedItems
+    ) {
+      billingIssue ??= entry.result.reason;
+      continue;
     }
-    if (result.status === 'reserved') {
-      const units = result.remainingBaseUnits ?? result.baseUnits!;
+    const units = reservedOrderUnits(entry);
+    if (units) {
       heldUnits += units;
       bySeller.set(entry.accountId, (bySeller.get(entry.accountId) ?? 0) + units);
     }
@@ -1321,7 +1479,7 @@ export class StockAvailabilityService {
       const check = await this.companyCheck(
         companyId,
         batch,
-        purpose === true ? 'preview' : 'publish',
+        purpose === true ? 'preview' : 'recovery',
       );
       return check.forItem(itemId);
     }
@@ -1414,7 +1572,11 @@ export class StockAvailabilityService {
       const shared = recent && Date.now() <= recent.until ? recent.check.deref() : undefined;
       if (shared?.canReuseForInventory()) return (await shared.inventoryBalances(false)).items;
       this.recentScans.delete(companyId);
-      const check = await this.companyCheck(companyId, undefined, 'inventory');
+      const check = await this.companyCheck(
+        companyId,
+        undefined,
+        saveForInventory ? 'inventory' : 'preview',
+      );
       return (await check.inventoryBalances(saveForInventory)).items;
     } catch (error) {
       throw recordIssue ? recordIssue(error) : error;
@@ -1691,7 +1853,13 @@ export class StockAvailabilityService {
     const issue = coverageIssue(coverage, ctx.signature, Date.parse(to));
     if (issue) throw hold(issue);
     if (mode === 'bills' && previewFrom && previewFrom < coverage.from) coverage.from = previewFrom;
-    const persistOrders = mode === 'publish' || mode === 'review' || mode === 'inventory';
+    const allowSaved = mode === 'publish' || mode === 'inventory';
+    const persistOrders = allowSaved || mode === 'review' || mode === 'recovery';
+    const savedInputs = allowSaved ? this.store.readReservationInputs(companyId) : {};
+    const orderIssues = new Map<string, string>();
+    const ledgerIssues = new Map<string, string>();
+    let tallyIssue: string | undefined;
+    let tallyReadAt: string | undefined;
     const demo = ctx.state.mode === 'demo';
     const rules = rulesForCheck(ctx, coverage, scope, mode === 'bills' || scope?.verifyClaims);
     const tally = this.sources.tally(ctx.state.settings.tallyUrl);
@@ -1720,6 +1888,8 @@ export class StockAvailabilityService {
       const current = configuration(this.store, companyId);
       if (
         current.signature !== ctx.signature ||
+        this.store.readInventoryReservationScope(companyId)?.generation !==
+          displayScope?.generation ||
         current.reviewState !== ctx.reviewState ||
         journalVersion(this.store.readStockCoverage(companyId)) !== expected ||
         versionOfClaims(archivedClaims()) !== claimsVersion
@@ -1731,12 +1901,22 @@ export class StockAvailabilityService {
     };
     const balances = async () => {
       const values = new Map<string, TallyStockItem>();
-      if (!demo)
-        for (const item of await tally.readStock(identity, saleDay(to))) {
+      if (!demo) {
+        let stock: TallyStockItem[];
+        try {
+          stock = await tally.readStock(identity, saleDay(to));
+        } catch (error) {
+          if (!allowSaved || error instanceof TallyIdentityError) throw error;
+          tallyIssue = 'The Tally stock read failed.';
+          return undefined;
+        }
+        for (const item of stock) {
           if (values.has(item.externalId))
             throw hold('Tally returned duplicate stock items. Refresh the company.');
           values.set(item.externalId, item);
         }
+        tallyReadAt = nowIso();
+      }
       return values;
     };
     const sampleVouchers = new Map<string, TallySalesBill[]>();
@@ -1749,22 +1929,28 @@ export class StockAvailabilityService {
           orders = sample.stockOrders;
           sampleVouchers.set(rule.accountId, sample.bills);
         } else {
-          const auth = await this.access(rule.accountId);
-          guards.push(auth.verify);
-          auth.verify();
-          if (!auth.token || !this.sources.orders.readStockOrders)
-            throw hold('Verify each participating seller account and its shipment access.');
-          const requireInvoices = requireInspectedInvoices || usesInvoiceNumber(rule);
-          orders = await this.sources.orders.readStockOrders(
-            auth.token,
-            coverage.from,
-            to,
-            requireInvoices || checkCompetingInvoices,
-            !requireInvoices && checkCompetingInvoices,
-          );
+          try {
+            const auth = await this.access(rule.accountId);
+            auth.verify();
+            guards.push(auth.verify);
+            if (!auth.token || !this.sources.orders.readStockOrders)
+              throw hold('Verify each participating seller account and its shipment access.');
+            const requireInvoices = requireInspectedInvoices || usesInvoiceNumber(rule);
+            orders = await this.sources.orders.readStockOrders(
+              auth.token,
+              coverage.from,
+              to,
+              requireInvoices || checkCompetingInvoices,
+              !requireInvoices && checkCompetingInvoices,
+            );
+          } catch (error) {
+            if (!allowSaved) throw error;
+            orderIssues.set(rule.accountId, 'The Flipkart order read failed.');
+            continue;
+          }
         }
         verify();
-        const merged = mergeOrders(coverage, rule.accountId, orders, ctx);
+        const merged = mergeOrders(coverage, rule.accountId, orders, ctx, to);
         coverage.orders = merged.orders;
         if (persistOrders) {
           const queued = saveOrderReceipts(
@@ -1775,7 +1961,7 @@ export class StockAvailabilityService {
             merged.changedItems,
             merged.proposalListings,
             merged.releasedItems,
-            mode !== 'publish',
+            mode !== 'publish' && mode !== 'recovery',
           );
           expected = journalVersion(coverage);
           if (queued) this.onPending?.(companyId, batch);
@@ -1784,7 +1970,7 @@ export class StockAvailabilityService {
       verify();
       // This watermark describes a complete order scan. Publication additionally
       // checks the bills and balances below even if every receipt is familiar.
-      if (rules.length === ctx.rules.length) {
+      if (rules.length === ctx.rules.length && !orderIssues.size) {
         coverage.checkedThrough = to;
         if (persistOrders) this.store.saveStockCoverage(coverage);
       }
@@ -1795,12 +1981,18 @@ export class StockAvailabilityService {
           for (const rule of rules) {
             let bills = ledgers.get(rule.ledgerId);
             if (!bills) {
-              bills = await tally.readSalesBills(
-                identity,
-                rule.ledgerId,
-                saleDay(coverage.from),
-                saleDay(to),
-              );
+              try {
+                bills = await tally.readSalesBills(
+                  identity,
+                  rule.ledgerId,
+                  saleDay(coverage.from),
+                  saleDay(to),
+                );
+              } catch (error) {
+                if (!allowSaved || error instanceof TallyIdentityError) throw error;
+                ledgerIssues.set(rule.ledgerId, 'The Tally sales bill read failed.');
+                bills = [];
+              }
               ledgers.set(rule.ledgerId, bills);
             }
             vouchers.set(rule.accountId, bills);
@@ -1882,7 +2074,10 @@ export class StockAvailabilityService {
           if (
             releasesShipmentUnits(row) &&
             (!other ||
-              other.result.status === 'review' ||
+              (other.result.status === 'review' &&
+                !(row.missingVerifiedBill && other.missingVerifiedBill) &&
+                (row.result.reviewHoldUnits === undefined ||
+                  other.result.reviewHoldUnits !== row.result.reviewHoldUnits)) ||
               other.order.stockIdentityConflict ||
               other.result.remainingBaseUnits !== row.result.remainingBaseUnits ||
               row.order.shipments?.some((part) => {
@@ -1930,6 +2125,8 @@ export class StockAvailabilityService {
           const orders = reconcileStockBills(vouchers);
           if (
             persistOrders &&
+            before &&
+            after &&
             saleDay(to) === saleDay(nowIso()) &&
             isRecentObservation(to, reservationCheckMaxAgeMs)
           ) {
@@ -1939,7 +2136,8 @@ export class StockAvailabilityService {
               if (
                 (!match && !row.result.shipments?.some((part) => part.bill)) ||
                 !stockToken ||
-                !itemId
+                !itemId ||
+                incompleteClaimCoverage(accountId, itemId)
               )
                 continue;
               const item = ctx.items.get(itemId)!;
@@ -1990,6 +2188,7 @@ export class StockAvailabilityService {
           return { before, after, orders };
         } catch (error) {
           if (error instanceof InputError) throw error;
+          if (error instanceof TallyIdentityError) throw hold(error.message);
           throw hold(
             'Could not verify all marketplace orders and Tally sales bills. Check the connections and retry.',
           );
@@ -1997,20 +2196,227 @@ export class StockAvailabilityService {
       };
       let books: ReturnType<typeof readBooks> | undefined;
       const checked = new Map<string, CheckedStock>();
+      const accountItems = new Map<string, Set<string>>();
+      for (const listing of ctx.bindings) {
+        if (listing.itemId && !billingOnlyMapping(listing)) {
+          const ids = accountItems.get(listing.accountId) ?? new Set<string>();
+          ids.add(listing.itemId);
+          accountItems.set(listing.accountId, ids);
+        }
+      }
+      function incompleteClaimCoverage(accountId: string, itemId: string) {
+        const own = rules.find((rule) => rule.accountId === accountId);
+        return rules.some(
+          (rule) =>
+            (rule.ledgerId === own?.ledgerId || accountItems.get(rule.accountId)?.has(itemId)) &&
+            (orderIssues.has(rule.accountId) || ledgerIssues.has(rule.ledgerId)),
+        );
+      }
+      // Order coverage can fail independently for two sellers drawing on the same item.
+      // A successful zero is a baseline too. Save healthy inputs even if a peer has none yet.
+      type InputChanges = {
+        values: Record<string, Record<string, SavedReservationInput>>;
+        invalid: Record<string, string[]>;
+      };
+      const saveInputs = (inputs: InputChanges) => {
+        if (
+          displayScope &&
+          (Object.keys(inputs.values).length || Object.keys(inputs.invalid).length)
+        )
+          this.store.saveReservationInputs(
+            companyId,
+            displayScope,
+            inputs.values,
+            inputs.invalid,
+            to,
+          );
+      };
+      function observation(
+        item: StockItem,
+        physical: number,
+        rows: ReconciledOrder[],
+        updates: InputChanges,
+      ): VerifiedItemReservations {
+        const relevant = rows.filter(
+          (entry) => !entry.affectedItems || entry.affectedItems.includes(item.id),
+        );
+        const unknown = relevant.find(
+          (entry) => (!entry.itemId || !entry.affectedItems) && entry.result.status === 'review',
+        );
+        if (unknown) {
+          (updates.invalid[item.id] ??= []).push(unknown.accountId);
+          throw hold(unknown.result.reason);
+        }
+        if (!allowSaved)
+          return verifiedReservations(item, physical, to, reservationTotals(relevant, item.id));
+        const sellers: NonNullable<VerifiedItemReservations['sources']>['sellers'] = [];
+        const bySeller: ItemReservations['bySeller'] = [];
+        let firstError: InputError | undefined;
+        for (const rule of rules) {
+          const { accountId } = rule;
+          const entries = relevant.filter((entry) => entry.accountId === accountId);
+          const participates = accountItems.get(accountId)?.has(item.id) || entries.length > 0;
+          if (!participates) continue;
+          const saved = savedInputs[item.id]?.[accountId];
+          const billIssue = ledgerIssues.get(rule.ledgerId);
+          // An ordinary unbilled sale can reserve its known units even if Tally stock is
+          // offline. A bill or its reversal needs two consistent live balance reads.
+          const usesDeductions = entries.some(
+            (entry) =>
+              entry.match ||
+              entry.result.shipments?.some((part) => part.bill) ||
+              entry.result.status === 'accounted' ||
+              entry.order.verifiedDeduction ||
+              entry.order.verifiedShipmentDeductions?.length,
+          );
+          const peerIssue = incompleteClaimCoverage(accountId, item.id) && usesDeductions;
+          const issue =
+            orderIssues.get(accountId) ||
+            billIssue ||
+            (usesDeductions && tallyIssue) ||
+            (peerIssue
+              ? 'Another participating seller’s bill claims could not be checked.'
+              : undefined);
+          try {
+            let units: number;
+            let checkedAt: string;
+            if (issue) {
+              if (!saved || saved.unit !== item.unit)
+                throw hold(
+                  `Could not verify reservations for ${ctx.state.accounts.find((a) => a.id === accountId)?.name ?? accountId}. ${issue} This item has no successful reservation check for that seller.`,
+                );
+              units = saved.units;
+              checkedAt = saved.checkedAt;
+              for (const entry of entries) {
+                const { order, result } = entry;
+                const awaitingBill =
+                  !!billIssue &&
+                  entry.missingVerifiedBill &&
+                  order.invoiceLookup !== 'failed' &&
+                  !order.shipments?.some((part) => part.invoiceLookup === 'failed');
+                if (
+                  order.stockIdentityConflict ||
+                  (!entry.itemId && result.status === 'review') ||
+                  (result.status === 'review' &&
+                    result.reviewHoldUnits === undefined &&
+                    !awaitingBill)
+                )
+                  throw hold(result.reason);
+                const id = order.orderItemId;
+                if (
+                  entry.changedBillAssignment &&
+                  (!saved.orders || saved.orders[id] !== result.baseUnits)
+                )
+                  throw hold(
+                    'The previous bill assignment changed. Recheck the Tally deduction before using the saved reservation.',
+                  );
+                if (saved.orders && Object.hasOwn(saved.orders, id)) {
+                  // The seller can report a new uncertainty about a previously cancelled
+                  // order before the bill source recovers. Hold the newly exposed units.
+                  if (result.reviewHoldUnits !== undefined)
+                    units += Math.max(0, result.reviewHoldUnits - saved.orders[id]);
+                  continue;
+                }
+                if (
+                  !saved.orders &&
+                  (order.firstStockObservedAt ?? order.orderDate) <= saved.checkedAt
+                ) {
+                  // Older installs recorded seller totals without order identities. Do not
+                  // add the same units twice or assume a new uncertain hold was covered.
+                  if (result.reviewHoldUnits && saved.units === 0) units += result.reviewHoldUnits;
+                  else if (result.reviewHoldUnits)
+                    throw hold(
+                      'Recheck this seller’s orders to verify a changed reservation against the earlier total.',
+                    );
+                  continue;
+                }
+                if (isVerifiedCancellation(order) || order.verifiedDeduction) continue;
+                // Orders first observed during an outage have no verified deduction to release.
+                // Use the confirmed whole pack once, including when the next feed omits the row.
+                const mapping = mappedSaleListing(ctx, accountId, order);
+                const quantity = mappedUnits(order, mapping ?? undefined);
+                if (
+                  mapping?.itemId !== item.id ||
+                  !validSplitQuantities(order) ||
+                  quantity === null
+                )
+                  throw hold(
+                    'Verify the order quantity and Set of before using saved reservations.',
+                  );
+                units += quantity;
+              }
+            } else {
+              const orders = Object.fromEntries(
+                entries.map((entry) => [entry.order.orderItemId, reservedOrderUnits(entry)]),
+              );
+              units = Object.values(orders).reduce((sum, value) => sum + value, 0);
+              checkedAt = to;
+              (updates.values[item.id] ??= {})[accountId] = {
+                unit: item.unit,
+                units,
+                checkedAt,
+                orders,
+              };
+            }
+            if (!Number.isSafeInteger(units))
+              throw hold('The unbilled order quantity could not be verified.');
+            sellers.push({ accountId, checkedAt, ...(issue && { issue }) });
+            if (units) bySeller.push({ accountId, units });
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            if (
+              !issue ||
+              (saved &&
+                entries.some(
+                  (entry) =>
+                    entry.order.stockIdentityConflict ||
+                    (entry.result.status === 'review' &&
+                      entry.result.reviewHoldUnits === undefined),
+                ))
+            )
+              (updates.invalid[item.id] ??= []).push(accountId);
+            firstError ??= error;
+          }
+        }
+        if (firstError) throw firstError;
+        const units = bySeller.reduce((sum, row) => sum + row.units, 0);
+        if (!Number.isSafeInteger(units))
+          throw hold('The unbilled order quantity could not be verified.');
+        const oldest = sellers.reduce((at, row) => (row.checkedAt < at ? row.checkedAt : at), to);
+        const result = verifiedReservations(item, physical, oldest, { units, bySeller });
+        if (tallyIssue || sellers.some((seller) => seller.issue)) {
+          result.sources = {
+            tallyAt: (tallyIssue ? item.observedAt : tallyReadAt) ?? item.observedAt ?? to,
+            tallyIssue,
+            sellers,
+          };
+          result.calculatedAt = to;
+        }
+        return result;
+      }
+      function fallbackReason(result: VerifiedItemReservations) {
+        if (!result.sources) return undefined;
+        const issues = new Set([
+          result.sources.tallyIssue,
+          ...result.sources.sellers.map((row) => row.issue),
+        ]);
+        return [...issues].filter(Boolean).join(' ') + ' Using saved stock inputs.';
+      }
       function checkedPhysical(
         item: StockItem,
-        before: Map<string, TallyStockItem>,
-        after: Map<string, TallyStockItem>,
+        before: Map<string, TallyStockItem> | undefined,
+        after: Map<string, TallyStockItem> | undefined,
       ) {
         const physical =
           mode === 'review' && !demo
-            ? (before.get(item.externalId)?.physical ?? null)
+            ? (before?.get(item.externalId)?.physical ?? null)
             : item.physical;
-        if (physical === null)
+        if (physical === null || ((!before || !after) && !item.observedAt))
           throw hold('Refresh the current Tally stock item before checking its available units.');
         if (
           !demo &&
           [before, after].some((values) => {
+            if (!values) return false;
             const value = values.get(item.externalId);
             return !value || value.unit !== item.unit || value.physical !== physical;
           })
@@ -2032,7 +2438,9 @@ export class StockAvailabilityService {
           const current = verifyStockCheck().items.get(itemId);
           if (
             mode !== 'review' &&
-            (current?.version !== item.version || current.physical !== item.physical)
+            (current?.version !== item.version ||
+              current.physical !== item.physical ||
+              (item.observedAt && !current.observedAt))
           )
             throw hold('Tally stock changed during this check. Retry with the current balance.');
         };
@@ -2099,6 +2507,7 @@ export class StockAvailabilityService {
           return { saved: true };
         },
         canReuseForInventory: () => {
+          if (orderIssues.size || ledgerIssues.size || tallyIssue) return false;
           try {
             const current = verifyStockCheck();
             return [...current.items.values()].every(
@@ -2114,11 +2523,15 @@ export class StockAvailabilityService {
           const current = verifyStockCheck();
           const items: Record<string, VerifiedItemReservations> = {};
           const issues: Record<string, string> = {};
+          const updates: InputChanges = { values: {}, invalid: {} };
           const byItem = new Map<string, ReconciledOrder[]>();
           for (const row of orders) {
-            if (row.result.status !== 'reserved' && row.result.status !== 'review') continue;
             if (!row.affectedItems) {
-              if (displayScope && saveForInventory)
+              if (row.result.status !== 'review') continue;
+              if (displayScope && saveForInventory) {
+                for (const item of ctx.items.values())
+                  if (item.companyId === companyId) updates.invalid[item.id] = [row.accountId];
+                saveInputs(updates);
                 this.store.saveInventoryReservationCheck(
                   companyId,
                   to,
@@ -2130,6 +2543,7 @@ export class StockAvailabilityService {
                     companyIssue: row.result.reason,
                   },
                 );
+              }
               return { items, issue: row.result.reason };
             }
             for (const id of row.affectedItems) {
@@ -2146,8 +2560,9 @@ export class StockAvailabilityService {
                   'Tally stock changed during this check. Retry with the current balance.',
                 );
               const physical = checkedPhysical(item, before, after);
-              const totals = reservationTotals(byItem.get(item.id) ?? [], item.id);
-              items[item.id] = verifiedReservations(item, physical, to, totals);
+              items[item.id] = observation(item, physical, byItem.get(item.id) ?? [], updates);
+              const fallback = fallbackReason(items[item.id]);
+              if (fallback) issues[item.id] = fallback;
               if (item.keepBackPreviousUnit !== undefined) issues[item.id] = keepBackUnitIssue;
             } catch (error) {
               if (!(error instanceof InputError)) throw error;
@@ -2164,16 +2579,29 @@ export class StockAvailabilityService {
           // its edit preview. The dashboard retains only a fully verified stock balance.
           requireCurrentCutoff();
           if (displayScope && saveForInventory) {
+            saveInputs(updates);
             const verified = Object.fromEntries(
-              Object.entries(items).filter(([id]) => !issues[id]),
+              Object.entries(items).filter(
+                ([id, value]) => !issues[id] || (value.sources && issues[id] !== keepBackUnitIssue),
+              ),
             );
             this.store.saveInventoryReservationCheck(companyId, to, verified, issues, {
               scope: displayScope,
               complete: true,
+              incomplete: Boolean(orderIssues.size || ledgerIssues.size || tallyIssue),
             });
           }
           const affected = Object.keys(issues);
-          if (!affected.length) return { items };
+          if (!affected.length) {
+            const incomplete = orderIssues.size || ledgerIssues.size || tallyIssue;
+            return incomplete
+              ? {
+                  items,
+                  issue:
+                    'The company check was incomplete. Items with sufficient stock inputs were calculated.',
+                }
+              : { items };
+          }
           return {
             items,
             issue: `Could not verify reservations for ${affected.length} stock ${affected.length === 1 ? 'item' : 'items'}. ${issues[affected[0]]}`,
@@ -2217,8 +2645,18 @@ export class StockAvailabilityService {
           }
           const evidence = await checkBalance(itemId);
           if (evidence.item.keepBackPreviousUnit !== undefined) throw hold(keepBackUnitIssue);
-          const totals = reservationTotals(evidence.orders, itemId);
-          const reservedUnits = totals.units;
+          const updates: InputChanges = { values: {}, invalid: {} };
+          let result: VerifiedItemReservations;
+          try {
+            result = observation(evidence.item, evidence.physical, evidence.orders, updates);
+          } finally {
+            if (saveForInventory) {
+              evidence.verify();
+              saveInputs(updates);
+            }
+          }
+          const reservedUnits = result.units;
+          const fallback = fallbackReason(result);
           const value = {
             itemVersion: evidence.item.version,
             physical: evidence.physical,
@@ -2228,15 +2666,37 @@ export class StockAvailabilityService {
               reservedUnits,
               evidence.item.keepBackUnits,
             ),
-            verify: evidence.verify,
+            ...(fallback && { fallback }),
+            verify: () => {
+              evidence.verify();
+              if (result.sources) {
+                const current = this.store.readReservationInputs(companyId, itemId)[itemId];
+                for (const seller of result.sources.sellers) {
+                  if (!seller.issue) continue;
+                  const latest = current?.[seller.accountId];
+                  const expected = savedInputs[itemId]?.[seller.accountId];
+                  if (
+                    !latest ||
+                    !expected ||
+                    latest.checkedAt !== seller.checkedAt ||
+                    latest.units !== expected.units ||
+                    JSON.stringify(latest.orders) !== JSON.stringify(expected.orders)
+                  )
+                    throw hold(
+                      'Saved reservations changed during this check. Retry with the latest inputs.',
+                    );
+                }
+              }
+            },
           };
           if (saveForInventory && displayScope) {
             requireCurrentCutoff();
+            if (fallback) value.verify();
             this.store.saveInventoryReservationCheck(
               companyId,
               to,
-              { [itemId]: verifiedReservations(evidence.item, evidence.physical, to, totals) },
-              {},
+              { [itemId]: result },
+              fallback ? { [itemId]: fallback } : {},
               { scope: displayScope },
             );
           }

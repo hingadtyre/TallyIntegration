@@ -16,6 +16,8 @@ export interface ShipmentDeduction extends BillDeduction {
 
 /** Receipt of the first verified sale and its durable shared-stock checks. */
 export type StockCoverageOrder = FlipkartBillingOrder & {
+  /** First stock-feed check that observed this ID, when recorded by this workspace. */
+  firstStockObservedAt?: string;
   stockSyncQueued?: true;
   /** Identity, mapping and whole quantity that the seller confirmed receiving. */
   sellableReturnToken?: string;

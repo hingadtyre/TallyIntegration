@@ -174,9 +174,11 @@ export function KeepBackEditor({
         {!editing && reservations ? (
           <>
             <span>
-              {inputsChanged || reservationStatus
-                ? 'Available at last check'
-                : 'Available for marketplaces'}
+              {reservations.sources && !inputsChanged
+                ? 'Available using saved inputs'
+                : inputsChanged || reservationStatus
+                  ? 'Available at last check'
+                  : 'Available for marketplaces'}
             </span>
             <div>
               <strong>
@@ -190,7 +192,11 @@ export function KeepBackEditor({
                 {reservations.unit || 'units'}
               </strong>
               <ReservationDetails balance={reservations} accounts={accounts} />
-              <small>Orders checked through {formatDateTime(reservations.checkedAt)}</small>
+              {reservations.sources && reservations.calculatedAt ? (
+                <small>Calculated {formatDateTime(reservations.calculatedAt)}</small>
+              ) : (
+                <small>Orders checked through {formatDateTime(reservations.checkedAt)}</small>
+              )}
               {inputsChanged && <small>Stock item or keep-back changed since this check.</small>}
               {reservationStatus && <small>{reservationStatus}</small>}
             </div>

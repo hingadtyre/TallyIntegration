@@ -1,4 +1,9 @@
-import { validateTallyUrl, type TallyCompany, type TallyStockItem } from '../adapters/tally.js';
+import {
+  TallyIdentityError,
+  validateTallyUrl,
+  type TallyCompany,
+  type TallyStockItem,
+} from '../adapters/tally.js';
 import type { Company, Snapshot } from '../shared/contracts.js';
 import { recordActivity } from './activity.js';
 import type { Diagnostics } from './diagnostics.js';
@@ -9,6 +14,15 @@ export interface TallyReader {
   readStock(company: TallyCompany): Promise<TallyStockItem[]>;
 }
 export type TallyReaderFactory = (endpoint: string) => TallyReader;
+function invalidateStockSource(state: Snapshot, companyId: string): void {
+  for (const item of state.items) {
+    if (item.companyId === companyId && item.observedAt !== null) {
+      item.version++;
+      item.observedAt = null;
+    }
+  }
+}
+
 function mergeStock(state: Snapshot, company: Company, items: TallyStockItem[], at: string): void {
   const companyId = company.id;
   company.lastSuccess = at;
@@ -30,6 +44,7 @@ function mergeStock(state: Snapshot, company: Company, items: TallyStockItem[], 
       if (balanceChanged || metadataChanged || availableAgain) {
         for (const listing of state.listings.filter((row) => row.itemId === itemId)) {
           if (unitChanged) {
+            delete listing.fallbackSyncQuantity;
             listing.verified = false;
             listing.syncPendingItemVersion = null;
             listing.orderSyncPending = null;
@@ -129,7 +144,9 @@ export class StockRefresh {
       this.diagnostics.error('tally-refresh', error);
       save((state) => {
         for (const company of state.companies) {
-          if (company.source === 'tally') company.stockIssue = 'read-failed';
+          if (company.source !== 'tally') continue;
+          company.stockIssue = 'read-failed';
+          if (error instanceof TallyIdentityError) invalidateStockSource(state, company.id);
         }
         state.connection = {
           tally: 'offline',
@@ -149,10 +166,7 @@ export class StockRefresh {
       for (const company of state.companies) {
         if (company.source !== 'tally' || loadedIds.has(company.id)) continue;
         company.stockIssue = 'unloaded';
-        for (const item of state.items.filter((row) => row.companyId === company.id)) {
-          if (item.observedAt !== null) item.version++;
-          item.observedAt = null;
-        }
+        invalidateStockSource(state, company.id);
         if (!companyId || company.id === companyId) unavailable.push(company.name);
       }
       state.connection = {
@@ -170,12 +184,14 @@ export class StockRefresh {
       const id = `tally:${discoveredCompany.externalId}`;
       if (companyId && id !== companyId) continue;
       let stock: TallyStockItem[] | undefined;
+      let identityConflict = false;
       try {
         const items = await reader.readStock(discoveredCompany);
         if (new Set(items.map((item) => item.externalId)).size !== items.length)
-          throw new Error('Duplicate Tally stock identity.');
+          throw new TallyIdentityError('Duplicate Tally stock identity.');
         stock = items;
       } catch (error) {
+        identityConflict = error instanceof TallyIdentityError;
         this.diagnostics.error('tally-refresh', error);
       }
       // An independent order poll or seller action can run during the next company's read.
@@ -198,6 +214,7 @@ export class StockRefresh {
           refreshed++;
         } else {
           company.stockIssue = 'read-failed';
+          if (identityConflict) invalidateStockSource(state, id);
           failed.push(company.name);
         }
       });

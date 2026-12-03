@@ -197,7 +197,7 @@ test('schema-four pilot backups restore their mappings with no billing setup', a
   const f = fixture(t);
   customizeBackup(f.backupFile, (db) =>
     db.exec(
-      'DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; PRAGMA user_version = 4;',
+      'DROP TABLE reservation_inputs; DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; PRAGMA user_version = 4;',
     ),
   );
   const manifest = JSON.parse(readFileSync(f.backupFile + '.json', 'utf8'));
@@ -412,7 +412,7 @@ test('older schema-two backup manifests remain eligible and restore into the cur
   const f = fixture(t);
   queryFile(f.backupFile, (database) =>
     database.exec(
-      'DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; DROP TABLE listing_pack_settings; DROP TABLE marketplace_changes; DROP TABLE marketplace_listings; DROP TABLE marketplace_accounts; PRAGMA user_version = 2;',
+      'DROP TABLE reservation_inputs; DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; DROP TABLE listing_pack_settings; DROP TABLE marketplace_changes; DROP TABLE marketplace_listings; DROP TABLE marketplace_accounts; PRAGMA user_version = 2;',
     ),
   );
   const manifest = JSON.parse(readFileSync(`${f.backupFile}.json`, 'utf8'));
@@ -564,7 +564,7 @@ test('schema-two restore keeps later account identities needed for unfinished up
   const f = fixture(t);
   customizeBackup(f.backupFile, (database) =>
     database.exec(
-      'DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; DROP TABLE listing_pack_settings; DROP TABLE marketplace_changes; DROP TABLE marketplace_listings; DROP TABLE marketplace_accounts; PRAGMA user_version = 2;',
+      'DROP TABLE reservation_inputs; DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; DROP TABLE listing_pack_settings; DROP TABLE marketplace_changes; DROP TABLE marketplace_listings; DROP TABLE marketplace_accounts; PRAGMA user_version = 2;',
     ),
   );
   const manifest = JSON.parse(readFileSync(`${f.backupFile}.json`, 'utf8'));

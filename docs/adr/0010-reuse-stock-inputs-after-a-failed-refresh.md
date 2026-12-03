@@ -1,0 +1,13 @@
+# Use the last successful stock input when a refresh fails
+
+On 3 December 2026 the seller chose to keep Calculate, reviewed Publish and company sync working when a Tally stock or Flipkart reservation refresh fails. Use the latest successful value for each input in the same stock calculation and retry the failed source on its next check. This lets a known offline sale lower the advertised quantity during an order outage. A marketplace sale missed during the outage can leave the advertised quantity too high until orders refresh.
+
+With zero keep-back, 16 tyres in Tally and an unbilled Flipkart order for one pack of four leave 12 tyres available. An unrelated sale of two lowers Tally stock to 14. Carrying the four reserved tyres forward gives 10 available. When a matching bill deducts those four in Tally, the balance becomes 10 and the reservation clears in the same calculation. Those 10 tyres can supply two complete packs of four.
+
+Apply the listing's configured advertising rules to the resulting pack quantity, including minimum-five and Advertise 100 when enabled and applicable. An eligible Tally-driven update can raise or lower a listing using a carried-forward input. Existing publication triggers determine when an update is due. Keep the original successful check times visible so the seller can tell which input was carried forward.
+
+The listings that share a stock item wait if a participating seller's reservations for that item have never been checked successfully and its first check fails. A successful check that finds zero reservations establishes a usable starting value. Other stock items with sufficient reservation history can continue syncing.
+
+When a seller feed identifies an order and its mapped stock item, pack size and quantity, an unclear sale, return or cancellation status keeps the outstanding units reserved. An order for one pack of four can therefore hold four tyres while the seller checks its status. Keep the order visible for review and continue calculating the balance for the other listings. A verified cancellation before dispatch or a verified Tally deduction can release the units it covers.
+
+On a partial refresh, use newly verified orders from each seller that responded and carry forward the outstanding reservations of each seller whose check failed. Count each seller's order item once across retries and retain each seller's own check time. For example, with 14 tyres in Tally and zero keep-back, seller B's four reserved tyres still count when B is unreachable. If seller A previously had none and now reports an order for two tyres, six are reserved and eight are available. Seeing A's order again on the next check still gives six reserved.

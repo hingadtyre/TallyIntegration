@@ -125,6 +125,9 @@ export function readSnapshot(database: DatabaseSync): Snapshot {
           }),
           syncPendingItemVersion: pack.sync_pending_item_version,
           orderSyncPending: pack.order_sync_pending,
+          ...(pack.fallback_sync_quantity != null && {
+            fallbackSyncQuantity: pack.fallback_sync_quantity,
+          }),
         }),
       };
     });
@@ -349,6 +352,7 @@ export function writeSnapshot(database: DatabaseSync, input: Snapshot): void {
           row.packageAvailable !== undefined ||
           row.syncPendingItemVersion != null ||
           row.orderSyncPending != null ||
+          row.fallbackSyncQuantity !== undefined ||
           row.sourceScope != null ||
           row.tyreFloor !== undefined ||
           row.tyreAdvertise100 !== undefined,
@@ -368,6 +372,7 @@ export function writeSnapshot(database: DatabaseSync, input: Snapshot): void {
         }),
         sync_pending_item_version: row.syncPendingItemVersion ?? null,
         order_sync_pending: row.orderSyncPending ?? null,
+        ...(version >= 23 && { fallback_sync_quantity: row.fallbackSyncQuantity ?? null }),
       })),
   );
   syncTable(

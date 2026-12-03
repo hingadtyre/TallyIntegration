@@ -394,7 +394,14 @@ async function mappedInventory(
   } = {},
 ) {
   let physical = options.physical ?? 14;
-  const readStock = async () => [{ externalId: 'item', name: 'Tyres', unit: 'pieces', physical }];
+  let tallyOutage: 'stock' | 'all' | null = null;
+  function checkTallyConnection() {
+    if (tallyOutage === 'all') throw new Error('Tally fixture unreachable');
+  }
+  const readStock = async () => {
+    if (tallyOutage) throw new Error('Tally fixture stock unavailable');
+    return [{ externalId: 'item', name: 'Tyres', unit: 'pieces', physical }];
+  };
   const orders: FlipkartBillingOrder[] = [];
   const ordersBySeller = new Map([['seller-a', orders]]);
   const bills: TallySalesBill[] = [];
@@ -402,9 +409,15 @@ async function mappedInventory(
   let beforeOrders: (() => Promise<void>) | undefined;
   const f = fixture(t, 'live', {
     tally: () => ({
-      listLedgers: async () => [{ externalId: 'flipkart-ledger', name: 'Flipkart sales' }],
+      listLedgers: async () => {
+        checkTallyConnection();
+        return [{ externalId: 'flipkart-ledger', name: 'Flipkart sales' }];
+      },
       readStock,
-      readSalesBills: async () => structuredClone(bills),
+      readSalesBills: async () => {
+        checkTallyConnection();
+        return structuredClone(bills);
+      },
     }),
     orders: options.orderReader ?? {
       readOrders: async () => structuredClone(orders),
@@ -427,6 +440,7 @@ async function mappedInventory(
       marketplaces: f.service,
       createTallyReader: () => ({
         async listCompanies() {
+          checkTallyConnection();
           return [{ externalId: 'a', name: 'Tally company' }];
         },
         readStock,
@@ -492,6 +506,9 @@ async function mappedInventory(
     setPhysical(value: number) {
       physical = value;
     },
+    setTallyOutage(value: typeof tallyOutage) {
+      tallyOutage = value;
+    },
   };
 }
 
@@ -533,10 +550,11 @@ test('opening Inventory shares one background verification and keeps the previou
       ?.reservationCheckOnOpen,
   );
   s.setOrdersOffline(true);
-  await assert.rejects(restarted.openInventoryReservations(companyId));
+  await restarted.openInventoryReservations(companyId);
   const failed = restarted.snapshot().inventoryReservations?.[companyId];
-  assert.deepEqual(failed?.items[id], verified);
-  assert.ok(failed?.error);
+  assert.equal(failed?.items[id].units, verified.units);
+  assert.equal(failed?.items[id].sources?.sellers[0].checkedAt, verified.checkedAt);
+  assert.ok(failed?.items[id].sources?.sellers[0].issue);
   assert.equal(scans.mock.callCount(), 2);
 });
 
@@ -560,13 +578,16 @@ test('a reopened live database shows its saved balance if the first Tally read f
       }),
     });
     assert.deepEqual(inventory.snapshot().inventoryReservations?.[companyId].items[id], saved);
-    await assert.rejects(inventory.openInventoryReservations(companyId), /verify Tally stock/);
+    s.setTallyOutage('stock');
+    await inventory.openInventoryReservations(companyId);
     const after = inventory.snapshot().inventoryReservations?.[companyId];
-    assert.deepEqual(after?.items[id], saved);
-    assert.match(after?.error ?? '', /Tally/);
+    assert.equal(after?.items[id].physical, saved.physical);
+    assert.equal(after?.items[id].sources?.tallyAt, prior.items[0].observedAt);
+    assert.match(after?.items[id].sources?.tallyIssue ?? '', /Tally/i);
   } finally {
     reopened.close();
   }
+  s.setTallyOutage(null);
   const recovery = await s.service.refreshInventory(companyId);
   assert.equal(recovery.refresh.partial, false, recovery.refresh.message);
   assert.equal(recovery.inventoryReservations?.[companyId].error, undefined);
@@ -909,19 +930,18 @@ test('Inventory and Marketplaces report the same automatic stock state as setup 
   assert.match(status(), /previous update result/);
 });
 
-test('company preview waits for a mapped order to be verified even when Tally cannot fill one pack', async (t) => {
+test('company preview holds the mapped order’s four units while its status needs review', async (t) => {
   const { s, dest, sale, mapped } = await mapUnresolvedFourPack(t);
   const { companyId } = s.item;
-  assert.match(mapped.listings.find((row) => row.id === dest.id)!.automationStatus!, /unresolved/);
+  assert.equal(mapped.proposals.find((row) => row.listingId === dest.id)?.quantity, 0);
   s.service.automation(companyId, false);
   const previewRow = async () =>
     (await s.service.automationReviews.preview(companyId)).rows.find(
       (row) => row.listingId === dest.id,
     )!;
-  const waiting = await previewRow();
-  assert.equal(waiting.status, 'waiting');
-  assert.equal(waiting.proposed, null);
-  assert.match(waiting.reason!, /unresolved/);
+  const held = await previewRow();
+  assert.equal(held.status, 'ready');
+  assert.equal(held.proposed, 0);
 
   s.orders[0] = sale;
   const verified = await previewRow();
@@ -1462,7 +1482,7 @@ test('a missing live quantity cannot erase a known Flipkart stock change after r
   assert.deepEqual(s.f.writes, []);
 });
 
-test('an unchanged calculation cannot refill remotely changed stock or publish without fresh order evidence', async (t) => {
+test('a listing change invalidates an older review and a new review can publish with saved order evidence', async (t) => {
   const s = await mappedInventory(t);
   const review = s.prepare();
   s.remote.locations[0].quantity = 3;
@@ -1472,10 +1492,12 @@ test('an unchanged calculation cannot refill remotely changed stock or publish w
   assert.match(conflict.message, /The listing changed/);
   const fresh = s.prepare();
   s.setOrdersOffline(true);
-  const [missing] = (await s.service.publish(fresh.id)).rows;
-  assert.deepEqual([missing.status, missing.latestQuantity], ['blocked', undefined]);
-  assert.match(missing.message, /orders|shipments/i);
-  assert.deepEqual(s.f.writes, []);
+  const [sent] = (await s.service.publish(fresh.id)).rows;
+  assert.equal(sent.status, 'confirmed', sent.message);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [7],
+  );
 });
 
 test('restocking from four to six publishes five until the Flipkart order is billed', async (t) => {
@@ -1540,6 +1562,183 @@ function recordMappedSale(s: Awaited<ReturnType<typeof mappedInventory>>, quanti
     orderDate: new Date().toISOString(),
   });
 }
+
+test('Calculate and reviewed Publish use the last successful Tally balance while Tally is offline', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 16, packSize: 4, tyreFloor: false });
+  const company = s.item.companyId;
+  const ids = [s.listing.id];
+  recordMappedSale(s);
+  assert.equal((await s.service.calculateAvailable(company, ids)).proposals[0].quantity, 3);
+  const prior = s.service.snapshot().items[0].observedAt;
+  s.setTallyOutage('stock');
+  await s.service.refresh(company);
+  const calculated = await s.service.calculateAvailable(company, ids);
+  assert.equal(calculated.calculation[0].status, 'ready', calculated.calculation[0].reason);
+  assert.equal(calculated.items[0].observedAt, prior);
+  assert.equal(calculated.proposals[0].quantity, 3);
+  const review = await s.service.prepareReview(company, ids);
+  const [result] = (await s.service.publish(review.id)).rows;
+  assert.equal(result.status, 'confirmed', result.message);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [3],
+  );
+});
+
+for (const outage of ['stock', 'all'] as const) {
+  test(`the order poll publishes a new four-pack sale while Tally fails (${outage})`, async (t) => {
+    const s = await mappedInventory(t, 'manual', { physical: 14, packSize: 4, tyreFloor: false });
+    const { companyId, id } = s.item;
+    s.service.automation(companyId, true);
+    const timers = new Map<number, () => void>();
+    const running = s.inventory({
+      now: Date.now,
+      schedule(callback, delay) {
+        timers.set(delay, callback);
+        return () => timers.delete(delay);
+      },
+    });
+    running.start();
+    try {
+      await running.idle();
+      const healthy = await running.refresh(companyId);
+      const tallyAt = healthy.items.find((item) => item.id === id)!.observedAt;
+      assert.ok(tallyAt);
+      assert.equal(healthy.inventoryReservations?.[companyId].items[id].units, 0);
+      assert.equal(s.remote.locations[0].quantity, 3);
+
+      s.setTallyOutage(outage);
+      const failed = await running.refresh(companyId);
+      assert.equal(failed.connection.tally, outage === 'all' ? 'offline' : 'online');
+      assert.equal(
+        failed.companies.find((company) => company.id === companyId)?.stockIssue,
+        'read-failed',
+      );
+      const writesBeforeSale = s.f.writes.length;
+      recordMappedSale(s);
+      async function pollOrders() {
+        timers.get(healthy.settings.marketplaceSeconds * 1000)!();
+        await running.idle();
+      }
+      await pollOrders();
+      const balance = running.snapshot().inventoryReservations?.[companyId].items[id];
+      assert.deepEqual([balance?.physical, balance?.units, balance?.keepBackUnits], [14, 4, 0]);
+      assert.equal(balance?.sources?.tallyAt, tallyAt);
+      assert.equal(s.remote.locations[0].quantity, 2);
+      await pollOrders();
+      assert.deepEqual(
+        s.f.writes.slice(writesBeforeSale).map((write) => write.quantity),
+        [2],
+      );
+      assert.equal(running.snapshot().inventoryReservations?.[companyId].items[id].units, 4);
+    } finally {
+      running.stop();
+      await running.idle();
+    }
+  });
+}
+
+test('company sync carries a four-tyre reservation forward, respects a later sale and retries its inputs', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 16, packSize: 4, tyreFloor: false });
+  const company = s.item.companyId;
+  const marker = () =>
+    s.service.snapshot().listings.find((row) => row.id === s.listing.id)?.fallbackSyncQuantity;
+  recordMappedSale(s);
+  s.service.automation(company, true);
+  await s.service.refresh(company);
+  assert.equal(s.remote.locations[0].quantity, 3);
+  s.setOrdersOffline(true);
+  s.setPhysical(14);
+  await s.service.refresh(company);
+  assert.equal(s.remote.locations[0].quantity, 2);
+  assert.equal(marker(), 2);
+  s.remote.locations[0].quantity = 1;
+  await s.f.service.refresh(s.account.id);
+  await s.service.refresh(company);
+  assert.equal(
+    s.remote.locations[0].quantity,
+    1,
+    'unchanged fallback cannot refill a marketplace sale',
+  );
+  s.setOrdersOffline(false);
+  await s.service.refresh(company);
+  assert.equal(marker(), undefined);
+  assert.equal(
+    s.remote.locations[0].quantity,
+    1,
+    'recovery alone with the same target cannot refill stock',
+  );
+  s.bills.push({
+    externalId: 'posted-sale',
+    number: 'F1',
+    date: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
+    reference: 'sale-line',
+    narration: '',
+    lines: [{ itemExternalId: 'item', quantity: 4, unit: 'pieces' }],
+  });
+  s.setPhysical(10);
+  await s.service.refresh(company);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [3, 2, 2],
+  );
+  assert.equal(s.service.snapshot().inventoryReservations?.[company].items[s.item.id].units, 0);
+});
+
+test('sync reconciles a billed reservation after the order feed recovers without another Tally change', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 16, packSize: 4, tyreFloor: false });
+  const company = s.item.companyId;
+  recordMappedSale(s);
+  s.service.automation(company, true);
+  await s.service.refresh(company);
+  s.setOrdersOffline(true);
+  s.setPhysical(12);
+  await s.service.refresh(company);
+  assert.equal(s.remote.locations[0].quantity, 2);
+  s.bills.push({
+    externalId: 'bill',
+    number: 'F1',
+    date: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
+    reference: 'sale-line',
+    narration: '',
+    lines: [{ itemExternalId: 'item', quantity: 4, unit: 'pieces' }],
+  });
+  s.setOrdersOffline(false);
+  await s.service.refresh(company);
+  await s.service.refresh(company);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [3, 2, 3],
+  );
+});
+
+test('fallback Tally changes can advertise 100 at five packs and five below the threshold', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 4, packSize: 1 });
+  const company = s.item.companyId;
+  const row = s.service.snapshot().listings.find((listing) => listing.id === s.listing.id)!;
+  s.service.mapping({
+    itemId: s.item.id,
+    listingId: row.id,
+    listingVersion: row.version,
+    confirmPackEvidence: true,
+    packSource: 'manual',
+    packSize: 1,
+    sourceScope: 'company',
+    tyreFloor: true,
+    tyreAdvertise100: true,
+  });
+  s.service.automation(company, true);
+  await s.service.refresh(company);
+  s.setOrdersOffline(true);
+  s.setPhysical(5);
+  await s.service.refresh(company);
+  s.setPhysical(4);
+  await s.service.refresh(company);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [100, 5],
+  );
+});
 
 test('Tally sync retries a missing Flipkart quantity once and uses the available pack count', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 10, packSize: 1, tyreFloor: false });
@@ -2160,7 +2359,7 @@ test('mapping a ready-to-dispatch four-pack with no courier-return flag reserves
   }
 });
 
-async function mapUnresolvedFourPack(t: TestContext) {
+async function mapUnresolvedFourPack(t: TestContext, disputedBill = false) {
   const s = await mappedInventory(t, 'manual', { physical: 3, packSize: 1, tyreFloor: false });
   const dest = s.service.snapshot().listings.find((listing) => listing.location === 'warehouse-b')!;
   const sale = {
@@ -2174,6 +2373,15 @@ async function mapUnresolvedFourPack(t: TestContext) {
     orderDate: new Date().toISOString(),
   };
   s.orders.push({ ...sale, stockDisposition: 'uncertain', eligibilityUnverified: true });
+  if (disputedBill)
+    s.bills.push({
+      externalId: 'incorrect-deduction',
+      number: 'B1',
+      reference: sale.orderItemId,
+      narration: '',
+      date: new Date(Date.parse(sale.orderDate) + 330 * 60_000).toISOString().slice(0, 10),
+      lines: [{ itemExternalId: s.item.externalId, quantity: 2, unit: s.item.unit }],
+    });
   await s.f.service.checkStockOrders(s.item.companyId, {});
   s.service.automation(s.item.companyId, true);
   const mapped = await s.service.mapAndCalculate({
@@ -2189,12 +2397,11 @@ async function mapUnresolvedFourPack(t: TestContext) {
   return { s, dest, sale, mapped };
 }
 
-test('an unresolved late-mapped order cannot publish a zero calculated from raw Tally stock', async (t) => {
+test('a newly mapped four-pack with uncertain status can reduce advertised stock to zero', async (t) => {
   const { s, dest, sale, mapped } = await mapUnresolvedFourPack(t);
-  assert.match(mapped.listings.find((row) => row.id === dest.id)!.proposalIssue!, /unresolved/);
-  assert.ok(!mapped.proposals.some((draft) => draft.listingId === dest.id));
+  assert.equal(mapped.proposals.find((draft) => draft.listingId === dest.id)?.quantity, 0);
   await s.service.refresh();
-  assert.equal(s.f.writes.length, 0);
+  assert.equal(s.remote.locations[1].quantity, 0);
 
   s.orders[0] = sale;
   await s.service.refresh();
@@ -2204,8 +2411,8 @@ test('an unresolved late-mapped order cannot publish a zero calculated from raw 
 });
 
 for (const save of ['individual', 'bulk'] as const) {
-  test(`a zero draft saved through the ${save} action preserves the pending order check`, async (t) => {
-    const { s, dest, sale } = await mapUnresolvedFourPack(t);
+  test(`a zero draft saved through the ${save} action preserves the pending check for a disputed bill`, async (t) => {
+    const { s, dest, sale } = await mapUnresolvedFourPack(t, true);
     const { companyId } = s.item;
     const saved =
       save === 'individual'
@@ -2232,6 +2439,7 @@ for (const save of ['individual', 'bulk'] as const) {
       assert.equal(paused.paused, true);
       assert.equal(paused.orderProposalPending, true);
     } else {
+      s.bills.length = 0;
       s.orders[0] = sale;
       const recovered = await s.service.refresh();
       const verified = recovered.listings.find((entry) => entry.id === dest.id)!;
@@ -2429,30 +2637,37 @@ test('Calculate respects a concurrent manual edit and replaces it only after a s
   assert.equal(changed.calculation[0].status, 'blocked');
   assert.match(changed.calculation[0].reason!, /selected draft changed/);
   s.setOrdersOffline(true);
-  const blocked = await calculate();
-  assert.equal(blocked.calculation[0].status, 'blocked');
-  assert.equal(blocked.proposals[0].quantity, 1);
-  assert.equal(blocked.proposals[0].edited, true);
+  assert.equal(changed.proposals[0].quantity, 1);
+  assert.equal(changed.proposals[0].edited, true);
+  const retried = await calculate();
+  assert.equal(retried.calculation[0].status, 'ready');
+  assert.equal(retried.proposals[0].quantity, 7);
+  assert.equal(retried.proposals[0].edited, false);
   s.setOrdersOffline(false);
   const draft = (await calculate()).proposals[0];
   assert.deepEqual([draft.quantity, draft.edited], [7, false]);
 });
 
-test('a failed Calculate keeps the last calculated quantity stale until verification succeeds', async (t) => {
+test('Calculate uses saved reservation units and preserves their time until the next successful check', async (t) => {
   const s = await mappedInventory(t);
   const companyId = s.item.companyId;
   const ids = [s.listing.id];
   const calculate = () => s.service.calculateAvailable(companyId, ids);
-  const original = (await calculate()).proposals[0];
+  const first = await calculate();
+  const original = first.proposals[0];
   s.setOrdersOffline(true);
 
-  const blocked = (await calculate()).calculation[0];
-  assert.equal(blocked.status, 'blocked');
-  assert.match(blocked.reason!, /Could not verify/);
+  assert.equal((await calculate()).calculation[0].status, 'ready');
   const saved = s.service.snapshot();
-  assert.deepEqual(saved.proposals[0], { ...original, stale: true });
-  assert.equal(saved.listings.find((row) => row.id === ids[0])?.proposalIssue, blocked.reason);
-  assert.ok(s.service.review(companyId, ids).rows[0].problem);
+  const item = saved.inventoryReservations![companyId].items[s.item.id];
+  assert.equal(
+    item.sources?.sellers[0].checkedAt,
+    first.inventoryReservations![companyId].items[s.item.id].checkedAt,
+  );
+  assert.ok(item.sources?.sellers[0].issue);
+  assert.equal(saved.proposals[0].quantity, original.quantity);
+  assert.equal(saved.proposals[0].stale, false);
+  assert.equal(s.service.review(companyId, ids).rows[0].problem, null);
 
   s.setOrdersOffline(false);
   const retried = await calculate();

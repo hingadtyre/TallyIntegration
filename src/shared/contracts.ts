@@ -43,14 +43,29 @@ export interface SellerAccount {
 }
 export const reservationCheckMaxAgeMs = 120_000;
 
-/** Latest complete company order check for this stock item, in Tally base units. */
+/** Latest reservation calculation for this stock item, in Tally base units. */
 export interface ItemReservations {
   itemVersion: number;
   physical: number;
   checkedAt: string;
   units: number;
   bySeller: { accountId: string; units: number }[];
+  /** A mixed calculation retains the original successful times for its inputs. */
+  calculatedAt?: string;
+  sources?: {
+    tallyAt: string;
+    tallyIssue?: string;
+    sellers: { accountId: string; checkedAt: string; issue?: string }[];
+  };
 }
+export interface SavedReservationInput {
+  checkedAt: string;
+  unit: string;
+  units: number;
+  /** An upgraded item observation may only have recorded the seller's total. */
+  orders?: Record<string, number>;
+}
+export type ReservationInputs = Record<string, Record<string, SavedReservationInput>>;
 /** Display history keeps the Tally unit and keep-back from the same verification. */
 export interface VerifiedItemReservations extends ItemReservations {
   unit: string;
@@ -89,6 +104,8 @@ export interface Listing {
   syncPendingItemVersion?: number | null;
   /** A verified order queued a decrease check for this shared stock item. */
   orderSyncPending?: string | null;
+  /** Last full-sync target sent with a carried-forward input, awaiting reconciliation. */
+  fallbackSyncQuantity?: number;
   id: string;
   accountId: string;
   sku: string;
@@ -227,6 +244,8 @@ export interface Review {
   publishingEnabled: boolean;
 }
 export interface InventoryPublishRow {
+  /** Previously published fallback inputs still lead to the same target. */
+  unchangedCalculation?: true;
   listingId: string;
   sku: string;
   status: 'confirmed' | 'unchanged' | 'blocked' | 'failed' | 'uncertain';

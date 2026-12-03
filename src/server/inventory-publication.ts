@@ -34,6 +34,9 @@ export interface InventoryIntent {
   keepBackConfirmation?: MarketplaceApplyInput['keepBackConfirmation'];
   /** Receipt authorizing a decrease-only check when there is no Tally change. */
   orderOnly?: string;
+  /** Reconcile an already accepted full-sync target when its inputs recover. */
+  fallbackRetry?: number;
+  reduceOnly?: boolean;
   /** A seller-reviewed calculated update while company automation is off. */
   trial?: {
     marketplaceId: string;
@@ -50,7 +53,7 @@ export function inventoryTarget(
   intent: InventoryIntent,
   marketplace: MarketplaceListing,
   availableUnits?: number,
-  deferOrderOnlyLimit = false,
+  phase: 'prepare' | 'review' | 'dispatch' = 'dispatch',
 ): { listing: Listing; quantity: number } {
   const listing = state.listings.find((row) => row.id === intent.listingId);
   if (
@@ -61,7 +64,12 @@ export function inventoryTarget(
   )
     throw new InputError('The mapped listing changed. Review the current destination.', 409);
   const company = state.companies.find((row) => row.id === intent.companyId);
-  const { item } = requireStockSource(state, listing);
+  const { item } = requireStockSource(
+    state,
+    listing,
+    undefined,
+    availableUnits !== undefined || (phase === 'review' && !!intent.draft && !intent.draft.edited),
+  );
   if (!company || company.id !== item.companyId || item.version !== intent.itemVersion)
     throw new InputError('Tally stock or the mapping changed. Recalculate the current stock.', 409);
   if (listing.version !== intent.listingVersion)
@@ -103,7 +111,11 @@ export function inventoryTarget(
   } else if (!draft) {
     const current = intent.orderOnly
       ? listing.orderSyncPending === intent.orderOnly && listing.syncPendingItemVersion == null
-      : listing.syncPendingItemVersion === item.version;
+      : intent.fallbackRetry !== undefined
+        ? listing.fallbackSyncQuantity === intent.fallbackRetry &&
+          listing.syncPendingItemVersion == null &&
+          !listing.orderSyncPending
+        : listing.syncPendingItemVersion === item.version;
     if (!company.automation || listing.paused || !current)
       throw new InputError('This automatic update is no longer current.', 409);
   } else if (intent.calculatedReview) {
@@ -138,11 +150,11 @@ export function inventoryTarget(
       'The calculated stock changed. Preview the new quantity before trying this listing.',
       409,
     );
-  if (intent.orderOnly) {
+  if (intent.orderOnly || intent.reduceOnly) {
     const pickup = marketplace.locations.find((loc) => loc.id === listing.location);
     const observed = pickup?.quantity;
     if (observed != null) quantity = Math.min(quantity, observed);
-    else if (!deferOrderOnlyLimit) {
+    else if (phase !== 'prepare') {
       if (pickup?.status !== 'ENABLED')
         throw new InputError(
           'Refresh the listing to verify the pickup location for this shared sale.',
@@ -185,6 +197,7 @@ export function activateInventoryIntent(
   state: Snapshot,
   intent: InventoryIntent,
   listing: Listing,
+  fallbackTarget?: number,
 ): void {
   if (intent.trial) return;
   if (intent.draft?.edited) {
@@ -196,5 +209,14 @@ export function activateInventoryIntent(
   }
   if (intent.draft) state.proposals = state.proposals.filter((row) => row.listingId !== listing.id);
   listing.syncPendingItemVersion = null;
-  listing.orderSyncPending = null;
+  if (!intent.orderOnly || fallbackTarget === undefined) listing.orderSyncPending = null;
+  if (!intent.orderOnly) {
+    if (
+      fallbackTarget !== undefined &&
+      !listing.paused &&
+      state.companies.find((c) => c.id === intent.companyId)?.automation
+    )
+      listing.fallbackSyncQuantity = fallbackTarget;
+    else delete listing.fallbackSyncQuantity;
+  }
 }

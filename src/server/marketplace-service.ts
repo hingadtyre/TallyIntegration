@@ -40,11 +40,12 @@ import {
   updateInventoryObservations,
 } from './marketplace-catalog.js';
 import {
+  blocksListing,
   MarketplacePublication,
   sameListingIdentity,
   type ListingTransport,
 } from './marketplace-publication.js';
-import { desiredStock } from './proposals.js';
+import { desiredStock, needsStockEvidence } from './proposals.js';
 import { StockAvailabilityService, type StockEvidencePurpose } from './stock-availability.js';
 import { BillLookupService } from './bill-lookup.js';
 import { TrackedBillingService } from './tracked-billing.js';
@@ -782,8 +783,7 @@ export class MarketplaceService {
             item,
             'ongoing',
           );
-          const positive = desiredStock(state, row, 'current', undefined, item) > 0;
-          const needsOrderCheck = positive || row.orderProposalPending;
+          const needsOrderCheck = needsStockEvidence(state, row, item);
           if (state.mode === 'live') {
             if (!trackingIssues.has(company.id)) {
               trackingIssues.set(
@@ -796,10 +796,13 @@ export class MarketplaceService {
             }
             const issue = trackingIssues.get(company.id);
             if (needsOrderCheck && issue) throw new InputError(issue);
-            if (positive && row.policy === 'limited')
+            if (row.policy === 'limited' && (row.remaining ?? 0) > 0 && needsOrderCheck)
               throw new InputError('Positive Limited sales need verified allowance accounting.');
           }
-          const queued = row.syncPendingItemVersion != null || !!row.orderSyncPending;
+          const queued =
+            row.syncPendingItemVersion != null ||
+            !!row.orderSyncPending ||
+            row.fallbackSyncQuantity !== undefined;
           const lastBlocker =
             (queued && this.blockedSyncReasons.get(row.id)) ||
             (row.orderProposalPending && row.proposalIssue) ||
@@ -1097,9 +1100,9 @@ export class MarketplaceService {
       const protectedStock =
         !intent.draft?.edited &&
         (this.mode === 'live' || this.store.readStockCoverage(intent.companyId)) &&
-        (row.orderProposalPending || desiredStock(state, row) > 0);
+        (needsStockEvidence(state, row) || intent.fallbackRetry !== undefined);
       let evidence = protectedStock
-        ? await this.availableStock(intent.companyId, row.itemId!, batch)
+        ? await this.availableStock(intent.companyId, row.itemId!, batch, !!intent.trial)
         : undefined;
       const keepBack =
         intent.draft?.edited && intent.draft.quantity > 0 && row.location
@@ -1113,12 +1116,44 @@ export class MarketplaceService {
         const result = await this.serial(row.accountId, async () => {
           verifySeller();
           const token = await this.verifiedToken(row.accountId);
+          const current = this.store.read();
+          if (intent.fallbackRetry !== undefined) {
+            const desired = desiredStock(current, row, 'current', evidence?.available);
+            if (desired === intent.fallbackRetry) {
+              if (
+                this.store
+                  .readMarketplace()
+                  .changes.some((change) => blocksListing(change, row.accountId, marketplace.id))
+              )
+                throw new InputError(
+                  'Check the previous update result before reconciling this listing.',
+                  409,
+                );
+              verifyReview?.();
+              verifySeller();
+              evidence?.verify();
+              const verifyTarget = (latest: Snapshot) => {
+                const { listing } = inventoryTarget(
+                  latest,
+                  intent,
+                  marketplace,
+                  evidence?.available,
+                  'prepare',
+                );
+                if (!evidence?.fallback) delete listing.fallbackSyncQuantity;
+              };
+              if (evidence?.fallback) verifyTarget(current);
+              else this.store.update(verifyTarget);
+              return { unchangedInputs: true as const };
+            }
+            intent = { ...intent, reduceOnly: desired < intent.fallbackRetry };
+          }
           const { listing, quantity } = inventoryTarget(
-            this.store.read(),
+            current,
             intent,
             marketplace,
             evidence?.available,
-            true,
+            'prepare',
           );
           return this.publisher.apply(
             row.accountId,
@@ -1131,6 +1166,9 @@ export class MarketplaceService {
             intent,
             {
               available: evidence?.available,
+              fallbackTarget: evidence?.fallback
+                ? desiredStock(current, listing, 'current', evidence.available)
+                : undefined,
               stockRecheck: { destination },
               keepBack,
               verify: () => {
@@ -1150,6 +1188,13 @@ export class MarketplaceService {
           evidence = await this.availableStock(intent.companyId, row.itemId!);
           continue;
         }
+        if (result && 'unchangedInputs' in result)
+          return {
+            ...identity,
+            status: 'unchanged',
+            unchangedCalculation: true,
+            message: 'The stock calculation is unchanged. No update was sent.',
+          };
         if (!result)
           return {
             ...identity,
@@ -1365,6 +1410,7 @@ export class MarketplaceService {
           // A pending correction belongs to the old restriction. Returning to
           // Auto must wait for its own Tally change or an explicit publication.
           if (row.policy !== 'auto') {
+            delete row.fallbackSyncQuantity;
             row.syncPendingItemVersion = null;
             row.orderSyncPending = null;
           }

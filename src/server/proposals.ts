@@ -23,6 +23,7 @@ export function requireStockSource(
   state: Snapshot,
   listing: Listing,
   item = state.items.find((row) => row.id === listing.itemId),
+  allowLastRead = false,
 ): { item: StockItem; physical: number; packSize: number } {
   if (billingOnlyMapping(listing))
     throw new InputError(
@@ -41,10 +42,24 @@ export function requireStockSource(
       'Refresh the reported package count and review Set of before calculating.',
     );
   const company = state.companies.find((row) => row.id === item.companyId);
-  if (!hasCurrentTallyObservation(state, company, item.observedAt)) {
+  if (
+    !hasCurrentTallyObservation(state, company, item.observedAt) &&
+    !(allowLastRead && company?.lastSuccess && company.stockIssue === 'read-failed')
+  ) {
     throw new InputError('Tally stock is stale. Refresh before reviewing changes.');
   }
   return { item, physical: item.physical, packSize: listing.packSize };
+}
+
+/** A failed stock read needs a checked calculation even when its saved balance is zero. */
+export function needsStockEvidence(state: Snapshot, listing: Listing, item?: StockItem): boolean {
+  const source = requireStockSource(state, listing, item, true);
+  const company = state.companies.find((entry) => entry.id === source.item.companyId);
+  return (
+    !!listing.orderProposalPending ||
+    company?.stockIssue === 'read-failed' ||
+    desiredStock(state, listing, 'current', undefined, source.item) > 0
+  );
 }
 
 export function desiredStock(
@@ -54,7 +69,7 @@ export function desiredStock(
   availableUnits?: number,
   item?: StockItem,
 ): number {
-  const source = requireStockSource(state, listing, item);
+  const source = requireStockSource(state, listing, item, availableUnits !== undefined);
   // Manual Inventory edits retain their original upper bound from Tally. Overriding
   // the lower, verified keep-back availability requires a separate confirmation.
   const manualCeiling = policy === 'manual-ceiling';
@@ -78,7 +93,7 @@ export function prepareProposal(
   editedQuantity?: number,
   availableUnits?: number,
 ): Proposal {
-  const { item } = requireStockSource(state, listing);
+  const { item } = requireStockSource(state, listing, undefined, availableUnits !== undefined);
   const calculated = desiredStock(state, listing, 'current', availableUnits);
   const quantity = editedQuantity ?? calculated;
   const issue = draftStockLimitIssue(quantity);

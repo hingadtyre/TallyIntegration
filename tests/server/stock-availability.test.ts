@@ -6,7 +6,11 @@ import {
   type FlipkartBillingShipment,
   type FlipkartBillingOrder,
 } from '../../src/adapters/flipkart-billing.js';
-import type { TallySalesBill, TallyStockItem } from '../../src/adapters/tally.js';
+import {
+  TallyIdentityError,
+  type TallySalesBill,
+  type TallyStockItem,
+} from '../../src/adapters/tally.js';
 import { BillingService, type BillingSources } from '../../src/server/billing-service.js';
 import { TrackedBillingService } from '../../src/server/tracked-billing.js';
 import { BillLookupService } from '../../src/server/bill-lookup.js';
@@ -270,6 +274,128 @@ test('the Inventory snapshot shows the saved catalogue check for each seller', (
   );
 });
 
+test('a new order with an unclear status holds one pack, queues the shared stock and remains under review across retries', async (t) => {
+  const s = setup(t, [4, 2]);
+  s.setStock(16);
+  const [sale] = s.orders.get('seller-0')!;
+  const ambiguous: FlipkartBillingOrder = {
+    ...sale,
+    stockDisposition: 'uncertain',
+    stockShipmentId: 'parcel',
+    eligibilityUnverified: true,
+  };
+  s.orders.set('seller-0', [ambiguous]);
+  s.orders.set('seller-1', []);
+  s.confirm();
+  await s.scan();
+  const queue = s.f.store.read().listings[0].orderSyncPending;
+  assert.ok(queue);
+  assert.ok(s.f.store.read().listings.every((listing) => listing.orderSyncPending === queue));
+  assert.equal((await s.available()).available, 12);
+  const review = await s.returnRow();
+  assert.equal(review.status, 'review');
+  assert.equal(review.reviewHoldUnits, 4);
+  s.restoreService();
+  s.setStock(10);
+  s.orders.set('seller-0', [ambiguous, ambiguous]);
+  assert.equal((await s.calculate()).available, 6);
+  assert.equal(s.f.store.read().listings[0].orderSyncPending, queue);
+  s.orders.set('seller-0', [{ ...sale, stockShipmentId: 'parcel', stockDisposition: 'cancelled' }]);
+  assert.equal((await s.available()).available, 10);
+});
+
+test('a split order holds an uncertain shipment and releases verified cancelled and billed siblings', async (t) => {
+  const s = setup(t, [2]);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].field = 'number';
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  s.confirm();
+  const [sale] = s.orders.get('seller-0')!;
+  const parts: FlipkartBillingShipment[] = [
+    {
+      shipmentId: 'unclear',
+      quantity: 2,
+      invoiceNumber: null,
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    },
+    { shipmentId: 'cancelled', quantity: 1, invoiceNumber: null, stockDisposition: 'cancelled' },
+    { shipmentId: 'billed', quantity: 1, invoiceNumber: 'INV-1', marketplaceStatus: 'PACKED' },
+  ];
+  s.bills.set('seller-0', [{ ...s.bill(), number: 'INV-1', reference: '' }]);
+  const order = summarizeShipments({ ...sale, quantity: 4 }, parts);
+  s.orders.set('seller-0', [order]);
+  assert.equal((await s.available()).reservedUnits, 4);
+  const review = await s.returnRow();
+  assert.equal(review.status, 'review');
+  assert.equal(review.reviewHoldUnits, 4);
+  assert.equal(review.shipments?.find((part) => part.shipmentId === 'billed')?.bill?.id, 'voucher');
+  s.restoreService();
+  s.source.unavailableLedger = 'seller-0';
+  assert.equal((await s.available()).reservedUnits, 4);
+  s.source.unavailableLedger = '';
+  assert.equal((await s.available()).reservedUnits, 4);
+  s.orders.set('seller-0', [{ ...order, quantity: 5 }]);
+  await assert.rejects(s.available(), /recorded order changed/);
+});
+
+test('a newly found backdated order adds its pack once to a legacy seller total during a bill outage', async (t) => {
+  const s = setup(t, [4]);
+  s.confirm();
+  const [sale] = s.orders.get('seller-0')!;
+  assert.equal((await s.available()).reservedUnits, 4);
+  const scope = s.f.store.readInventoryReservationScope(s.companyId)!;
+  const old = s.f.store.readReservationInputs(s.companyId)[s.itemId]['seller-0'];
+  const { unit, units, checkedAt } = old;
+  s.f.store.saveReservationInputs(s.companyId, scope, {
+    [s.itemId]: { 'seller-0': { unit, units, checkedAt } },
+  });
+  s.orders.set('seller-0', [
+    sale,
+    {
+      ...sale,
+      orderItemId: 'found-late',
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    },
+  ]);
+  s.source.unavailableLedger = 'seller-0';
+  assert.equal((await s.available()).reservedUnits, 8);
+  s.restoreService();
+  assert.equal((await s.available()).reservedUnits, 8);
+});
+
+test('releasing a seller-confirmed bill prevents the old zero reservation from being reused in a ledger outage', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const bill = { ...s.bill(), reference: 'counter-sale' };
+  s.bills.set('seller-0', [bill]);
+  const found = (await s.billCommand('find-bill', {
+    orderItemId: 'line',
+    billNumber: bill.number,
+  })) as BillLookup;
+  await s.billCommand('link-bill', {
+    orderItemId: 'line',
+    billId: bill.externalId,
+    reviewId: found.reviewId,
+    acceptReferenceMismatch: true,
+  });
+  const history = (await s.billCommand('tracked-bills')) as TrackedBillHistory;
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.source.unavailableLedger = 'seller-0';
+  assert.equal((await s.available()).reservedUnits, 0);
+  await s.billCommand('release-bill', {
+    orderItemId: 'line',
+    billId: bill.externalId,
+    linkToken: history.orders[0].linkToken,
+  });
+  await assert.rejects(s.available(), /bill assignment changed/);
+  s.source.unavailableLedger = '';
+  s.bills.clear();
+  assert.equal((await s.available()).reservedUnits, 1);
+});
+
 test('a split cancellation releases only its own units and retained dispatch evidence holds that release', async (t) => {
   const s = setup(t);
   s.confirm();
@@ -402,7 +528,7 @@ test('stock can use the exact order-item bill when a shipped order lacks only th
   };
   s.orders.set('seller-0', [sale]);
   s.bills.set('seller-0', [s.bill()]);
-  await assert.rejects(s.available(), /unresolved sale/);
+  assert.equal((await s.available()).reservedUnits, 2);
   s.bills.set('seller-0', [{ ...s.bill(), reference: 'line' }]);
   s.setStock(4);
   assert.equal((await s.available()).available, 4);
@@ -562,7 +688,7 @@ test('an old or simultaneous missing-only observation cannot qualify a newer unr
   };
   s.orders.set('seller-0', [blocked]);
   s.bills.set('seller-0', [{ ...s.bill(), reference: blocked.orderItemId }]);
-  await assert.rejects(s.available(), /unresolved/);
+  assert.equal((await s.available()).reservedUnits, 1);
   for (const time of [Date.parse(latest) - 1000, Date.parse(latest)]) {
     s.orders.set('seller-0', [
       {
@@ -571,7 +697,7 @@ test('an old or simultaneous missing-only observation cannot qualify a newer unr
         statusVerifiedAt: new Date(time).toISOString(),
       },
     ]);
-    await assert.rejects(s.available(), /unresolved/);
+    assert.equal((await s.available()).reservedUnits, 1);
     assert.equal(
       s.f.store.readStockCoverage(s.companyId)!.orders[0].order.postDispatchWithoutCourierReturn,
       undefined,
@@ -725,7 +851,7 @@ test('fresh cancellation evidence settles a legacy seller-cancellation hold only
       stockReconciliationRequired: true,
     },
   ]);
-  await assert.rejects(s.available(), /unresolved sale/);
+  assert.equal((await s.available()).reservedUnits, 1);
   s.restoreService();
   const cancellation = {
     ...sale,
@@ -1188,10 +1314,9 @@ test('order checks keep calculated proposals current across sellers with sync of
   assert.deepEqual(quantities(), [6, 3], 'a newly matched bill releases the remaining reservation');
   assert.equal(s.f.store.read().items[0].version, 1);
   s.source.unavailable = 'seller-0';
-  await assert.rejects(s.scan(), /Could not verify/);
+  assert.match((await s.scan()) ?? '', /Using saved stock inputs/);
   assert.deepEqual(quantities(), [6, 3]);
-  assert.ok(calculated().every((draft) => draft?.stale));
-  assert.match(s.f.store.read().listings[1].proposalIssue ?? '', /Could not verify/);
+  assert.ok(calculated().every((draft) => !draft?.stale));
   s.source.unavailable = '';
   s.bills.set('seller-0', []);
   s.restoreService();
@@ -1203,7 +1328,7 @@ test('order checks keep calculated proposals current across sellers with sync of
   assert.deepEqual(quantities(), [5, 2], 'saved receipts remain available after restart');
 });
 
-test('Inventory reports verified Tally units by seller and withholds an incomplete company balance', async (t) => {
+test('Inventory reports each seller’s reserved units and carries a checked seller through an outage', async (t) => {
   const s = setup(t, [3, 1]);
   s.confirm();
   await s.scan();
@@ -1217,8 +1342,8 @@ test('Inventory reports verified Tally units by seller and withholds an incomple
   assert.equal((await s.inventoryBalance()).units, 1);
   assert.deepEqual((await s.inventoryBalance()).bySeller, [{ accountId: 'seller-1', units: 1 }]);
   s.source.unavailable = 'seller-1';
-  await assert.rejects(s.scan());
-  await assert.rejects(s.inventoryBalance());
+  assert.match((await s.scan()) ?? '', /Using saved stock inputs/);
+  assert.equal((await s.inventoryBalance()).units, 1);
   s.source.unavailable = '';
   s.bills.set('seller-1', [s.bill(1, 'other-voucher')]);
   await s.scan();
@@ -1289,10 +1414,12 @@ test('a scheduled check saves each verified balance and keeps prior figures for 
 
   s.source.unavailableLedger = 'seller-0';
   assert.match((await s.scan()) ?? '', /Could not verify/);
-  assert.match(saved().error ?? '', /Could not verify/);
-  assert.deepEqual(saved().items, lastGood);
+  assert.match(saved().issues[s.itemId], /sales bill read failed/);
+  assert.equal(saved().items[s.itemId].units, lastGood[s.itemId].units);
+  assert.deepEqual(saved().items[otherId], oldSpare);
+  const mixed = saved().items;
   s.restoreService();
-  assert.deepEqual(saved().items, lastGood);
+  assert.deepEqual(saved().items, mixed);
 });
 
 test('calculation and publication save their verified observations and reject expired evidence', async (t) => {
@@ -1433,8 +1560,163 @@ test('a failed seller check keeps already observed sales and cannot advance veri
   await assert.rejects(s.available(), /verify/);
   assert.equal(s.f.store.readStockCoverage(s.companyId)?.checkedThrough, null);
   s.orders.set('seller-0', []);
+  s.source.unavailable = 'seller-0';
+  assert.equal(
+    (await s.available()).available,
+    3,
+    'the first seller’s successful input survived its peer’s first failure',
+  );
+  assert.equal(s.f.store.readStockCoverage(s.companyId)?.checkedThrough, null);
   s.source.unavailable = '';
   assert.equal((await s.available()).available, 3);
+});
+
+test('a fresh Tally sale uses the earlier four-unit reservation and the matching bill releases it once', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
+  const s = setup(t, [4]);
+  s.setStock(16);
+  s.confirm();
+  assert.equal((await s.calculate()).available, 12);
+  const savedAt = new Date().toISOString();
+  t.mock.timers.tick(3 * 60 * 60_000);
+  s.setStock(14);
+  s.source.unavailable = 'seller-0';
+  const mixed = await s.available();
+  assert.equal(mixed.available, 10);
+  assert.match(mixed.fallback!, /Flipkart order read failed/);
+  const observation = s.f.store.readInventoryReservations()[s.companyId].items[s.itemId];
+  assert.equal(observation.checkedAt, savedAt);
+  assert.equal(observation.sources?.tallyAt, new Date().toISOString());
+  assert.deepEqual(observation.bySeller, [{ accountId: 'seller-0', units: 4 }]);
+  await assert.rejects(s.preview(), /verify/);
+  const observedAt = s.f.store.read().items[0].observedAt;
+  s.f.store.update((state) => {
+    state.items[0].observedAt = null;
+  });
+  assert.throws(mixed.verify, /Tally stock changed/);
+  s.f.store.update((state) => {
+    state.items[0].observedAt = observedAt;
+  });
+  s.source.stockRead = () => {
+    throw new TallyIdentityError('The stock belongs to another company.');
+  };
+  await assert.rejects(s.calculate(), /verify|company/);
+  s.source.stockRead = () => s.f.store.read().items[0].physical!;
+  s.restoreService();
+  assert.equal((await s.calculate()).available, 10);
+  s.source.unavailable = '';
+  s.setStock(10);
+  s.bills.set('seller-0', [s.bill()]);
+  const recovered = await s.available();
+  assert.deepEqual(
+    [recovered.available, recovered.reservedUnits, recovered.fallback],
+    [10, 0, undefined],
+  );
+});
+
+test('partial seller reads combine a new order with a saved reservation across retries and restart', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
+  const s = setup(t, [2, 4]);
+  const orderA = s.orders.get('seller-0')![0];
+  s.orders.set('seller-0', []);
+  s.setStock(14);
+  s.confirm();
+  await s.scan();
+  const firstCheck = new Date().toISOString();
+  t.mock.timers.tick(60_000);
+  s.orders.set('seller-0', [orderA]);
+  s.source.unavailable = 'seller-1';
+  assert.match((await s.scan())!, /Using saved/);
+  const snapshot = s.f.store.readInventoryReservations()[s.companyId];
+  assert.equal(snapshot.lastSuccessfulAt, firstCheck);
+  const item = snapshot.items[s.itemId];
+  assert.deepEqual(item.bySeller, [
+    { accountId: 'seller-0', units: 2 },
+    { accountId: 'seller-1', units: 4 },
+  ]);
+  assert.deepEqual(
+    item.sources?.sellers.map((seller) => [seller.accountId, seller.checkedAt]),
+    [
+      ['seller-0', new Date().toISOString()],
+      ['seller-1', firstCheck],
+    ],
+  );
+  s.restoreService();
+  assert.equal((await s.available()).available, 8);
+  s.orders.set('seller-0', []);
+  assert.equal((await s.available()).available, 8);
+});
+
+test('a first failed check preserves independently verified zeroes and blocks only the dependent item', async (t) => {
+  const s = setup(t, [1, 1]);
+  const otherId = 'wheel';
+  s.f.store.update((state) => {
+    state.items.push({ ...state.items[0], id: otherId, externalId: otherId, physical: 7 });
+    state.listings[1].itemId = otherId;
+  });
+  s.otherStock.push({ externalId: otherId, name: 'Wheel', unit: 'ea', physical: 7 });
+  s.orders.set('seller-0', []);
+  s.orders.set('seller-1', []);
+  s.confirm();
+  s.source.unavailable = 'seller-1';
+  assert.equal((await s.calculate()).available, 6);
+  await assert.rejects(s.available(undefined, otherId), /no successful reservation check/);
+  s.source.unavailable = 'seller-0';
+  assert.equal((await s.calculate()).available, 6);
+  assert.equal((await s.available(undefined, otherId)).available, 7);
+  assert.deepEqual(Object.keys(s.f.store.readReservationInputs(s.companyId, otherId)), [otherId]);
+  assert.deepEqual(
+    Object.keys(s.f.store.readReservationInputs(s.companyId)).sort(),
+    [s.itemId, otherId].sort(),
+  );
+});
+
+test('a Tally or ledger outage retains the old deduction, adds a newly known order once and requires stable books to release it', async (t) => {
+  const s = setup(t, [2]);
+  const original = s.orders.get('seller-0')![0];
+  s.setStock(14);
+  s.confirm();
+  assert.equal((await s.calculate()).reservedUnits, 2);
+  const second = { ...original, orderId: 'second', orderItemId: 'second-line' };
+  s.orders.set('seller-0', [original, second]);
+  s.source.unavailableLedger = 'seller-0';
+  assert.equal((await s.available()).reservedUnits, 4);
+  s.restoreService();
+  assert.equal((await s.available()).reservedUnits, 4);
+  s.bills.set('seller-0', [s.bill()]);
+  s.source.unavailableLedger = '';
+  s.source.stockRead = () => {
+    throw new Error('Offline');
+  };
+  assert.equal((await s.available()).reservedUnits, 4);
+  assert.equal(
+    s.f.store.readStockCoverage(s.companyId)!.orders[0].order.verifiedDeduction,
+    undefined,
+  );
+  s.setStock(12);
+  s.source.stockRead = () => 12;
+  const now = await s.calculate();
+  assert.deepEqual([now.physical, now.reservedUnits, now.available], [12, 2, 10]);
+});
+
+test('a conflicting bill invalidates the seller input until a complete recheck resolves it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
+  const s = setup(t, [2]);
+  s.confirm();
+  assert.equal((await s.calculate()).reservedUnits, 2);
+  t.mock.timers.tick(1_000);
+  const badBill = s.bill();
+  badBill.lines[0].quantity = 1;
+  s.bills.set('seller-0', [badBill]);
+  await assert.rejects(s.calculate(), /quantity|review/i);
+  s.restoreService();
+  s.source.unavailableLedger = 'seller-0';
+  await assert.rejects(s.calculate(), /no successful reservation check/i);
+  assert.equal(s.f.store.readInventoryReservations()[s.companyId].items[s.itemId].units, 2);
+  t.mock.timers.tick(1_000);
+  s.source.unavailableLedger = '';
+  s.bills.set('seller-0', [s.bill()]);
+  assert.equal((await s.calculate()).reservedUnits, 0);
 });
 
 test('saved pending listings report only a current complete company check for participating sellers', async (t) => {
@@ -1462,18 +1744,18 @@ test('a newly verified receipt durably queues all active destinations once even 
   const s = setup(t, [1, 2]);
   s.confirm();
   const sale = s.orders.get('seller-0')![0];
-  s.orders.set('seller-0', [{ ...sale, eligibilityUnverified: true }]);
+  s.orders.set('seller-0', []);
   s.orders.set('seller-1', []);
   await s.scan();
   assert.equal(s.source.dates.length, 2);
   assert.ok(s.f.store.read().listings.every((l) => !l.orderSyncPending));
   s.orders.set('seller-0', [sale]);
   s.source.unavailable = 'seller-1';
-  await assert.rejects(s.scan(), /verify/);
+  assert.match((await s.scan()) ?? '', /Using saved stock inputs/);
   assert.equal(
     s.source.dates.length,
-    2,
-    'durable sales discovery precedes the Tally balance check',
+    4,
+    'the partial scan checks current Tally stock and the responding seller',
   );
   const receipt = s.f.store.read().listings[0].orderSyncPending;
   assert.ok(receipt);
@@ -1485,7 +1767,7 @@ test('a newly verified receipt durably queues all active destinations once even 
   s.source.unavailable = '';
   await s.scan();
   assert.ok(s.f.store.read().listings.every((l) => !l.orderSyncPending));
-  assert.equal(s.source.dates.length, 4, 'each completed scan verifies Inventory balances once');
+  assert.equal(s.source.dates.length, 6, 'each scan verifies Inventory balances once');
 });
 
 test('a later normal forward status cannot activate stock for a previously observed return', async (t) => {
@@ -1498,8 +1780,9 @@ test('a later normal forward status cannot activate stock for a previously obser
   await s.scan();
   s.orders.set('seller-0', [sale]);
   await s.scan();
-  assert.ok(s.f.store.read().listings.every((l) => !l.orderSyncPending));
-  await assert.rejects(s.available(), /unresolved sale, return/);
+  assert.ok(s.f.store.read().listings.every((l) => l.orderSyncPending));
+  assert.equal((await s.available()).reservedUnits, 1);
+  assert.equal((await s.returnRow()).status, 'review');
 });
 
 test('a pre-dispatch courier omission after known dispatch stays under review across later reads and restart', async (t) => {
@@ -1513,11 +1796,11 @@ test('a pre-dispatch courier omission after known dispatch stays under review ac
   await s.scan();
   s.restoreService();
   s.orders.set('seller-0', [{ ...sale, preDispatchWithoutCourierReturn: true }]);
-  await assert.rejects(s.available(), /unresolved sale/);
-  assert.ok(s.f.store.read().listings.every((row) => !row.orderSyncPending));
+  assert.equal((await s.available()).reservedUnits, 1);
+  assert.ok(s.f.store.read().listings.every((row) => row.orderSyncPending));
   s.restoreService();
   s.orders.set('seller-0', [shipped]);
-  await assert.rejects(s.available(), /unresolved sale/);
+  assert.equal((await s.available()).reservedUnits, 1);
 });
 
 test('a pre-dispatch courier omission can progress to dispatch only for the same recorded shipment', async (t) => {
@@ -1583,7 +1866,7 @@ test('a forward sale can be cancelled but a missing courier-return flag cannot r
   assert.equal((await s.available()).available, 6);
   s.restoreService();
   s.orders.set('seller-0', [ready]);
-  await assert.rejects(s.available(), /unresolved sale/);
+  assert.equal((await s.available()).reservedUnits, 1);
   const receipt = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
   assert.equal(receipt.stockReconciliationRequired, true);
   assert.equal(receipt.stockIdentityConflict, undefined);
@@ -1629,7 +1912,7 @@ for (const cleanFirst of [false, true]) {
       s.orders.set('seller-0', observations);
       if (!observations.length) s.restoreService();
       const batch = {};
-      await assert.rejects(s.available(batch), /unresolved sale, return/);
+      assert.equal((await s.available(batch)).reservedUnits, 1);
       const other = await s.available(batch, wheelId);
       assert.equal(other.available, 8);
       other.verify();
@@ -1646,17 +1929,18 @@ for (const cleanFirst of [false, true]) {
   });
 }
 
-test('uncertain returns, ambiguous billing and unmapped orders stop a calculated increase', async (t) => {
+test('an uncertain order holds its known units while ambiguous billing and mappings require reconciliation', async (t) => {
   const s = setup(t);
   s.confirm();
   const original = s.orders.get('seller-0')![0];
   s.orders.set('seller-0', [{ ...original, stockDisposition: 'uncertain' }]);
-  await assert.rejects(s.available(), /status/);
+  assert.equal((await s.available()).reservedUnits, 1);
   s.orders.set('seller-0', [{ ...original, stockDisposition: 'cancelled' }]);
   assert.equal((await s.available()).available, 6);
   s.orders.set('seller-0', [original]);
   s.bills.set('seller-0', [s.bill(), s.bill(0, 'another-bill')]);
   await assert.rejects(s.available(), /billing or pack review/);
+  s.bills.clear();
   s.orders.set('seller-0', [{ ...original, orderItemId: 'unassigned', sku: 'UNKNOWN' }]);
   await assert.rejects(s.available(), /stock mapping/);
 });
@@ -1719,7 +2003,11 @@ for (const dependency of ['independent', 'shared item', 'shared ledger']) {
         ['reserved'],
       );
       assert.equal(s.f.store.readStockCoverage(s.companyId)!.checkedThrough, null);
-      await assert.rejects(s.available(), /Could not verify/);
+      assert.equal(
+        (await s.available()).reservedUnits,
+        1,
+        'an independent ledger cannot block this item',
+      );
     } else {
       await assert.rejects(check(), /Could not verify/);
       s.source.unavailable = '';
@@ -2290,10 +2578,12 @@ test('a retained order verified for the first time in Order matching queues a dr
   s.confirm();
   await s.refreshHistory();
   s.orders.set('seller-0', [original]);
+  const queued = s.f.store.read().listings[0].orderProposalPending;
+  assert.equal(queued, true);
   await s.preview();
   assert.equal(
     s.f.store.read().listings[0].orderProposalPending,
-    undefined,
+    queued,
     'preview leaves the journal untouched',
   );
   await s.refreshHistory();
