@@ -152,16 +152,17 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           them again.
         </p>
         <p>
-          Calculate fills the selected listings with quantities based on Tally stock, reservations,
-          keep-back and Set of. With no selection, it uses all listings matching your filters across
-          pages. Set to zero or Save draft stages a manual quantity. Background refreshes preserve
-          it. Calculate replaces it.
+          Calculate fills unpaused listings with quantities based on Tally stock, reservations,
+          keep-back and Set of. It uses your selection, or all filtered pages when nothing is
+          selected. Paused listings keep their drafts. To prepare a resume, choose Resume sync on
+          one row or select paused listings and use Resume sync in the toolbar. The proposal
+          includes the calculated stock and the request to resume.
         </p>
         <p>
           In Review changes, check the quantity and the sync action for each pickup location.
-          Publishing a manual quantity pauses sync there. Publishing a verified calculation for a
-          paused listing resumes it, even if its stock already matches. A matching active listing
-          needs no update. Discard clears that row’s saved proposal. Closing review keeps the other
+          Publishing a manual quantity pauses sync there. Publishing a verified resume proposal
+          resumes that location, even if its stock already matches. A matching active listing needs
+          no update. Discard clears that row’s saved proposal. Closing review keeps the other
           drafts. If the calculation changes before Publish, review the new quantity before sending
           it. Other eligible listings can still publish. Calculate groups blocked listings by
           reason. Expand the affected listings to see their SKUs and pickup locations. For a changed
@@ -250,12 +251,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <p>
           In Marketplaces, use the pencil beside stock, MRP or selling price. Applying a manual
           stock edit to a Tally-mapped listing pauses sync at that warehouse. The marketplace can
-          still deduct sales. Stockbridge skips automatic updates, including zero, until you choose
-          Resume sync beside the lock. Resume replaces that location’s draft with a fresh proposed
-          quantity. If Stockbridge cannot verify the stock, the row shows what needs attention. With
-          company sync on, the next eligible update can publish. Existing sales allowances require
-          an explicit policy change before a conflicting edit. Settlement editing opens Flipkart
-          Seller Hub.
+          still deduct sales. Choose Resume sync beside the lock to calculate a proposal for that
+          location. Review the proposed quantity and choose Publish to resume Tally sync. The
+          location stays paused if verification fails or you discard the proposal. Existing sales
+          allowances require an explicit policy change before a conflicting edit. Settlement editing
+          opens Flipkart Seller Hub.
         </p>
         <p>
           If Flipkart accepted a stock update but the pickup quantity is missing or differs,

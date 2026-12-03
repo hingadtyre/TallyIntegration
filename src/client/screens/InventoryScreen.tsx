@@ -26,6 +26,7 @@ import { AutomationDialog } from './AutomationDialog.js';
 import { CalculationFeedback } from './CalculationFeedback.js';
 
 interface InventoryScreenProps {
+  initialReview?: Review | null;
   openingCheck: { pending?: boolean; error?: string; startedAt?: string };
   active: boolean;
   state: Snapshot;
@@ -41,6 +42,7 @@ const sellerPickerId = 'inventory-seller-account';
 
 /** App keys this screen by company and seller so pending reviews stay in their original scope. */
 export function InventoryScreen({
+  initialReview,
   openingCheck,
   active,
   state,
@@ -63,7 +65,9 @@ export function InventoryScreen({
   useEffect(() => onUnsavedChange(hasUnsaved), [hasUnsaved, onUnsavedChange]);
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   // Discard rotates the publish ID while keeping the same dialog and its remaining confirmations.
-  const [review, setReview] = useState<{ openedId: string; value: Review } | null>(null);
+  const [review, setReview] = useState<{ openedId: string; value: Review } | null>(
+    initialReview ? { openedId: initialReview.id, value: initialReview } : null,
+  );
   const [automationReview, setAutomationReview] = useState<{
     preview: AutomationPreview;
     trial: boolean;
@@ -73,6 +77,7 @@ export function InventoryScreen({
   const [historyListing, setHistoryListing] = useState<Listing | null>(null);
   const [lastCalculation, setLastCalculation] = useState<{
     scope: string;
+    action: 'calculate' | 'resume';
     rows: CalculationRow[];
   } | null>(null);
 
@@ -126,7 +131,7 @@ export function InventoryScreen({
   const calculation =
     lastCalculation?.scope === scopeKey
       ? lastCalculation.rows.flatMap((row): CalculationRow[] => {
-          if (row.status === 'blocked') return [row];
+          if (row.status === 'blocked' || row.status === 'skipped-paused') return [row];
           const draft = proposals.get(row.listingId);
           if (!draft) return [];
           if (draft.reviewProblem)
@@ -190,6 +195,10 @@ export function InventoryScreen({
       companyItemIds.has(listing.itemId) &&
       (!accountId || listing.accountId === accountId),
   );
+  const selectedIds = new Set(selected);
+  const selectedPausedIds = companyListings
+    .filter((listing) => listing.paused && selectedIds.has(listing.id))
+    .map((listing) => listing.id);
   const lowStock = companyItems.filter(isLowStock).length;
   const expandableItemIds = groups
     .filter(({ listings }) => listings.length > 0)
@@ -246,31 +255,30 @@ export function InventoryScreen({
     if (result.ok) setReview({ openedId: result.value.id, value: result.value });
     return result;
   }
-  async function calculate() {
+  async function calculate(
+    listingIds: string[],
+    action: 'calculate' | 'resume',
+    listingVersion?: number,
+  ) {
     setLastCalculation(null);
-    const result = await workspace.calculate(companyId, scope);
-    if (result.ok) setLastCalculation({ scope: scopeKey, rows: result.value });
+    const result = await workspace.calculate(companyId, listingIds, action, listingVersion);
+    if (result.ok) setLastCalculation({ scope: scopeKey, action, rows: result.value });
+    return result.ok;
   }
   async function togglePause(listing: Listing) {
+    if (listing.paused) return calculate([listing.id], 'resume', listing.version);
     const result = await mutate(
       '/pause',
       {
         companyId,
         listingIds: [listing.id],
         listingVersion: listing.version,
-        paused: !listing.paused,
+        paused: true,
       },
-      listing.paused ? 'Unlocking listing and calculating proposed stock' : 'Pausing Tally sync',
-      listing.paused
-        ? (snapshot) => {
-            const draft = snapshot.proposals.find((row) => row.listingId === listing.id);
-            return draft && !draft.stale && !draft.edited
-              ? `${listing.sku} unlocked. Proposed stock recalculated to ${draft.quantity}.`
-              : `${listing.sku} unlocked. See the listing for the calculation result.`;
-          }
-        : 'Tally sync paused at this location until you choose Resume sync.',
+      'Pausing Tally sync',
+      'Tally sync paused at this location.',
     );
-    if (listing.paused && result.ok) setLastCalculation(null);
+    if (result.ok) setLastCalculation(null);
     return result.ok;
   }
   function setItemsExpanded(itemIds: Iterable<string>, expanded: boolean) {
@@ -665,10 +673,18 @@ export function InventoryScreen({
             <button
               className="button secondary compact"
               disabled={!!busy || !scope.length || dirtyListings.length > 0}
-              onClick={() => void calculate()}
+              onClick={() => void calculate(scope, 'calculate')}
             >
               <Icon name="refresh" />
               Calculate
+            </button>
+            <button
+              className="button secondary compact"
+              disabled={!!busy || !selectedPausedIds.length || dirtyListings.length > 0}
+              title="Prepare calculated stock for the selected paused listings. Publish to resume Tally sync."
+              onClick={() => void calculate(selectedPausedIds, 'resume')}
+            >
+              Resume sync
             </button>
             <button
               className="button secondary compact"
@@ -868,16 +884,23 @@ export function InventoryScreen({
             );
             if (
               saved.ok &&
+              lastCalculation &&
               calculation?.some((row) => row.listingId === input.listingId && row.fix === 'pack')
             ) {
-              const checked = await workspace.calculate(companyId, [input.listingId]);
+              const listing = saved.value.listings.find((row) => row.id === input.listingId);
+              const checked = await workspace.calculate(
+                companyId,
+                [input.listingId],
+                lastCalculation.action,
+                listing?.version,
+              );
               if (checked.ok)
                 setLastCalculation((previous) =>
                   previous?.scope === scopeKey
                     ? {
                         ...previous,
-                        rows: previous.rows.map((row) =>
-                          row.listingId === input.listingId ? checked.value[0] : row,
+                        rows: previous.rows.flatMap((row) =>
+                          row.listingId === input.listingId ? checked.value : [row],
                         ),
                       }
                     : previous,

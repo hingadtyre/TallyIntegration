@@ -19,6 +19,8 @@ import type {
   MarketplacePage,
 } from '../../../src/shared/marketplace-contracts.js';
 import { MarketplacesScreen } from '../../../src/client/screens/MarketplacesScreen.js';
+import { App } from '../../../src/client/App.js';
+import { initialState } from '../../../src/server/seed.js';
 import { formatDateTime } from '../../../src/client/format.js';
 
 const account = (id = 'seller-a'): MarketplaceAccount => ({
@@ -487,7 +489,7 @@ test('price Apply sends only that field, keeps stock untouched and shows verifie
   assert.equal(screen.queryByRole('button', { name: /Edit settlement/ }), null);
 });
 
-test('editing a mapped location locks it and resuming leaves company sync off', async (t) => {
+test('a mapped location stays paused while its calculated stock is prepared for Inventory review', async (t) => {
   const item = listing();
   item.stockPolicies = [
     {
@@ -504,6 +506,8 @@ test('editing a mapped location locks it and resuming leaves company sync off', 
   ];
   let submitted: MarketplaceApplyInput | undefined;
   const resumes: unknown[] = [];
+  const review = { id: 'review-1', companyId: 'company-a', rows: [{ listingId: 'inventory-1' }] };
+  let opened: unknown;
   t.mock.method(
     globalThis,
     'fetch',
@@ -526,19 +530,30 @@ test('editing a mapped location locks it and resuming leaves company sync off', 
         }
         item.stockPolicies[0] = {
           ...item.stockPolicies[0],
-          paused: false,
-          listingVersion: 10,
-          automationStatus: 'Company updates off',
+          resumeQuantity: 3,
         };
         return response({
-          listings: [{ id: 'inventory-1', paused: false, version: 10 }],
-          proposals: [{ listingId: 'inventory-1', quantity: 3, edited: false, stale: false }],
+          calculation: [{ listingId: 'inventory-1', status: 'ready' }],
         });
+      }
+      if (String(input) === '/api/review') {
+        assert.deepEqual(JSON.parse(String(options?.body)), {
+          companyId: 'company-a',
+          listingIds: ['inventory-1'],
+        });
+        return response(review);
       }
       return baseResponse(input, item);
     },
   );
-  render(<MarketplacesScreen mode="live" onOpenInventory={() => {}} />);
+  render(
+    <MarketplacesScreen
+      mode="live"
+      onOpenInventory={(target) => {
+        opened = target;
+      }}
+    />,
+  );
   await openListings();
   assert.ok(screen.getByRole('columnheader', { name: 'Flipkart status' }));
   assert.ok(screen.getByText('Stockbridge · Company updates off'));
@@ -565,7 +580,6 @@ test('editing a mapped location locks it and resuming leaves company sync off', 
   fireEvent.click(screen.getByRole('button', { name: 'Reload listings' }));
   await waitFor(() => assert.equal(screen.queryByText(/This mapping changed/), null));
   fireEvent.click(await screen.findByRole('button', resume));
-  await screen.findByText('Stockbridge · Company updates off');
   await screen.findByText('Proposed stock on resume: 3');
   assert.deepEqual(resumes, [
     {
@@ -581,10 +595,146 @@ test('editing a mapped location locks it and resuming leaves company sync off', 
       paused: false,
     },
   ]);
-  assert.equal(screen.queryByRole('button', { name: /Resume sync/ }), null);
+  assert.ok(screen.getByRole('button', resume));
+  assert.equal(opened, undefined);
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Review changes for SKU-seller-a at warehouse-2' }),
+  );
+  await waitFor(() => assert.deepEqual(opened, { accountId: 'seller-a', review }));
 });
 
-test('a resumed marketplace location with an unverified draft shows the last calculation issue', async (t) => {
+test('Marketplaces opens Inventory review for the saved resume at its own company and pickup location', async (t) => {
+  const state = initialState('demo', 'unused');
+  const seller = account();
+  const item = listing();
+  const company = state.companies[1];
+  state.accounts.push({
+    id: seller.id,
+    name: seller.name,
+    marketplace: 'flipkart',
+    status: 'demo',
+  });
+  const destination = {
+    ...state.listings[0],
+    id: 'paused-destination',
+    paused: true,
+    accountId: seller.id,
+    itemId: state.items.find((entry) => entry.companyId === company.id)!.id,
+    location: item.locations[1].id,
+    sku: item.sku,
+  };
+  state.listings.push(destination);
+  item.stockPolicies = [
+    {
+      listingId: destination.id,
+      listingVersion: destination.version,
+      locationId: destination.location,
+      companyId: company.id,
+      companyName: company.name,
+      policy: 'auto',
+      remaining: null,
+      paused: true,
+      resumeQuantity: 0,
+    },
+  ];
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: string | URL | Request, options?: RequestInit) => {
+      if (String(input) === '/api/state') return response(state);
+      if (String(input) === '/api/review') {
+        assert.deepEqual(JSON.parse(String(options?.body)), {
+          companyId: company.id,
+          listingIds: [destination.id],
+        });
+        return response({
+          id: 'scoped-review',
+          companyId: company.id,
+          createdAt: destination.observedAt,
+          publishingEnabled: true,
+          rows: [
+            {
+              listingId: destination.id,
+              sku: destination.sku,
+              account: seller.name,
+              location: destination.location,
+              quantity: 0,
+              observed: item.locations[1].quantity,
+              policy: 'Resume Tally sync',
+              stale: false,
+              problem: null,
+            },
+          ],
+        });
+      }
+      return baseResponse(input, item);
+    },
+  );
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Marketplaces' }));
+  await openListings();
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: `Review changes for ${item.sku} at ${destination.location}`,
+    }),
+  );
+  const review = within(await screen.findByRole('dialog', { name: 'Review proposed stock' }));
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Tally company').value, company.id);
+  assert.ok(review.getByText(company.name));
+  assert.ok(review.getByText('1 listing destination'));
+  assert.ok(review.getByText('Resume Tally sync'));
+  assert.ok(review.getByText(destination.location, { exact: false }));
+});
+
+test('a late resume review from the previous catalogue page leaves the current page open', async (t) => {
+  const item = listing();
+  item.stockPolicies = [
+    {
+      listingId: 'paused-destination',
+      locationId: 'warehouse-2',
+      companyId: 'company-a',
+      companyName: 'Tally A',
+      paused: true,
+      resumeQuantity: 0,
+      policy: 'auto',
+      remaining: null,
+    },
+  ];
+  const delayed = pendingResponse();
+  let opened = false;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const path = String(input);
+    if (path === '/api/review') return delayed.promise;
+    if (path.startsWith('/api/marketplaces/listings?')) {
+      const next = new URL(path, 'http://localhost').searchParams.get('page') === '2';
+      return response({
+        ...page(
+          next ? { ...item, id: 'next-listing', title: 'Another tyre', stockPolicies: [] } : item,
+        ),
+        page: next ? 2 : 1,
+        total: 21,
+      });
+    }
+    return baseResponse(input);
+  });
+  render(
+    <MarketplacesScreen
+      mode="live"
+      onOpenInventory={() => {
+        opened = true;
+      }}
+    />,
+  );
+  await openListings();
+  fireEvent.click(screen.getByRole('button', { name: /Review changes for SKU-seller-a/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  await screen.findByText('Another tyre');
+  await act(async () => delayed.resolve(response({ id: 'old-review', companyId: 'company-a' })));
+  assert.equal(opened, false);
+  assert.ok(screen.getByText('Page 2 of 2'));
+});
+
+test('a paused marketplace location with an unverified draft shows the issue and offers Resume sync to retry', async (t) => {
   const item = listing();
   item.stockPolicies = [
     {
@@ -594,7 +744,7 @@ test('a resumed marketplace location with an unverified draft shows the last cal
       companyName: 'Tally company A',
       policy: 'auto',
       remaining: null,
-      paused: false,
+      paused: true,
       proposalIssue: 'Check the stock balance in Tally.',
     },
   ];
@@ -605,8 +755,9 @@ test('a resumed marketplace location with an unverified draft shows the last cal
   await openListings();
   assert.match(
     screen.getByText(/Last calculation could not verify stock/).textContent ?? '',
-    /Check the stock balance in Tally.*Calculate in Inventory/,
+    /Check the stock balance in Tally.*Resume sync to retry/,
   );
+  assert.equal(screen.queryByRole('button', { name: /Review changes/ }), null);
 });
 
 for (const lostResponse of [false, true])

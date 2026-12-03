@@ -6,6 +6,7 @@ import type {
 } from '../shared/marketplace-contracts.js';
 import type { MarketplaceData } from './storage/marketplace-records.js';
 import { InputError } from './validation.js';
+import { isStaleProposal } from './proposals.js';
 
 export function findMarketplaceListing(
   data: MarketplaceData,
@@ -42,6 +43,14 @@ export function listingView(listing: MarketplaceListing, state: Snapshot): Marke
       .map((row) => {
         const item = state.items.find((entry) => entry.id === row.itemId);
         const companyId = item?.companyId;
+        const resume =
+          row.paused &&
+          state.proposals.find(
+            (draft) =>
+              draft.listingId === row.id &&
+              draft.resumeOnPublish &&
+              !isStaleProposal(state, draft, row, item),
+          );
         return {
           listingId: row.id,
           listingVersion: row.version,
@@ -55,6 +64,7 @@ export function listingView(listing: MarketplaceListing, state: Snapshot): Marke
           paused: row.paused,
           automationStatus: row.automationStatus,
           ...(row.proposalIssue && { proposalIssue: row.proposalIssue }),
+          ...(resume && !row.proposalIssue && { resumeQuantity: resume.quantity }),
         };
       }),
   };

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import type { Review } from '../shared/contracts.js';
 import { Icon } from './components.js';
 import { useWorkspace } from './useWorkspace.js';
 import { InventoryScreen } from './screens/InventoryScreen.js';
@@ -36,6 +37,7 @@ export function App() {
   const [unsavedInventory, setUnsavedInventory] = useState(false);
   const [unsavedBilling, setUnsavedBilling] = useState(false);
   const [inventoryReset, setInventoryReset] = useState(0);
+  const [marketplaceReview, setMarketplaceReview] = useState<Review | null>(null);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const company =
@@ -80,17 +82,20 @@ export function App() {
   }
   function changeCompany(id: string) {
     if (id === companyId || !canSwitch(true)) return;
+    setMarketplaceReview(null);
     setSelectedCompanyId(id);
     workspace.clearActionFeedback();
   }
   function changeAccount(id: string) {
     if (id === accountId || !canSwitch(true)) return false;
+    setMarketplaceReview(null);
     setSelectedAccountId(id);
     workspace.clearActionFeedback();
     return true;
   }
   function selectScreen(value: Screen) {
     if (value !== screen && !canSwitch(false)) return;
+    if (value !== 'inventory') setMarketplaceReview(null);
     setScreen(value);
     if (isNarrowViewport()) setSidebarExpanded(false);
     if (value !== screen) workspace.clearActionFeedback();
@@ -256,6 +261,7 @@ export function App() {
           <div hidden={screen !== 'inventory'}>
             <InventoryScreen
               openingCheck={openingCheck}
+              initialReview={marketplaceReview?.companyId === companyId ? marketplaceReview : null}
               key={JSON.stringify([companyId, accountId, inventoryReset])}
               active={screen === 'inventory'}
               state={state}
@@ -274,7 +280,16 @@ export function App() {
             active={screen === 'marketplaces'}
             accountChecks={state.accounts}
             mode={state.mode}
-            onOpenInventory={() => selectScreen('inventory')}
+            onOpenInventory={(target) => {
+              if (target) {
+                if (!canSwitch(true)) return;
+                setSelectedCompanyId(target.review.companyId);
+                setSelectedAccountId(target.accountId);
+                setMarketplaceReview(target.review);
+                setInventoryReset((count) => count + 1);
+              }
+              selectScreen('inventory');
+            }}
           />
           {screen === 'billing' && (
             <BillingScreen

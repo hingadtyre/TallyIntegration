@@ -149,14 +149,23 @@ export function useWorkspace() {
   );
 
   const calculate = useCallback(
-    (companyId: string, listingIds: string[]) =>
+    (
+      companyId: string,
+      listingIds: string[],
+      action: 'calculate' | 'resume' = 'calculate',
+      listingVersion?: number,
+    ) =>
       runAction(
-        'Calculating',
+        action === 'resume' ? 'Preparing resume proposals' : 'Calculating',
         async () => {
-          const { calculation, ...next } = await requestJson<CalculationResult>('/calculate', {
-            companyId,
-            listingIds,
-          });
+          const { calculation, ...next } = await requestJson<CalculationResult>(
+            action === 'resume' ? '/pause' : '/calculate',
+            {
+              companyId,
+              listingIds,
+              ...(action === 'resume' && { paused: false, listingVersion }),
+            },
+          );
           if (mounted.current) setState(next);
           return calculation;
         },

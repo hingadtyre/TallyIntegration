@@ -63,9 +63,9 @@ Marketplace account/listing screens are in `src/client/screens/MarketplacesScree
 
 1. The Tally adapter reads a company-scoped stock item and validates its external identifiers. The stock-refresh module saves an observation through the store. No Tally records are written.
 2. The dashboard reads an application snapshot through `/api/state`. The snapshot is a view assembled from stored records; it is not the database schema.
-3. **Calculate** uses the selected listings or, with no selection, all filtered listings across pages. It sends the company and captured listing IDs to `/api/calculate`. The server validates the source and mapping, then calls `calculateStock`.
+3. **Calculate** uses the selected listings or, with no selection, all filtered listings across pages. It sends the company and captured listing IDs to `/api/calculate`. The server skips paused destinations before checking stock for the calculation.
 4. `completePacks` converts physical base units into complete packs. `applyFlipkartTyreFloor` applies the seller-approved zero-or-at-least-five rule. A finite sales allowance can further limit the result.
-5. Calculate replaces each eligible listing’s saved proposal with a fresh calculation and records whether Publish will resume that destination. Typing a quantity or using **Set to zero** stages a manual quantity and a pause. Drafts survive restart. The review identifies which sync action Publish will apply.
+5. Calculate replaces each eligible listing’s saved proposal with a fresh calculation. **Resume sync** explicitly requests a calculation and a reviewed resume for a paused destination. Typing a quantity or using **Set to zero** stages a manual quantity and a pause. Drafts survive restart. The review identifies which sync action Publish will apply.
 6. **Review** returns the captured listing destinations and the intended sync changes. **Discard** removes that row's saved proposal. Live publication of a positive calculated quantity rechecks the company’s covered orders, sales bills, Tally stock and destination. A reviewed figure that differs from the available-stock calculation requires a new decision. Automatic updates use the available-stock calculation directly.
 
 Example: four physical tyres can supply two pairs. The agreed advertising rule proposes five for that pair listing. A manual draft of one stages one pair for publication. After successful Publish the destination is paused, so the next Tally refresh leaves the seller's quantity in place.
@@ -78,7 +78,7 @@ Read [GLOSSARY](GLOSSARY.md) for names and [the approved architecture](docs/desi
 - Unknown stock stays unknown; read failure must not become zero.
 - Pack arithmetic and marketplace advertising policy remain separate.
 - Selected listings take precedence over filters. A disappeared selection must not expand an action to every remaining listing.
-- Pause and stock policy are separate. Publishing a manual quantity pauses that destination and preserves any existing allowance. Explicit Calculate on a paused destination stages a resume, including when the fresh quantity is zero. Background calculations cannot authorize a resume.
+- Pause and stock policy are separate. Publishing a manual quantity pauses that destination and preserves any existing allowance. Calculate skips paused destinations and preserves their proposals. Only **Resume sync** can stage a resume, including when the fresh quantity is zero.
 - Only an approved order for the exact listing can consume its allowance. Purchases and cancellations do not refill it automatically.
 - No source refresh, retry or draft edit silently enables marketplace publishing.
 

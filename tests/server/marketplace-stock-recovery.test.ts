@@ -226,36 +226,45 @@ test('a newer order during a rejected stock increase preserves full Tally work a
   for (const origin of ['automatic', 'recovery'] as const)
     await t.test(origin, async (t) => {
       const s = setup(t);
-      const prior = origin === 'recovery' ? await s.write(5) : null;
-      if (prior) {
-        const destination = prior.listing.stockPolicies.find(
-          (row) => row.locationId === s.remote.locations[0].id,
-        )!;
-        assert.equal(destination.paused, true);
-        await s.f.service.pause(
-          destination.companyId,
-          [destination.listingId],
-          false,
-          destination.listingVersion,
-        );
-      }
       const older = '00000000-0000-4000-8000-000000000001';
       const newer = '00000000-0000-4000-8000-000000000002';
-      const intent = s.f.store.update((state) => {
-        const row = state.listings[0];
-        const item = state.items.find((entry) => entry.id === row.itemId)!;
-        state.companies.find((c) => c.id === item.companyId)!.automation = true;
-        item.physical = 8;
-        item.version++;
-        row.syncPendingItemVersion = item.version;
-        row.orderSyncPending = older;
-        return {
-          companyId: item.companyId,
-          listingId: row.id,
-          itemVersion: item.version,
-          listingVersion: row.version,
-        };
-      });
+      const queue = (quantity: number, orderWork: string | null) =>
+        s.f.store.update((state) => {
+          const row = state.listings[0];
+          const item = state.items.find((entry) => entry.id === row.itemId)!;
+          state.companies.find((c) => c.id === item.companyId)!.automation = true;
+          item.physical = quantity;
+          item.version++;
+          row.syncPendingItemVersion = item.version;
+          row.orderSyncPending = orderWork;
+          return {
+            companyId: item.companyId,
+            listingId: row.id,
+            itemVersion: item.version,
+            listingVersion: row.version,
+          };
+        });
+      const send = (quantity: number, intent: ReturnType<typeof queue>) => {
+        const listing = s.f.store.readMarketplace().listings[0];
+        return s.publisher.apply(
+          s.account,
+          {
+            listingId: listing.id,
+            version: listing.version,
+            edit: {
+              kind: 'stock',
+              locationId: listing.locations[0].id,
+              quantity,
+              automation: 'once',
+            },
+          },
+          'token',
+          intent,
+        );
+      };
+      const prior = origin === 'recovery' ? await send(5, queue(5, null)) : null;
+      if (origin === 'recovery') assert.equal(prior?.change.state, 'uncertain');
+      const intent = queue(8, older);
       s.quantity(8);
       s.writeMode('rejected');
       s.onWrite(() =>
@@ -267,22 +276,7 @@ test('a newer order during a rejected stock increase preserves full Tally work a
         const review = await s.review(prior.change.id);
         assert.equal((await s.approve(prior.change.id, review.reviewId)).change.state, 'failed');
       } else {
-        const market = s.f.store.readMarketplace().listings[0];
-        const result = await s.publisher.apply(
-          s.account,
-          {
-            listingId: market.id,
-            version: market.version,
-            edit: {
-              kind: 'stock',
-              locationId: market.locations[0].id,
-              quantity: 8,
-              automation: 'once',
-            },
-          },
-          'token',
-          intent,
-        );
+        const result = await send(8, intent);
         assert.equal(result?.change.state, 'failed');
       }
       const saved = s.f.store.read().listings[0];

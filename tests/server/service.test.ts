@@ -346,7 +346,8 @@ test('bulk Calculate prepares nineteen drafts and identifies the pack that needs
 
 test('the running workspace refreshes only saved calculated drafts after restart and keep-back changes', async (t) => {
   const f = fixture(t);
-  f.service.calculate('demo-a', ['listing-1', 'listing-5', 'listing-6']);
+  f.service.calculate('demo-a', ['listing-1']);
+  await f.service.pause('demo-a', ['listing-5', 'listing-6'], false);
   f.service.edit('demo-a', 'listing-2', 0);
   const before = f.store.read();
   const originalDraft = (id: string) => before.proposals.find((draft) => draft.listingId === id);
@@ -399,7 +400,8 @@ test('an unverified stale proposal keeps its old quantity and reason until the b
     scheduled.run();
     await f.service.idle();
   }
-  f.service.calculate('demo-a', ['listing-1', 'listing-6']);
+  f.service.calculate('demo-a', ['listing-1']);
+  await f.service.pause('demo-a', ['listing-6'], false);
   f.store.update((state) => {
     state.listings[0].verified = false;
     state.listings[0].version++;
@@ -506,7 +508,30 @@ test('review captures destinations and does not expand when later proposals are 
   assert.equal(captured.publishingEnabled, false);
 });
 
-test('paused listings calculate the current target and retain sales allowances after resume', async (t) => {
+test('Calculate skips paused destinations and preserves both manual drafts and pending resumes', async (t) => {
+  const f = fixture(t);
+  const paused = ['listing-5', 'listing-6'];
+  await f.service.pause('demo-a', paused, true);
+  f.service.edit('demo-a', paused[0], 0);
+  await f.service.pause('demo-a', [paused[1]], false);
+  const before = f.store.read();
+  const skipped = paused.map((listingId) => ({ listingId, status: 'skipped-paused' }));
+  const onlyPaused = await f.service.calculateAvailable('demo-a', paused);
+  assert.deepEqual(onlyPaused.calculation, skipped);
+  assert.deepEqual(f.store.read(), before);
+  const mixed = await f.service.calculateAvailable('demo-a', ['listing-1', ...paused]);
+  assert.deepEqual(mixed.calculation, [{ listingId: 'listing-1', status: 'ready' }, ...skipped]);
+  assert.deepEqual(
+    mixed.proposals.filter((draft) => paused.includes(draft.listingId)),
+    before.proposals,
+  );
+  assert.equal(
+    f.service.review('demo-a', [paused[1]]).rows[0].policy,
+    'Resume Tally sync · 1 sale remaining',
+  );
+});
+
+test('bulk Resume stages only selected paused destinations and retains their sales allowances', async (t) => {
   const f = fixture(t);
   f.store.update((state) => {
     for (const row of state.listings) {
@@ -515,7 +540,7 @@ test('paused listings calculate the current target and retain sales allowances a
   });
   const original = f.service.snapshot();
   await f.service.pause('demo-a', ['listing-5', 'listing-6'], true);
-  f.service.calculate('demo-a', ['listing-5', 'listing-6']);
+  await f.service.pause('demo-a', ['listing-5', 'listing-6'], false);
   const review = f.service.review('demo-a', ['listing-5', 'listing-6']);
   assert.deepEqual(
     review.rows.map((row) => [row.quantity, row.policy, row.problem]),
@@ -529,7 +554,7 @@ test('paused listings calculate the current target and retain sales allowances a
   const unrelated = f.service
     .edit('demo-a', 'listing-2', 2)
     .proposals.find((p) => p.listingId === 'listing-2')!;
-  const resumed = await f.service.pause('demo-a', ['listing-5', 'listing-6'], false);
+  const resumed = await f.service.pause('demo-a', ['listing-5', 'listing-2', 'listing-6'], false);
   assert.deepEqual(
     resumed.proposals.find((p) => p.listingId === 'listing-2'),
     unrelated,
@@ -549,7 +574,8 @@ test('paused listings calculate the current target and retain sales allowances a
       [after.policy, after.remaining, after.observed],
       [before.policy, before.remaining, before.observed],
     );
-    assert.equal(after.paused, false);
+    assert.equal(after.paused, true);
+    assert.equal(resumed.proposals.find((draft) => draft.listingId === id)?.resumeOnPublish, true);
   }
 });
 

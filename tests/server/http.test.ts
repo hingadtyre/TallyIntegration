@@ -27,7 +27,7 @@ test('Discard clears only the saved proposal from its exact review, including th
   const ids = ['listing-1', 'listing-2'];
   await f.service.pause('demo-a', [ids[1]], true);
   f.service.calculate('demo-a', ids, true);
-  f.service.calculate('demo-a', [ids[1]]);
+  await f.service.pause('demo-a', [ids[1]], false);
   const original = f.store.read();
   const review = (await (
     await post('review', { companyId: 'demo-a', listingIds: ids })

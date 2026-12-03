@@ -1272,9 +1272,9 @@ test('order checks keep calculated proposals current across sellers with sync of
   s.f.store.update((state) => {
     state.connection.tally = 'online';
     state.companies.find((c) => c.id === s.companyId)!.automation = false;
-    state.listings[1].paused = true;
   });
   s.f.service.calculate(s.companyId, ['map-0', 'map-1']);
+  await s.f.service.pause(s.companyId, ['map-1'], true);
   s.f.service.edit(s.companyId, 'map-2', 4);
   const originalEdit = s.f.store.read().proposals.find((row) => row.listingId === 'map-2');
   const calculated = () => {
@@ -1286,6 +1286,7 @@ test('order checks keep calculated proposals current across sellers with sync of
     assert.ok(!state.proposals.some((row) => row.listingId === 'map-3'));
     assert.ok(state.listings.every((row) => !row.orderSyncPending && !row.syncPendingItemVersion));
     assert.equal(state.listings[1].paused, true);
+    assert.ok(!state.proposals.find((row) => row.listingId === 'map-1')?.resumeOnPublish);
     return ['map-0', 'map-1'].map((id) => state.proposals.find((row) => row.listingId === id));
   };
   const quantities = () => calculated().map((row) => row?.quantity);

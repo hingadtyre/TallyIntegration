@@ -36,7 +36,7 @@ The 28 November order-matching build passed 682 automated tests, formatting, lin
 
 ## Reviewed Inventory stock changes on 28 November 2026
 
-Explicit Calculate replaces saved drafts in the selected or filtered scope. A manual quantity, including zero, stages a pause. A fresh calculation stages a resume for a paused pickup location. The seller can discard individual proposals before publishing. Schema 17 retains the intended action through restart and removes pending resumes on offline restore. Customer acceptance still requires exercising the reviewed flow at an approved Flipkart location. [Review decision](adr/0009-review-stock-and-sync-together.md)
+The 28 November workflow treated Calculate as permission to propose a resume. The [3 December decision](adr/0011-explicit-resume-for-paused-listings.md) gives that choice to Resume sync. Calculate skips paused listings. A manual quantity, including zero, stages a pause. The seller can discard individual proposals before publishing. Schema 17 retains the intended action through restart and removes pending resumes on offline restore. Customer acceptance still requires exercising the reviewed flow at an approved Flipkart location. [Review decision](adr/0009-review-stock-and-sync-together.md)
 
 ## Flow audit on 28 November 2026
 

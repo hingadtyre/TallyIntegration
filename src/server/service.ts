@@ -64,6 +64,14 @@ interface StockPass {
   updates: Map<string, InventoryPublishRow>;
 }
 
+function verifyPauseVersion(listings: Listing[], version: unknown) {
+  if (version !== undefined && (listings.length !== 1 || listings[0].version !== version))
+    throw new InputError(
+      'The listing changed. Refresh before changing its Tally sync setting.',
+      409,
+    );
+}
+
 function reservationScopeKey(companyId: string, scope: InventoryReservationScope) {
   return JSON.stringify([companyId, scope.from, scope.signature, scope.generation]);
 }
@@ -75,7 +83,13 @@ function draftReviewProblem(
   companyId: string,
   catalog: ReturnType<typeof indexAutomationCatalog> | null,
 ): string | null {
-  if (!draft) return 'Calculate or save a proposal first.';
+  if (!draft)
+    return (
+      listing.proposalIssue ??
+      (listing.paused
+        ? 'Choose Resume sync or save a quantity first.'
+        : 'Calculate or save a proposal first.')
+    );
   const issue = draftStockLimitIssue(draft.quantity);
   if (issue) return issue;
   if (draft.stale) return 'Source, mapping or policy changed. Review a fresh proposal.';
@@ -342,10 +356,11 @@ export class InventoryService {
 
   calculate(companyId: unknown, ids: unknown, zero = false): Snapshot {
     const state = this.store.read();
-    const selected = requireListings(state, companyId, ids);
+    const selected = requireListings(state, companyId, ids).filter((row) => zero || !row.paused);
+    if (!selected.length) return this.snapshot();
     const calculation = saveCalculation(this.store, state, String(companyId), selected, {
       zero,
-      explicit: !zero,
+      explicit: zero ? undefined : 'calculate',
       strict: zero || selected.length === 1,
     });
     for (const row of calculation) if (row.status === 'ready') this.proposalReplaced(row.listingId);
@@ -355,27 +370,41 @@ export class InventoryService {
   async calculateAvailable(
     companyId: unknown,
     ids: unknown,
-    source: 'seller' | 'resume' = 'seller',
+    action: 'calculate' | 'resume' = 'calculate',
+    listingVersion?: unknown,
   ): Promise<CalculationResult> {
     const state = this.store.read();
-    const selected = requireListings(state, companyId, ids);
-    const calculation = await this.calculateListings(state, String(companyId), selected, {
-      explicit: source === 'seller',
-    });
-    if (source === 'seller')
-      for (const row of calculation)
-        if (row.status === 'ready') this.proposalReplaced(row.listingId);
-    return { ...this.snapshot(), calculation };
+    const listings = requireListings(state, companyId, ids);
+    if (action === 'resume') verifyPauseVersion(listings, listingVersion);
+    const selected = listings.filter((row) => row.paused === (action === 'resume'));
+    const calculation = selected.length
+      ? await this.calculateListings(state, String(companyId), selected, { explicit: action })
+      : [];
+    const result = this.snapshot();
+    const retiredIds = new Set(
+      action === 'resume' ? state.proposals.map((draft) => draft.listingId) : [],
+    );
+    for (const draft of result.proposals) retiredIds.delete(draft.listingId);
+    for (const row of calculation)
+      if (row.status === 'ready' || retiredIds.has(row.listingId))
+        this.proposalReplaced(row.listingId);
+    if (action === 'calculate') {
+      for (const listing of listings)
+        if (listing.paused) calculation.push({ listingId: listing.id, status: 'skipped-paused' });
+    }
+    return { ...result, calculation };
   }
 
   private async calculateListings(
     state: Snapshot,
     companyId: string,
     selected: Listing[],
-    options: { refreshStale?: boolean; explicit?: boolean },
+    options: { refreshStale?: boolean; explicit?: 'calculate' | 'resume' },
   ) {
     const batch = {};
     const marketplaces = this.marketplaces;
+    const sellerDecisionCurrent =
+      options.explicit && marketplaces?.captureSellerDecisions(selected);
     const sources =
       marketplaces && this.store.readStockCoverage(companyId)
         ? await checkCalculationStock(
@@ -388,13 +417,14 @@ export class InventoryService {
                 batch,
                 options.explicit ? 'calculate' : true,
               ),
-            options.explicit,
+            !!options.explicit,
           )
         : undefined;
     return saveCalculation(this.store, state, companyId, selected, {
       sources,
       refreshStale: options.refreshStale,
       explicit: options.explicit,
+      sellerDecisionCurrent,
     });
   }
 
@@ -662,56 +692,31 @@ export class InventoryService {
     listingVersion?: unknown,
   ): Promise<Snapshot> {
     if (typeof paused !== 'boolean') throw new InputError('Pause must be true or false.');
-    const resumed = new Set<string>();
-    const decisions = new Set<string>();
-    this.store.update((state) => {
+    if (!paused) return this.calculateAvailable(companyId, ids, 'resume', listingVersion);
+    const decisions = this.store.update((state) => {
       const listings = requireListings(state, companyId, ids);
-      if (
-        listingVersion !== undefined &&
-        (listings.length !== 1 || listings[0].version !== listingVersion)
-      )
-        throw new InputError(
-          'The listing changed. Refresh before changing its Tally sync setting.',
-          409,
-        );
+      verifyPauseVersion(listings, listingVersion);
       for (const listing of listings) {
-        decisions.add(listing.id);
-        if (paused) {
-          const draft = state.proposals.find((row) => row.listingId === listing.id);
-          if (draft) delete draft.resumeOnPublish;
-        }
-        if (listing.paused !== paused) {
+        const draft = state.proposals.find((row) => row.listingId === listing.id);
+        if (draft) delete draft.resumeOnPublish;
+        if (!listing.paused) {
           delete listing.fallbackSyncQuantity;
-          listing.paused = paused;
-          if (paused) {
-            delete listing.proposalIssue;
-          } else {
-            // If the app closes mid-check, the missing draft still has an explanation.
-            listing.proposalIssue = 'Stock verification is incomplete.';
-            resumed.add(listing.id);
-          }
+          delete listing.proposalIssue;
+          listing.paused = true;
+          listing.syncPendingItemVersion = null;
           listing.orderSyncPending = null;
           listing.version++;
-          const item = state.items.find((row) => row.id === listing.itemId);
-          const company = state.companies.find((row) => row.id === companyId);
-          listing.syncPendingItemVersion =
-            !paused && company?.automation && listing.verified ? (item?.version ?? null) : null;
         }
-        const action = paused
-          ? 'automatic publication paused'
-          : 'pause removed; stock will be checked before publishing';
         recordActivity(
           state,
-          paused ? 'pause' : 'resume',
-          `${listing.sku}: ${action}. Stock policy retained.`,
+          'pause',
+          `${listing.sku}: automatic publication paused. Stock policy retained.`,
           { companyId: String(companyId), listingId: listing.id },
         );
       }
-      if (resumed.size)
-        state.proposals = state.proposals.filter((draft) => !resumed.has(draft.listingId));
+      return listings.map((listing) => listing.id);
     });
     for (const id of decisions) this.marketplaces?.supersedeInventoryReview(id);
-    if (resumed.size) return this.calculateAvailable(companyId, [...resumed], 'resume');
     return this.snapshot();
   }
 

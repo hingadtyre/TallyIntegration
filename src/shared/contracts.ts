@@ -171,11 +171,11 @@ export interface DraftEditBaseline {
 }
 export interface CalculationRow {
   listingId: string;
-  status: 'ready' | 'preserved' | 'blocked';
+  status: 'ready' | 'preserved' | 'blocked' | 'skipped-paused';
   reason?: string;
   fix?: 'pack';
 }
-/** Per-row results belong only to the Calculate command that requested them. */
+/** Per-row results belong to the Calculate or Resume sync command that requested them. */
 export interface CalculationResult extends Snapshot {
   calculation: CalculationRow[];
 }

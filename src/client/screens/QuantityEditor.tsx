@@ -125,7 +125,7 @@ export function QuantityEditor({
   } else if (listing.orderProposalPending) {
     description = orderCheck;
   } else if (listing.proposalIssue) {
-    description = `Last calculation could not verify stock. ${listing.proposalIssue} Use Calculate to retry.`;
+    description = `Last calculation could not verify stock. ${listing.proposalIssue} Use ${listing.paused ? 'Resume sync' : 'Calculate'} to retry.`;
   }
 
   return (

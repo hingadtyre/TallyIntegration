@@ -1051,7 +1051,8 @@ test('Inventory and Marketplaces report the same automatic stock state as setup 
   assert.equal(status(), 'Paused');
   await s.enableCoverage();
   await s.service.pause(s.item.companyId, [s.listing.id], false);
-  assert.equal(status(), 'Queued for a stock check');
+  assert.equal(status(), 'Paused');
+  await s.service.publish(s.service.review(s.item.companyId, [s.listing.id]).id);
   await s.service.refresh(s.item.companyId);
   assert.equal(status(), 'Ready for the next Tally change or verified sale');
   const coverage = s.f.store.readStockCoverage(s.item.companyId)!;
@@ -1327,6 +1328,8 @@ test('automatic Inventory follows Tally and saved mappings across restart; it do
   assert.equal(s.f.writes.length, 3);
   await restarted.pause(s.item.companyId, [s.listing.id], false);
   await restarted.refresh();
+  assert.equal(s.f.writes.length, 3);
+  await restarted.publish(restarted.review(s.item.companyId, [s.listing.id]).id);
   assert.equal(s.f.writes.at(-1)?.quantity, 8);
 });
 
@@ -1440,7 +1443,7 @@ test('a calculated match still shows an earlier stock update that needs its resu
 
   const company = s.item.companyId;
   const ids = [s.listing.id];
-  const state = await s.service.calculateAvailable(company, ids);
+  const state = await s.service.pause(company, ids, false);
   const draft = state.proposals.find((entry) => entry.listingId === s.listing.id)!;
   assert.equal(state.listings.find((entry) => entry.id === s.listing.id)?.observed, 0);
   assert.equal(draft.quantity, 0);
@@ -2116,7 +2119,7 @@ test('missing marketplace stock cannot authorize a manual Inventory change or a 
       const ids = [s.listing.id];
       if (resume) {
         await s.service.pause(companyId, ids, true);
-        await s.service.calculateAvailable(companyId, ids);
+        await s.service.pause(companyId, ids, false);
       } else s.service.edit(companyId, s.listing.id, 4);
       const review = s.service.review(companyId, ids);
       s.remote.locations[0].quantity = null;
@@ -3101,6 +3104,8 @@ test('a rejected manual stock change keeps its sync lock until resume, including
   assert.equal(s.f.store.read().listings.find((row) => row.id === s.listing.id)!.paused, true);
   await s.service.pause(s.item.companyId, [s.listing.id], false);
   await s.service.refresh();
+  assert.equal(s.f.store.read().listings.find((row) => row.id === s.listing.id)!.paused, true);
+  await s.service.publish(s.service.review(s.item.companyId, [s.listing.id]).id);
   assert.deepEqual(
     s.f.writes.map((write) => write.quantity),
     [2, 0],
@@ -3218,7 +3223,7 @@ test('publishing a manual quantity pauses its location until the seller publishe
   s.setPhysical(10);
   await s.service.refresh();
   assert.equal(s.remote.locations[0].quantity, 2);
-  await s.service.calculateAvailable(companyId, ids);
+  await s.service.pause(companyId, ids, false);
   const calculated = s.service.review(companyId, ids);
   assert.equal(calculated.rows[0].quantity, 5);
   assert.equal(calculated.rows[0].policy, 'Resume Tally sync');
@@ -3249,7 +3254,7 @@ test('equal positive stock pauses a manually published row and resumes an explic
   assert.equal(manual.rows[0].status, 'unchanged');
   assert.match(manual.rows[0].message, /sync paused/);
   assert.equal(row().paused, true);
-  await s.service.calculateAvailable(companyId, ids);
+  await s.service.pause(companyId, ids, false);
   const review = s.service.review(companyId, ids);
   assert.equal(review.rows.length, 1);
   assert.equal(review.rows[0].policy, 'Resume Tally sync');
@@ -3270,7 +3275,7 @@ test('a failed or uncertain calculated update retains its paused policy and resu
       const { companyId } = s.item;
       const ids = [s.listing.id];
       await s.service.pause(companyId, ids, true);
-      await s.service.calculateAvailable(companyId, ids);
+      await s.service.pause(companyId, ids, false);
       s.f.setFailWrite(outcome);
       const result = await s.service.publish(s.service.review(companyId, ids).id);
       assert.equal(result.rows[0].status, outcome === 'before' ? 'failed' : 'uncertain');
@@ -3292,7 +3297,7 @@ test('a changed reservation requires another approval to resume even when Flipka
   s.remote.locations[0].quantity = 4;
   await s.f.service.refresh(s.account.id);
   await s.service.pause(companyId, ids, true);
-  await s.service.calculateAvailable(companyId, ids);
+  await s.service.pause(companyId, ids, false);
   const review = s.service.review(companyId, ids);
   assert.equal(review.rows[0].quantity, 5);
   s.orders.push({
@@ -3349,7 +3354,7 @@ test('a newer manual edit during calculated stock confirmation supersedes the re
   const { companyId } = s.item;
   const ids = [s.listing.id];
   await s.service.pause(companyId, ids, true);
-  await s.service.calculateAvailable(companyId, ids);
+  await s.service.pause(companyId, ids, false);
   const review = s.service.review(companyId, ids);
   s.f.onNextRead(() =>
     s.f.onNextRead(() => {
@@ -3387,13 +3392,15 @@ test('an external change stands after a manual zero until Resume publishes fresh
   );
   await s.service.pause(s.item.companyId, [s.listing.id], false);
   await s.service.refresh();
+  assert.equal(s.f.store.read().listings.find((row) => row.id === s.listing.id)!.paused, true);
+  await s.service.publish(s.service.review(s.item.companyId, [s.listing.id]).id);
   assert.deepEqual(
     s.f.writes.map((entry) => entry.quantity),
     [0, 8],
   );
 });
 
-test('HTTP Resume replaces a manual draft with verified available packs and keeps publication queued', async (t) => {
+test('HTTP Resume stages verified available packs and waits for reviewed publication even with automation enabled', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 2, tyreFloor: false });
   const companyId = s.item.companyId;
   const listingId = s.listing.id;
@@ -3433,22 +3440,23 @@ test('HTTP Resume replaces a manual draft with verified available packs and keep
     [3, 3, false, false],
   );
   assert.equal(draft.listingVersion, after.version);
-  assert.deepEqual(
-    [after.paused, after.policy, after.automationStatus],
-    [false, 'auto', 'Queued for a stock check'],
-  );
+  assert.equal(draft.resumeOnPublish, true);
+  assert.deepEqual([after.paused, after.policy, after.automationStatus], [true, 'auto', 'Paused']);
   assert.equal(after.observed, observed.observed);
   await s.service.idle();
   assert.equal(s.f.writes.length, 0);
   assert.equal(s.f.store.readMarketplace().changes.length, 0);
   await s.service.refresh(companyId);
+  assert.equal(s.f.writes.length, 0);
+  await s.service.publish(s.service.review(companyId, [listingId]).id);
   assert.deepEqual(
     s.f.writes.map((write) => write.quantity),
     [3],
   );
+  assert.equal(s.service.snapshot().listings.find((row) => row.id === listingId)!.paused, false);
 });
 
-test('Resume removes the unverified draft and explains the missing evidence until Calculate succeeds', async (t) => {
+test('Resume removes the unverified draft and explains the missing evidence until a fresh Resume succeeds', async (t) => {
   const s = await mappedInventory(t);
   const companyId = s.item.companyId;
   const listingId = s.listing.id;
@@ -3457,7 +3465,7 @@ test('Resume removes the unverified draft and explains the missing evidence unti
   s.setOrdersOffline(true);
   const result = await s.service.pause(companyId, [listingId], false);
   const row = result.listings.find((entry) => entry.id === listingId)!;
-  assert.equal(row.paused, false);
+  assert.equal(row.paused, true);
   assert.equal(row.syncPendingItemVersion, null, 'company sync is off');
   assert.match(row.proposalIssue!, /order|Flipkart/i);
   assert.equal(
@@ -3470,8 +3478,8 @@ test('Resume removes the unverified draft and explains the missing evidence unti
   );
   assert.deepEqual(s.f.writes, []);
   s.setOrdersOffline(false);
-  const calculated = await s.service.calculateAvailable(companyId, [listingId]);
-  assert.equal(calculated.calculation[0].status, 'ready');
+  const calculated = await s.service.pause(companyId, [listingId], false);
+  assert.equal(calculated.proposals.find((p) => p.listingId === listingId)?.resumeOnPublish, true);
   assert.equal(
     calculated.listings.find((entry) => entry.id === listingId)!.proposalIssue,
     undefined,
@@ -3487,7 +3495,7 @@ test('an unverified Resume cannot fall back to raw Tally stock on Calculate, and
   s.service.edit(companyId, listingId, 2);
   await s.service.pause(companyId, [listingId], false);
   const retry = await s.service.calculateAvailable(companyId, [listingId]);
-  assert.equal(retry.calculation[0].status, 'blocked');
+  assert.equal(retry.calculation[0].status, 'skipped-paused');
   assert.ok(retry.listings.find((l) => l.id === listingId)!.proposalIssue);
   assert.equal(
     retry.proposals.find((p) => p.listingId === listingId),
@@ -3499,7 +3507,7 @@ test('an unverified Resume cannot fall back to raw Tally stock on Calculate, and
   assert.deepEqual(s.f.writes, []);
 });
 
-test('a draft saved during the Resume stock check survives its late result and a repeated Resume', async (t) => {
+test('a draft saved during the Resume stock check survives its late result until the seller explicitly retries Resume', async (t) => {
   const s = await mappedInventory(t);
   const companyId = s.item.companyId;
   const listingId = s.listing.id;
@@ -3508,11 +3516,30 @@ test('a draft saved during the Resume stock check survives its late result and a
   s.onNextOrders(async () => {
     s.service.edit(companyId, listingId, 2);
   });
-  await s.service.pause(companyId, [listingId], false);
   const result = await s.service.pause(companyId, [listingId], false);
   const draft = result.proposals.find((p) => p.listingId === listingId)!;
   assert.deepEqual([draft.quantity, draft.edited, draft.stale], [2, true, false]);
+  const retried = await s.service.pause(companyId, [listingId], false);
+  assert.equal(
+    retried.proposals.find((draft) => draft.listingId === listingId)?.resumeOnPublish,
+    true,
+  );
   assert.equal(result.listings.find((entry) => entry.id === listingId)!.proposalIssue, undefined);
+  assert.deepEqual(s.f.writes, []);
+});
+
+test('a repeated pause supersedes an in-flight resume without staling the paused manual draft', async (t) => {
+  const s = await mappedInventory(t);
+  const companyId = s.item.companyId;
+  const ids = [s.listing.id];
+  await s.service.pause(companyId, ids, true);
+  const initial = s.service.edit(companyId, ids[0], 2);
+  s.onNextOrders(async () => {
+    await s.service.pause(companyId, ids, true);
+  });
+  const checked = await s.service.pause(companyId, ids, false);
+  assert.deepEqual(checked.proposals, initial.proposals);
+  assert.equal(checked.listings.find((row) => row.id === ids[0])?.paused, true);
   assert.deepEqual(s.f.writes, []);
 });
 
@@ -3758,7 +3785,7 @@ test('an acknowledged write with missing readback blocks replay and can be confi
   assert.equal(f.writes.length, 1);
 });
 
-test('a manual stock edit locks only its mapped warehouse and resume queues the latest Tally stock', async (t) => {
+test('a manual stock edit locks only its mapped warehouse until the latest Tally stock is reviewed and published', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 7, packSize: 1, tyreFloor: false });
   s.service.automation(s.item.companyId, true);
   await s.service.refresh();
@@ -3811,10 +3838,11 @@ test('a manual stock edit locks only its mapped warehouse and resume queues the 
     false,
     destination.listingVersion,
   );
-  const unlocked = s.f.store.read().listings.find((row) => row.id === s.listing.id)!;
-  assert.equal(unlocked.paused, false);
-  assert.ok(unlocked.syncPendingItemVersion);
+  const pending = s.f.store.read().listings.find((row) => row.id === s.listing.id)!;
+  assert.equal(pending.paused, true);
+  assert.equal(pending.syncPendingItemVersion, null);
   assert.equal(s.remote.locations[0].quantity, 2);
+  await s.service.publish(s.service.review(s.item.companyId, [s.listing.id]).id);
   await s.service.refresh();
   assert.equal(s.remote.locations[0].quantity, 0);
 });
@@ -4010,7 +4038,7 @@ test('Inventory keeps its original manual ceiling and checks even fully held-bac
     updated.items.find((item) => item.id === s.item.id)!.version,
     8,
   );
-  assert.equal((await s.service.calculateAvailable(company, ids)).proposals[0].quantity, 0);
+  assert.equal((await s.service.pause(company, ids, false)).proposals[0].quantity, 0);
   s.service.edit(company, s.listing.id, 1);
   const held = await s.service.prepareReview(company, ids);
   assert.equal(held.rows[0].keepBackWarning?.completePacks, 0);
@@ -4292,7 +4320,7 @@ test('a quantity-only Flipkart refresh preserves a staged resume until Publish o
       const { companyId } = s.item;
       const ids = [s.listing.id];
       await s.service.pause(companyId, ids, true);
-      await s.service.calculateAvailable(companyId, ids);
+      await s.service.pause(companyId, ids, false);
       const review = s.service.review(companyId, ids);
       assert.equal(review.rows[0].quantity, 4);
       assert.equal(review.rows[0].policy, 'Resume Tally sync');
@@ -4328,7 +4356,7 @@ test('a simultaneous Flipkart stock and package-count change cannot carry a revi
   const { companyId } = s.item;
   const ids = [s.listing.id];
   await s.service.pause(companyId, ids, true);
-  await s.service.calculateAvailable(companyId, ids);
+  await s.service.pause(companyId, ids, false);
   const review = s.service.review(companyId, ids);
   s.remote.locations[0].quantity = 4;
   s.remote.packageCount = 3;

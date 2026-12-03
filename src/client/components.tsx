@@ -145,7 +145,7 @@ export function ResumeSyncButton({
       type="button"
       className="resume-sync"
       aria-label={`Resume sync for ${sku} at ${location}`}
-      title="Unlock this location and replace its draft with a fresh stock calculation. Company sync controls automatic updates."
+      title="Calculate stock for this location. Review and publish the proposal to resume Tally sync."
       disabled={disabled}
       onClick={onResume}
     >

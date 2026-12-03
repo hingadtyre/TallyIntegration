@@ -1719,8 +1719,9 @@ test('an uncertain one-listing trial offers readback and requires a new preview 
   assert.equal(company.automation, false);
 });
 
-test('pause and resume target one listing while preserving its limited-sales policy', async (t) => {
+test('pausing targets one listing while preserving its limited-sales policy', async (t) => {
   let state = initialState('demo', 'unused');
+  state.listings.find((row) => row.id === 'listing-6')!.paused = false;
   const pauses: boolean[] = [];
   t.mock.method(
     globalThis,
@@ -1733,7 +1734,7 @@ test('pause and resume target one listing while preserving its limited-sales pol
         companyId: 'demo-a',
         listingIds: ['listing-6'],
         listingVersion: state.listings.find((row) => row.id === 'listing-6')!.version,
-        paused: pauses.length > 0,
+        paused: true,
       });
       pauses.push(body.paused);
       state = {
@@ -1747,10 +1748,9 @@ test('pause and resume target one listing while preserving its limited-sales pol
   );
   render(<App />);
   const row = await screen.findByRole('row', { name: /SAMPLE-MRF-2/ });
-  fireEvent.click(within(row).getByRole('button', { name: /Resume sync for SAMPLE-MRF-2/ }));
   fireEvent.click(await within(row).findByRole('button', { name: 'Pause automation' }));
   await within(row).findByRole('button', { name: /Resume sync for SAMPLE-MRF-2/ });
-  assert.deepEqual(pauses, [false, true]);
+  assert.deepEqual(pauses, [true]);
   const listing = state.listings.find((value) => value.id === 'listing-6')!;
   assert.equal(listing.policy, 'limited');
   assert.equal(listing.remaining, 1);
@@ -1758,7 +1758,7 @@ test('pause and resume target one listing while preserving its limited-sales pol
 });
 
 for (const blocked of [false, true]) {
-  test(`resume replaces a typed quantity with ${blocked ? 'the calculation issue' : 'fresh proposed stock'} while keeping the stock-check status and Auto badge`, async (t) => {
+  test(`row Resume sync shows ${blocked ? 'the calculation issue' : 'fresh proposed stock'} and keeps the location paused`, async (t) => {
     const state = initialState('demo', 'unused');
     const listing = state.listings.find((row) => row.sku === 'SAMPLE-CEAT-2-2')!;
     listing.paused = true;
@@ -1786,9 +1786,6 @@ for (const blocked of [false, true]) {
         assert.deepEqual(body.listingIds, [listing.id]);
         assert.equal(body.paused, false);
         resumes++;
-        listing.paused = false;
-        listing.version++;
-        listing.automationStatus = 'Queued for a stock check';
         if (blocked) listing.proposalIssue = issue;
         else
           state.proposals = [
@@ -1797,10 +1794,20 @@ for (const blocked of [false, true]) {
               quantity: 5,
               calculated: 5,
               edited: false,
+              resumeOnPublish: true,
               listingVersion: listing.version,
             },
           ];
-        return response(state);
+        return response({
+          ...state,
+          calculation: [
+            {
+              listingId: listing.id,
+              status: blocked ? 'blocked' : 'ready',
+              reason: blocked ? issue : undefined,
+            },
+          ],
+        });
       },
     );
     render(<App />);
@@ -1809,15 +1816,12 @@ for (const blocked of [false, true]) {
     const input = () => row.getByRole('spinbutton') as HTMLInputElement;
     fireEvent.change(input(), { target: { value: '9' } });
     fireEvent.click(row.getByRole('button', { name: /Resume sync/ }));
-    await row.findByRole('button', { name: 'Pause automation' });
+    await (blocked
+      ? row.findByText(/Check the stock balance in Tally.*Resume sync to retry/)
+      : row.findByText('Publishing resumes Tally sync'));
     assert.equal(input().value, blocked ? '' : '5');
-    assert.ok(row.getByText('Auto'));
-    assert.ok(row.getByText('Queued for a stock check'));
-    assert.ok(
-      blocked
-        ? row.getByText(/Check the stock balance in Tally.*Calculate to retry/)
-        : row.getByText('Matches the last Flipkart check'),
-    );
+    assert.ok(row.getByText('Tally sync paused'));
+    assert.equal(row.queryByRole('button', { name: 'Pause automation' }), null);
     await waitFor(() => {
       assert.ok(!screen.queryByText(/unsaved quantity edit/i), 'Resume clears the unsaved edit');
     });
@@ -2290,23 +2294,41 @@ test('mixed stock reviews the difference, an unknown observation and an explicit
   assert.ok(manualRow.getByRole('button', { name: /Resume sync/ }));
 });
 
-test('Calculate replaces only filtered zero drafts, and Publish resumes only the retained reviewed destination', async (t) => {
+test('Calculate skips paused drafts, bulk Resume sync uses selected pauses, and only Publish resumes', async (t) => {
   await using workspace = await openStockInventory(t, [3, 2, 2, 2, 10], (state) => {
     state.items[0].physical = 12;
     state.items[0].keepBackUnits = 2;
     state.listings.forEach((listing) => {
       listing.tyreFloor = false;
     });
+    state.listings[1].paused = true;
     state.listings[4].paused = true;
   });
   const { listings, store, requests } = workspace;
   const [discarded, outside, , , paused] = listings;
+  const bulkResume = await screen.findByRole<HTMLButtonElement>('button', { name: 'Resume sync' });
+  assert.ok(bulkResume.disabled);
   fireEvent.click(await screen.findByRole('button', { name: /Set to zero/ }));
   await screen.findByText(/Zero-stock drafts saved/);
   assert.ok(store.read().proposals.every((draft) => draft.edited && draft.quantity === 0));
   fireEvent.change(screen.getByLabelText('Filter by pack size'), { target: { value: '1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Calculate' }));
+  await screen.findByText(/1 paused listing skipped/);
+  const pausedDraft = () => store.read().proposals.find((draft) => draft.listingId === paused.id);
+  assert.equal(pausedDraft()?.quantity, 0);
+  assert.equal(pausedDraft()?.edited, true);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select ' + discarded.sku }));
+  assert.ok(bulkResume.disabled);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select ' + paused.sku }));
+  fireEvent.click(bulkResume);
   await screen.findByText('Publishing resumes Tally sync');
+  const resumeDraft = pausedDraft();
+  assert.ok(resumeDraft?.resumeOnPublish);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select ' + discarded.sku }));
+  fireEvent.click(screen.getByRole('button', { name: 'Calculate' }));
+  await screen.findByText('1 paused listing skipped');
+  assert.deepEqual(pausedDraft(), resumeDraft);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
   for (const listing of [discarded, paused])
     assert.equal(
       screen.getByLabelText<HTMLInputElement>('Proposed stock for ' + listing.sku).value,
@@ -2314,7 +2336,10 @@ test('Calculate replaces only filtered zero drafts, and Publish resumes only the
     );
   const calculated = store.read();
   assert.ok(calculated.listings.find((row) => row.id === paused.id)?.paused);
-  assert.equal(calculated.proposals.find((draft) => draft.listingId === outside.id)?.quantity, 0);
+  const outsideDraft = calculated.proposals.find((draft) => draft.listingId === outside.id);
+  assert.equal(outsideDraft?.quantity, 0);
+  assert.equal(outsideDraft?.edited, true);
+  assert.equal(outsideDraft?.resumeOnPublish, undefined);
   fireEvent.click(screen.getByRole('button', { name: /Review changes/ }));
   const review = within(await screen.findByRole('dialog', { name: 'Review proposed stock' }));
   assert.ok(review.getByText('Resume Tally sync'));
@@ -2343,6 +2368,11 @@ test('Calculate replaces only filtered zero drafts, and Publish resumes only the
       String(requests.mock.calls.find((call) => call.arguments[0] === path)?.arguments[1]?.body),
     );
   assert.deepEqual(sent('/api/calculate').listingIds.sort(), [discarded.id, paused.id].sort());
+  assert.deepEqual(sent('/api/pause'), {
+    companyId: 'demo-a',
+    listingIds: [paused.id],
+    paused: false,
+  });
   assert.notEqual(sent('/api/review/discard').reviewId, sent('/api/publish').reviewId);
   fireEvent.click(results.getByRole('button', { name: 'Back to inventory' }));
   fireEvent.change(screen.getByLabelText('Filter by pack size'), { target: { value: '2' } });

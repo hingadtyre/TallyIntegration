@@ -36,7 +36,9 @@ Publishing a quantity entered by the seller, including **Set to zero**, pauses T
 
 Inventory shows whether each listing can sync. Before enabling automatic updates, review every mapped seller account and location for that company. You can try one calculated quantity on a single location and check the result while company sync stays off. A failed company stock read leaves fresh results from other companies available.
 
-**Calculate** replaces saved manual and calculated proposals for the selected listings. With no selection, it uses all filtered listings across pages. It calculates from Tally stock, covered unbilled orders, keep-back and the listing’s pack and stock rules. Background refreshes preserve manual drafts. If an active listing already matches the last Flipkart check and needs no further checks, there is nothing to publish. A paused listing still goes to review if Calculate proposes resuming it, even when the quantities match.
+**Calculate** replaces saved proposals for unpaused listings in the selection. With no selection, it uses the unpaused listings matching the filters across all pages. It calculates from Tally stock, covered unbilled orders, keep-back and the listing’s pack and stock rules. Paused listings keep their drafts. If an active listing already matches the last Flipkart check and needs no further checks, there is nothing to publish.
+
+**Resume sync** prepares the calculated stock and a **Resume Tally sync** proposal together. Use it beside a paused pickup location, or select paused listings and use the Inventory toolbar. Each location stays paused until you review and successfully publish its proposal, even when the calculated and observed quantities match.
 
 The first local foundation is implemented. It includes company-separated stock views, parent/child listing rows, search/brand/pack filters, selected or filtered bulk proposals, saved manual drafts, stale-review protection, Pause state, activity/diagnostic views, editable polling settings and verified manual SQLite backups.
 
@@ -52,7 +54,7 @@ The sidebar starts collapsed at every screen size. Use the arrow below the Stock
 
 **Marketplaces supports direct stock, MRP and selling-price edits with each editor's Apply action. In live mode Apply sends a real Flipkart request.** Accounts have independent credentials, seller binding, listing observations and outcomes. Refresh imports all five documented listing states and location stock; search and filters cover the complete last successful import. Tally setup is not required for this view. Settlement opens Seller Hub because a supported listing-settlement API has not been established.
 
-Applying a stock edit in Marketplaces pauses Tally sync for that mapped listing at that warehouse. Flipkart can still deduct customer orders. Choose **Resume sync** beside the lock when Stockbridge should manage the location again. If company sync is on, the next eligible update can apply the calculated stock.
+Applying a stock edit in Marketplaces pauses Tally sync for that mapped listing at that warehouse. Flipkart can still deduct customer orders. Choose **Resume sync** beside the lock to prepare a proposal for that location, then review and publish it. Subsequent automatic updates follow the company setting.
 
 With automatic updates and order coverage enabled, a newly verified Flipkart sale can lower every eligible listing sharing that Tally item, including listings in another connected seller account. An update triggered solely by the sale waits for Flipkart’s current quantity and keeps the lower of that quantity and calculated stock. If two tyres supply both single and pair listings, selling one single leaves zero complete pairs. Stockbridge checks on the **Marketplace orders** schedule and can reduce the pair listing to zero before the Tally bill arrives. A Tally purchase can still increase available stock.
 

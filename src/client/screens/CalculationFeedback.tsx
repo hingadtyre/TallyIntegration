@@ -48,12 +48,12 @@ export function CalculationFeedback({
   const listings = new Map(state.listings.map((listing) => [listing.id, listing]));
   const ready = rows.filter((row) => row.status === 'ready');
   const matched = ready.filter((row) => !reviewDraftIds.has(row.listingId)).length;
-  const unchecked = rows.filter((row) => {
-    if (row.status === 'blocked') return false;
+  const unchecked = ready.filter((row) => {
     const listing = listings.get(row.listingId);
     return listing && (listing.observed === null || !listing.observedAt);
   }).length;
   const blocked = rows.filter((row) => row.status === 'blocked');
+  const skipped = rows.filter((row) => row.status === 'skipped-paused').length;
   const issues = new Map<string, CalculationRow[]>();
   for (const row of blocked) {
     const reason = row.reason || 'The calculation could not be completed.';
@@ -67,7 +67,7 @@ export function CalculationFeedback({
   const toPublish = ready.length - matched - unchecked;
   if (matched || unchecked) {
     if (toPublish || !unchecked) summary.push(`${toPublish} to publish`);
-  } else {
+  } else if (skipped !== rows.length) {
     summary.push(`${ready.length} draft${ready.length === 1 ? '' : 's'} ready`);
   }
   if (unchecked)
@@ -76,6 +76,7 @@ export function CalculationFeedback({
     summary.push(
       `${blocked.length} listing${blocked.length === 1 ? ' needs' : 's need'} ${packOnly ? 'Set of confirmation' : 'attention'}`,
     );
+  if (skipped) summary.push(`${skipped} paused listing${skipped === 1 ? '' : 's'} skipped`);
   return (
     <section className="calculation-results" aria-label="Calculation results">
       <strong role="status">{summary.join(' · ')}</strong>

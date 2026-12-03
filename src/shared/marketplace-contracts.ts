@@ -59,6 +59,7 @@ export interface MarketplaceListingView extends MarketplaceListing {
     companyName: string;
     automationStatus?: string;
     proposalIssue?: string;
+    resumeQuantity?: number;
     policy: PolicyMode;
     remaining: number | null;
     paused: boolean;

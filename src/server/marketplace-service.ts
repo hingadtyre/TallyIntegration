@@ -1084,6 +1084,11 @@ export class MarketplaceService {
     this.sellerDecisions.set(listingId, (this.sellerDecisions.get(listingId) ?? 0) + 1);
   }
 
+  captureSellerDecisions(listings: Listing[]) {
+    const captured = new Map(listings.map(({ id }) => [id, this.sellerDecisions.get(id)]));
+    return (id: string) => captured.get(id) === this.sellerDecisions.get(id);
+  }
+
   captureCalculatedReview(
     state: Snapshot,
     listing: Listing,

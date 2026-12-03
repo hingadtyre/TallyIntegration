@@ -67,7 +67,13 @@ function calculationAvailability(state: Snapshot, listing: Listing, sources?: It
   if (!needsStockEvidence(state, listing)) return undefined;
   const source = sources.get(listing.itemId!);
   if (source instanceof InputError) throw source;
-  if (!source) throw new InputError('The available stock changed. Calculate again.', 409);
+  if (!source)
+    throw new InputError(
+      listing.paused
+        ? 'The available stock changed. Choose Resume sync again.'
+        : 'The available stock changed. Calculate again.',
+      409,
+    );
   return source.available;
 }
 
@@ -81,7 +87,8 @@ export function saveCalculation(
     strict?: boolean;
     sources?: ItemEvidence;
     refreshStale?: boolean;
-    explicit?: boolean;
+    explicit?: 'calculate' | 'resume';
+    sellerDecisionCurrent?: (listingId: string) => boolean;
   } = {},
 ): CalculationRow[] {
   // These guards reread SQLite. Verify before taking the snapshot write lock.
@@ -133,6 +140,7 @@ export function saveCalculation(
       const listing = state.listings.find((row) => row.id === original.id);
       const sameInputs =
         listing &&
+        (!options.sellerDecisionCurrent || options.sellerDecisionCurrent(listing.id)) &&
         (!options.refreshStale || !original.orderProposalPending || listing.orderProposalPending) &&
         proposalInputs(initial, original) === proposalInputs(state, listing);
       try {
@@ -140,7 +148,9 @@ export function saveCalculation(
           // Another action owns the new draft or mapping. A later pass can inspect it.
           if (options.refreshStale) continue;
           throw new InputError(
-            'Stock, mapping or a selected draft changed during calculation. Calculate again.',
+            options.explicit === 'resume'
+              ? 'Stock, setup or a selected draft changed during calculation. Choose Resume sync again.'
+              : 'Stock, setup or a selected draft changed during calculation. Calculate again.',
             409,
           );
         }
@@ -167,14 +177,15 @@ export function saveCalculation(
           }
           continue;
         }
-        // A resumed live listing needs verified availability even before the company
-        // has set up order coverage. Keep that requirement on a later Calculate retry.
+        // A positive resume needs verified availability, including for workspaces
+        // with a saved issue from a previous version's immediate unlock.
         if (
           !options.zero &&
           !options.sources &&
           state.mode === 'live' &&
-          !state.proposals.some((draft) => draft.listingId === listing.id) &&
-          listing.proposalIssue &&
+          (options.explicit === 'resume' ||
+            (!state.proposals.some((draft) => draft.listingId === listing.id) &&
+              listing.proposalIssue)) &&
           desiredStock(state, listing) > 0
         )
           throw new InputError(startTrackingMessage, 409);
@@ -186,7 +197,7 @@ export function saveCalculation(
         if (
           !draft.edited &&
           listing.paused &&
-          (options.explicit ||
+          (options.explicit === 'resume' ||
             (previous?.resumeOnPublish && previous.listingVersion === listing.version))
         )
           draft.resumeOnPublish = true;
@@ -208,7 +219,12 @@ export function saveCalculation(
         rows.push({ listingId: listing.id, status: 'ready' });
       } catch (error) {
         if (!(error instanceof InputError) || options.strict) throw error;
-        if (sameInputs) {
+        if (sameInputs && options.explicit === 'resume') {
+          // A failed resume has no verified quantity to review. Never remove a
+          // replacement draft saved by another window while the check was running.
+          state.proposals = state.proposals.filter((draft) => draft.listingId !== listing.id);
+          listing.proposalIssue = error.message;
+        } else if (sameInputs) {
           const draft = state.proposals.find((p) => p.listingId === listing.id);
           if (draft && !draft.edited) draft.stale = true;
           if (draft?.stale || listing.proposalIssue || listing.orderProposalPending)
@@ -233,7 +249,7 @@ export function saveCalculation(
     const blocked = rows.filter((row) => row.status === 'blocked').length;
     recordActivity(
       state,
-      options.zero ? 'zero-draft' : 'calculate',
+      options.zero ? 'zero-draft' : (options.explicit ?? 'calculate'),
       `${rows.length - blocked} drafts prepared. ${blocked} listings need attention.`,
       { companyId, level: blocked ? 'warning' : 'info' },
     );

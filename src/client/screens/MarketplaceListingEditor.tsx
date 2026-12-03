@@ -387,8 +387,8 @@ export function MarketplaceListingEditor({
             {policy.companyId && (
               <p>
                 Sales on {provider ?? 'the marketplace'} still reduce stock. Stockbridge skips
-                automatic updates for this location, including updates to zero, until you choose
-                Resume sync.
+                automatic updates for this location, including updates to zero, until you publish a
+                reviewed Resume sync proposal.
               </p>
             )}
           </div>

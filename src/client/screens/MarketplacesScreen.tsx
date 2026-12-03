@@ -1,7 +1,7 @@
 import { MarketplaceLogo } from '../MarketplaceSeller.js';
 import { marketplaceBrand, marketplaceName } from '../../shared/marketplaces.js';
 import { useEffect, useRef, useState } from 'react';
-import type { Snapshot } from '../../shared/contracts.js';
+import type { CalculationResult, Review, Snapshot } from '../../shared/contracts.js';
 import type {
   MarketplaceAccount,
   MarketplaceApplyResult,
@@ -43,6 +43,8 @@ const money = new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 2,
 });
 
+type OpenInventory = (target?: { accountId: string; review: Review }) => void;
+
 export function MarketplacesScreen({
   mode,
   accountChecks,
@@ -52,7 +54,7 @@ export function MarketplacesScreen({
   mode: Snapshot['mode'];
   accountChecks?: Snapshot['accounts'];
   active?: boolean;
-  onOpenInventory: () => void;
+  onOpenInventory: OpenInventory;
 }) {
   const [accounts, setAccounts] = useState<MarketplaceAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -352,12 +354,6 @@ function MarketplaceAccountTile({
   );
 }
 
-interface ResumedProposal {
-  listingId: string;
-  version: number;
-  quantity: number;
-}
-
 type ListingImport = {
   pending: boolean;
   revision: number;
@@ -377,7 +373,7 @@ function MarketplaceListings({
   onBack: () => void;
   catalogueImport?: ListingImport;
   onRefresh: (lastSuccess: string | null) => void;
-  onOpenInventory: () => void;
+  onOpenInventory: OpenInventory;
 }) {
   const [searchText, setSearchText] = useState('');
   const [query, setQuery] = useState<{
@@ -405,7 +401,6 @@ function MarketplaceListings({
   const [editor, setEditor] = useState<MarketplaceEditorTarget | null>(null);
   const [recovery, setRecovery] = useState<MarketplaceChange | null>(null);
   const [pendingListings, setPendingListings] = useState<string[]>([]);
-  const [resumeResult, setResumeResult] = useState<ResumedProposal | null>(null);
   const [rowErrors, setRowErrors] = useState<
     Record<string, { message: string; uncertain: boolean }>
   >({});
@@ -689,8 +684,7 @@ function MarketplaceListings({
                     pending={pendingListings.includes(listing.id)}
                     failure={rowErrors[listing.id]}
                     onReload={() => setRevision((value) => value + 1)}
-                    resumeResult={resumeResult}
-                    onResumeCalculated={setResumeResult}
+                    onOpenReview={(review) => onOpenInventory({ accountId: account.id, review })}
                     onEdit={setEditor}
                     onResult={applyResult}
                     onReviewRecovery={openRecovery}
@@ -746,7 +740,7 @@ function MarketplaceListings({
           onResult={applyResult}
           onReviewRecovery={openRecovery}
           onClose={() => setEditor(null)}
-          onOpenInventory={onOpenInventory}
+          onOpenInventory={() => onOpenInventory()}
           onPolicyUpdated={updateListing}
           onFailure={(message, uncertain) => {
             if (alive.current)
@@ -783,8 +777,7 @@ function MarketplaceListingRow({
   pending,
   failure,
   onReload,
-  resumeResult,
-  onResumeCalculated,
+  onOpenReview,
   onEdit,
   onResult,
   onReviewRecovery,
@@ -796,8 +789,7 @@ function MarketplaceListingRow({
   pending: boolean;
   failure?: { message: string; uncertain: boolean };
   onReload: () => void;
-  resumeResult: ResumedProposal | null;
-  onResumeCalculated: (result: ResumedProposal) => void;
+  onOpenReview: (review: Review) => void;
   onEdit: (target: MarketplaceEditorTarget) => void;
   onResult: (result: MarketplaceApplyResult) => void;
   onReviewRecovery: (change: MarketplaceChange) => void;
@@ -805,6 +797,8 @@ function MarketplaceListingRow({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   const [resuming, setResuming] = useState(false);
+  const reviewRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => reviewRequest.current?.abort(), []);
   const unresolved = changes.find((change) =>
     ['pending', 'sending', 'checking', 'uncertain'].includes(change.state),
   );
@@ -817,23 +811,43 @@ function MarketplaceListingRow({
     setResuming(true);
     setError('');
     try {
-      const snapshot = await requestJson<Snapshot>('/pause', {
+      const result = await requestJson<CalculationResult>('/pause', {
         companyId: policy.companyId,
         listingIds: [policy.listingId],
         listingVersion: policy.listingVersion,
         paused: false,
       });
-      const destination = snapshot.listings.find((row) => row.id === policy.listingId);
-      const draft = snapshot.proposals.find((row) => row.listingId === policy.listingId);
-      if (destination && !destination.paused && draft && !draft.edited && !draft.stale)
-        onResumeCalculated({
-          listingId: destination.id,
-          version: destination.version,
-          quantity: draft.quantity,
-        });
+      const row = result.calculation.find((entry) => entry.listingId === policy.listingId);
+      if (
+        row?.status === 'blocked' &&
+        !result.listings.some((entry) => entry.id === policy.listingId && entry.proposalIssue)
+      )
+        setError(row.reason ?? 'Could not prepare a resume proposal.');
       onReload();
     } catch (failure) {
       setError(errorMessage(failure));
+    } finally {
+      setResuming(false);
+    }
+  }
+  async function reviewResume(policy: MarketplaceListingView['stockPolicies'][number]) {
+    if (resuming || !policy.companyId) return;
+    const controller = new AbortController();
+    reviewRequest.current = controller;
+    setResuming(true);
+    setError('');
+    try {
+      const review = await requestJson<Review>(
+        '/review',
+        {
+          companyId: policy.companyId,
+          listingIds: [policy.listingId],
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) onOpenReview(review);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(errorMessage(failure));
     } finally {
       setResuming(false);
     }
@@ -1010,17 +1024,26 @@ function MarketplaceListingRow({
                     </small>
                   )
                 )}
-                {policy &&
-                  !policy.paused &&
-                  (policy.proposalIssue ? (
-                    <small className="text-amber" role="status">
-                      Last calculation could not verify stock. {policy.proposalIssue} Use Calculate
-                      in Inventory to retry.
-                    </small>
-                  ) : resumeResult?.listingId === policy.listingId &&
-                    resumeResult.version === policy.listingVersion ? (
-                    <small role="status">Proposed stock on resume: {resumeResult.quantity}</small>
-                  ) : null)}
+                {policy?.proposalIssue ? (
+                  <small className="text-amber" role="status">
+                    Last calculation could not verify stock. {policy.proposalIssue}{' '}
+                    {policy.paused
+                      ? 'Choose Resume sync to retry.'
+                      : 'Use Calculate in Inventory to retry.'}
+                  </small>
+                ) : policy?.paused && policy.resumeQuantity != null && policy.companyId ? (
+                  <>
+                    <small>Proposed stock on resume: {policy.resumeQuantity}</small>
+                    <button
+                      className="text-button"
+                      disabled={pending || checking || resuming}
+                      aria-label={`Review changes for ${listing.sku} at ${location.id}`}
+                      onClick={() => void reviewResume(policy)}
+                    >
+                      Review changes
+                    </button>
+                  </>
+                ) : null}
               </div>
             );
           })}
