@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { StockCoverageOrder, StockSyncCoverage } from '../../shared/stock-coverage.js';
+import { shipmentEvidence, summarizeShipments } from '../../adapters/flipkart-billing.js';
+import type {
+  BillDeduction,
+  StockCoverageOrder,
+  StockSyncCoverage,
+} from '../../shared/stock-coverage.js';
 import { InvalidStoredState } from './validation.js';
 
 export function checkedOrder(
@@ -8,6 +13,89 @@ export function checkedOrder(
 ): StockCoverageOrder {
   const order = value as Partial<StockCoverageOrder> | null;
   const token = (field: unknown) => typeof field === 'string' && /^[0-9a-f]{64}$/u.test(field);
+  const validProof = (proof: BillDeduction) =>
+    proof &&
+    token(proof.stockToken) &&
+    typeof proof.billId === 'string' &&
+    !!proof.billId.trim() &&
+    (proof.linkFingerprint === undefined || typeof proof.linkFingerprint === 'string');
+  if (
+    (order?.verifiedDeduction && order.verifiedShipmentDeductions) ||
+    (order?.billingDeduction && order.billingShipmentDeductions)
+  )
+    throw new InvalidStoredState('stock coverage', 'whole and shipment bill deductions overlap');
+  for (const proofs of [order?.verifiedShipmentDeductions, order?.billingShipmentDeductions]) {
+    if (proofs === undefined) continue;
+    if (
+      !Array.isArray(proofs) ||
+      !proofs.length ||
+      !Array.isArray(order?.shipments) ||
+      proofs.some(
+        (proof) =>
+          !validProof(proof) ||
+          !order.shipments?.some((part) => part?.shipmentId === proof.shipmentId),
+      ) ||
+      new Set(proofs.map((proof) => proof.shipmentId)).size !== proofs.length ||
+      new Set(proofs.map((proof) => proof.billId)).size !== proofs.length
+    )
+      throw new InvalidStoredState('stock coverage', 'invalid shipment bill deduction');
+  }
+  if (order?.shipments !== undefined) {
+    const ids = new Set<string>();
+    let total = 0;
+    if (!Array.isArray(order.shipments) || order.shipments.length < 2 || order.stockShipmentId)
+      throw new InvalidStoredState('stock coverage', 'invalid split shipment evidence');
+    for (const part of order.shipments) {
+      if (
+        !part ||
+        typeof part.shipmentId !== 'string' ||
+        !part.shipmentId.trim() ||
+        ids.has(part.shipmentId) ||
+        'shipments' in part ||
+        'orderItemId' in part
+      )
+        throw new InvalidStoredState('stock coverage', 'invalid split shipment identity');
+      ids.add(part.shipmentId);
+      const child = checkedOrder(
+        {
+          ...part,
+          orderId: order.orderId,
+          orderItemId: order.orderItemId,
+          listingId: order.listingId,
+          sku: order.sku,
+          locationId: order.locationId,
+          orderDate: order.orderDate,
+          stockShipmentId: part.shipmentId,
+        },
+        scope,
+      );
+      const fields = shipmentEvidence(child, part.shipmentId);
+      if (Object.keys(part).some((key) => !Object.hasOwn(fields, key)))
+        throw new InvalidStoredState('stock coverage', 'unexpected shipment identity or receipt');
+      total += part.quantity;
+    }
+    if (!Number.isSafeInteger(total) || total !== order.quantity)
+      throw new InvalidStoredState('stock coverage', 'split shipment quantities disagree');
+    const summary = summarizeShipments(order as StockCoverageOrder, order.shipments);
+    if (
+      (
+        [
+          'stockIdentityConflict',
+          'stockReconciliationRequired',
+          'stockReturnConflict',
+          'stockReturnObserved',
+          'marketplaceHold',
+          'eligibilityUnverified',
+        ] as const
+      ).some((key) => summary[key] && !order[key]) ||
+      (order.stockDisposition === 'cancelled' && summary.stockDisposition !== 'cancelled') ||
+      (order.stockReturnVerified && !summary.stockReturnVerified)
+    )
+      throw new InvalidStoredState(
+        'stock coverage',
+        'split shipment status disagrees with its parts',
+      );
+  }
   if (
     !order ||
     typeof order !== 'object' ||
@@ -37,24 +125,21 @@ export function checkedOrder(
     (order.stockReturnVerified !== undefined &&
       (order.stockReturnVerified !== true ||
         !order.stockReturnObserved ||
-        !order.stockShipmentId ||
+        (!order.stockShipmentId && !order.shipments) ||
         !order.stockDispatchObserved)) ||
     (order.sellableReturnToken !== undefined && !token(order.sellableReturnToken)) ||
     [order.verifiedDeduction, order.billingDeduction].some(
-      (proof) =>
-        proof !== undefined &&
-        (!proof ||
-          !token(proof.stockToken) ||
-          typeof proof.billId !== 'string' ||
-          !proof.billId.trim() ||
-          (proof.linkFingerprint !== undefined && typeof proof.linkFingerprint !== 'string')),
+      (proof) => proof !== undefined && !validProof(proof),
     ) ||
     ('preDispatchWithoutCourierReturn' in order &&
-      (order.preDispatchWithoutCourierReturn !== true || !order.stockShipmentId)) ||
+      (order.preDispatchWithoutCourierReturn !== true ||
+        (!order.stockShipmentId && !order.shipments))) ||
     (order.billingPreDispatchWithoutCourierReturn !== undefined &&
-      (order.billingPreDispatchWithoutCourierReturn !== true || !order.stockShipmentId)) ||
+      (order.billingPreDispatchWithoutCourierReturn !== true ||
+        (!order.stockShipmentId && !order.shipments))) ||
     (order.postDispatchWithoutCourierReturn !== undefined &&
-      (order.postDispatchWithoutCourierReturn !== true || !order.stockShipmentId)) ||
+      (order.postDispatchWithoutCourierReturn !== true ||
+        (!order.stockShipmentId && !order.shipments))) ||
     (order.stockSyncQueued !== undefined && order.stockSyncQueued !== true) ||
     (order.firstSeenUnmapped !== undefined && order.firstSeenUnmapped !== true) ||
     (order.stockIdentityConflict !== undefined && order.stockIdentityConflict !== true) ||
@@ -64,7 +149,7 @@ export function checkedOrder(
       (typeof order.stockShipmentId !== 'string' || !order.stockShipmentId.trim())) ||
     ('stockReturnConflict' in order &&
       (order.stockReturnConflict !== true ||
-        !order.stockShipmentId ||
+        (!order.stockShipmentId && !order.shipments) ||
         !order.stockDispatchObserved ||
         !order.stockReconciliationRequired ||
         !order.eligibilityUnverified ||

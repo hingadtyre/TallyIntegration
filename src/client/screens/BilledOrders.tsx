@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import type { BillCandidate, BillingReport, BillingRow } from '../../shared/billing-contracts.js';
+import { BillingShipments } from './BillingShipments.js';
+import type { BillingReport } from '../../shared/billing-contracts.js';
 import { formatIndiaDay } from '../format.js';
 import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 const pageSize = 50;
@@ -13,7 +14,7 @@ export function BilledOrders({ report }: { report: BillingReport }) {
   }
   const ordered = useMemo(() => {
     const billed = report.rows.filter(
-      (row): row is BillingRow & { bill: BillCandidate } => row.status === 'matched' && !!row.bill,
+      (row) => row.status === 'matched' && (row.bill || row.shipments?.some((s) => s.bill)),
     );
     return billed.sort(
       (a, b) =>
@@ -27,9 +28,12 @@ export function BilledOrders({ report }: { report: BillingReport }) {
       !search
         ? ordered
         : ordered.filter((row) =>
-            [row.orderId, row.orderItemId, row.bill.number].some((value) =>
-              value.toLowerCase().includes(search),
-            ),
+            [
+              row.orderId,
+              row.orderItemId,
+              row.bill?.number,
+              ...(row.shipments ?? []).map((s) => s.bill?.number),
+            ].some((value) => value?.toLowerCase().includes(search)),
           ),
     [ordered, search],
   );
@@ -81,11 +85,20 @@ export function BilledOrders({ report }: { report: BillingReport }) {
                       <BillingOrderStatus order={row} />
                     </td>
                     <td data-label="Tally bill">
-                      <strong>{row.bill.number}</strong>
-                      <small>{formatIndiaDay(row.bill.date)}</small>
+                      {row.bill && (
+                        <>
+                          <strong>{row.bill.number}</strong>
+                          <small>{formatIndiaDay(row.bill.date)}</small>
+                        </>
+                      )}
+                      <BillingShipments order={row} />
                     </td>
                     <td data-label="Match method">
-                      {row.manualBillId === row.bill.id ? 'Seller-confirmed' : 'Automatic'}
+                      {row.bill
+                        ? row.manualBillId === row.bill.id
+                          ? 'Seller-confirmed'
+                          : 'Automatic'
+                        : 'By shipment'}
                     </td>
                   </tr>
                 ))}

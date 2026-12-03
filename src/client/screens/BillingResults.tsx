@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { BillingReport, BillingRow } from '../../shared/billing-contracts.js';
 import { formatIndiaDay, formatUnits } from '../format.js';
+import { BillingShipments } from './BillingShipments.js';
+import type { ShipmentLinkTarget } from '../../shared/billing-contracts.js';
 import { BilledOrders } from './BilledOrders.js';
 import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 import { TrackedBillOrders, type TrackedBillScope } from './TrackedBillOrders.js';
@@ -17,6 +19,7 @@ interface Actions {
   busy: boolean;
   onMatch: (orderItemId: string, billId: string) => void;
   onUnmatch: (orderItemId: string) => void;
+  onReleaseShipment?: (row: BillingRow, shipment: ShipmentLinkTarget) => void;
   onFindBill?: (row: BillingRow, trigger: HTMLButtonElement) => void;
 }
 
@@ -197,6 +200,7 @@ function OrderRow({
   onMatch,
   onUnmatch,
   onFindBill,
+  onReleaseShipment,
 }: { row: BillingRow; showInvoice: boolean } & Actions) {
   const [selectedBill, setSelectedBill] = useState('');
   const candidate = row.candidates.find((bill) => bill.id === selectedBill);
@@ -241,6 +245,15 @@ function OrderRow({
           </small>
         )}
         <small>{row.reason}</small>
+        <BillingShipments
+          order={row}
+          disabled={busy}
+          onRelease={
+            confirmed && onReleaseShipment
+              ? (shipment) => onReleaseShipment(row, shipment)
+              : undefined
+          }
+        />
         {confirmed && row.manualBillId ? (
           <button
             className="text-button"

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
   FlipkartBillingClient,
+  summarizeShipments,
+  type FlipkartBillingShipment,
   type FlipkartBillingOrder,
 } from '../../src/adapters/flipkart-billing.js';
 import type { TallySalesBill, TallyStockItem } from '../../src/adapters/tally.js';
@@ -10,7 +12,13 @@ import { TrackedBillingService } from '../../src/server/tracked-billing.js';
 import { BillLookupService } from '../../src/server/bill-lookup.js';
 import type { BillLookup, TrackedBillHistory } from '../../src/shared/billing-contracts.js';
 import { saleDay } from '../../src/server/billing-matcher.js';
-import { StockAvailabilityService } from '../../src/server/stock-availability.js';
+import {
+  reconcileOrders,
+  StockAvailabilityService,
+  stockIdentityToken,
+} from '../../src/server/stock-availability.js';
+import { stockConfiguration } from '../../src/server/stock-configuration.js';
+import type { StockCoverageOrder } from '../../src/shared/stock-coverage.js';
 import { desiredStock } from '../../src/server/proposals.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
 import { serverFixture } from '../support/server-fixture.js';
@@ -260,6 +268,53 @@ test('the Inventory snapshot shows the saved catalogue check for each seller', (
     Object.fromEntries(accounts.map((a) => [a.id, [a.lastRefreshedAt, a.lastRefreshFailed]])),
     { 'seller-0': [first, undefined], 'seller-1': [second, true] },
   );
+});
+
+test('a split cancellation releases only its own units and retained dispatch evidence holds that release', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const original = s.orders.get('seller-0')![0];
+  const active = {
+    shipmentId: 'active',
+    quantity: 1,
+    invoiceNumber: null,
+    marketplaceStatus: 'APPROVED',
+  };
+  const cancelled = {
+    shipmentId: 'changed',
+    quantity: 1,
+    invoiceNumber: null,
+    marketplaceStatus: 'CANCELLED',
+    stockDisposition: 'cancelled' as const,
+  };
+  const split: FlipkartBillingOrder = {
+    ...original,
+    quantity: 2,
+    shipments: [active, cancelled],
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+  };
+  s.orders.set('seller-0', [split]);
+  assert.equal((await s.available()).reservedUnits, 1);
+  const shipped = {
+    shipmentId: 'changed',
+    quantity: 1,
+    invoiceNumber: null,
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true as const,
+  };
+  s.f.store.saveBillingOrderObservations(s.companyId, 'seller-0', [
+    {
+      group: 'standard',
+      order: {
+        ...original,
+        quantity: 2,
+        stockDispatchObserved: true,
+        shipments: [active, shipped],
+      },
+    },
+  ]);
+  await assert.rejects(s.available(), /shipment bills or cancellations|conflict|recorded order/i);
 });
 
 test('an unbilled whole order item returns to shared stock exactly once, including after restart', async (t) => {
@@ -1674,6 +1729,286 @@ for (const dependency of ['independent', 'shared item', 'shared ledger']) {
         ['review'],
       );
     }
+  });
+}
+
+test('a newly verified split keeps each shipment’s latest status and independently checked invoice', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const sale = s.orders.get('seller-0')![0];
+  const latest = new Date().toISOString();
+  const earlier = new Date(Date.parse(latest) - 60000).toISOString();
+  const part = {
+    shipmentId: 'first',
+    quantity: 1,
+    marketplaceStatus: 'APPROVED',
+    statusVerifiedAt: earlier,
+    invoiceNumber: 'FK-FIRST',
+  };
+  s.orders.set('seller-0', [{ ...sale, ...part, stockShipmentId: part.shipmentId }]);
+  await s.scan();
+  const second = { ...part, shipmentId: 'second', invoiceNumber: null };
+  s.orders.set('seller-0', [
+    {
+      ...sale,
+      quantity: 2,
+      shipments: [part, second],
+      marketplaceStatus: 'APPROVED',
+      statusVerifiedAt: earlier,
+    },
+  ]);
+  await s.scan();
+  s.orders.set('seller-0', [
+    {
+      ...sale,
+      quantity: 2,
+      shipments: [
+        {
+          ...part,
+          invoiceNumber: null,
+          marketplaceStatus: 'SHIPPED',
+          stockDispatchObserved: true,
+          statusVerifiedAt: latest,
+        },
+        second,
+      ],
+    },
+  ]);
+  await s.scan();
+  s.restoreService();
+  const order = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  assert.equal(order.marketplaceStatus, undefined);
+  assert.equal(order.stockIdentityConflict, undefined);
+  assert.equal(order.stockReconciliationRequired, undefined);
+  assert.equal(order.quantity, 2);
+  assert.deepEqual(
+    order.shipments?.map((child) => [
+      child.shipmentId,
+      child.marketplaceStatus,
+      child.invoiceNumber,
+    ]),
+    [
+      ['first', 'SHIPPED', 'FK-FIRST'],
+      ['second', 'APPROVED', null],
+    ],
+  );
+});
+
+test('split shipment bills release only the covered base units across stock refreshes and restart', async (t) => {
+  const s = setup(t, [2]);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].field = 'number';
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  const order = s.orders.get('seller-0')![0];
+  order.quantity = 2;
+  order.marketplaceStatus = 'PACKED';
+  order.shipments = ['A', 'B'].map((suffix) => ({
+    shipmentId: 'shipment-' + suffix,
+    quantity: 1,
+    invoiceNumber: 'invoice-' + suffix,
+    marketplaceStatus: 'PACKED',
+  }));
+  const a = { ...s.bill(0, 'v-A'), number: 'invoice-A', reference: '' };
+  const b = { ...s.bill(0, 'v-B'), number: 'invoice-B', reference: '' };
+  s.confirm();
+  assert.equal((await s.inventoryBalance()).units, 4);
+  s.bills.set('seller-0', [a]);
+  s.setStock(4);
+  assert.equal((await s.inventoryBalance()).units, 2);
+  assert.equal((await s.available()).available, 2);
+  s.restoreService();
+  assert.equal((await s.inventoryBalance()).units, 2);
+  s.bills.set('seller-0', [a, b]);
+  s.setStock(2);
+  assert.equal((await s.inventoryBalance()).units, 0);
+  assert.equal((await s.available()).available, 2);
+});
+
+for (const stable of [true, false]) {
+  test(`a split shipment's automatic bill survives a return and a restart with ${stable ? 'verified' : 'unavailable'} stock evidence`, async (t) => {
+    const s = setup(t, [2]);
+    s.f.store.updateBilling((data) => {
+      data.rules[0].field = 'narration';
+      data.rules[0].reference = 'invoiceNumber';
+    });
+    s.confirm();
+    const parent = { ...s.orders.get('seller-0')![0], quantity: 2 };
+    const shipped: FlipkartBillingShipment = {
+      shipmentId: 'A',
+      quantity: 1,
+      invoiceNumber: 'FK-A',
+      marketplaceStatus: 'SHIPPED',
+      stockDispatchObserved: true,
+    };
+    const open: FlipkartBillingShipment = {
+      shipmentId: 'B',
+      quantity: 1,
+      invoiceNumber: 'FK-B',
+      marketplaceStatus: 'PACKED',
+    };
+    const report = (child: FlipkartBillingShipment) =>
+      s.orders.set('seller-0', [summarizeShipments(parent, [child, open])]);
+    report(shipped);
+    const voucher = {
+      ...s.bill(0, 'voucher-A'),
+      narration: 'Flipkart invoice FK-A',
+      reference: '',
+    };
+    s.bills.set('seller-0', [voucher]);
+    if (!stable)
+      s.source.stockRead = () => {
+        throw new Error('Balances unavailable');
+      };
+    const first = await s.track();
+    assert.equal(first.evidence.orders[0].result.billedQuantity, 1);
+    assert.equal(first.evidence.orders[0].result.shipments?.[0].method, 'automatic');
+    const archived = s.f.store.readBillingOrders(
+      s.companyId,
+      'seller-0',
+      first.check.from,
+      first.check.to,
+    )[0].order;
+    assert.deepEqual(
+      archived.billingShipmentDeductions?.map(({ shipmentId, billId }) => [shipmentId, billId]),
+      [['A', 'voucher-A']],
+    );
+    assert.equal(
+      !!s.f.store.readStockCoverage(s.companyId)?.orders[0]?.order.verifiedShipmentDeductions
+        ?.length,
+      stable,
+    );
+    s.restoreService();
+    report({
+      ...shipped,
+      marketplaceStatus: 'RETURNED',
+      stockReturnObserved: true,
+      stockReturnVerified: true,
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    });
+    if (stable) {
+      const retained = await s.track();
+      assert.equal(retained.evidence.orders[0].result.shipments?.[0].method, 'automatic');
+      assert.equal((await s.available()).reservedUnits, 2);
+      s.bills.set('seller-0', [{ ...voucher, narration: 'amended', reference: '' }]);
+      await assert.rejects(s.available(), /bill|deduction/i);
+    }
+    s.bills.clear();
+    s.source.stockRead = () => 6;
+    if (stable) assert.equal((await s.available()).reservedUnits, 2);
+    else await assert.rejects(s.available(), /bill|deduction/i);
+  });
+}
+
+test('the original combined voucher survives one shipment returning, and its reversal reopens only the forward quantity', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const parent = { ...s.orders.get('seller-0')![0], quantity: 2 };
+  const a: FlipkartBillingShipment = {
+    shipmentId: 'A',
+    quantity: 1,
+    invoiceNumber: null,
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true,
+  };
+  const b: FlipkartBillingShipment = {
+    shipmentId: 'B',
+    quantity: 1,
+    invoiceNumber: null,
+    marketplaceStatus: 'PACKED',
+  };
+  s.orders.set('seller-0', [summarizeShipments(parent, [a, b])]);
+  const voucher = s.bill();
+  voucher.lines[0].quantity = 2;
+  s.bills.set('seller-0', [voucher]);
+  const first = await s.track();
+  assert.equal(first.evidence.orders[0].match?.method, 'automatic');
+  s.restoreService();
+  const returnedA = {
+    ...a,
+    marketplaceStatus: 'RETURNED',
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    stockReturnObserved: true,
+    stockReturnVerified: true,
+  } as const;
+  s.orders.set('seller-0', [summarizeShipments(parent, [returnedA, b])]);
+  assert.equal((await s.track()).evidence.orders[0].match?.method, 'automatic');
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.bills.clear();
+  assert.equal((await s.available()).reservedUnits, 1);
+});
+
+for (const replacement of ['whole item', 'shipment B'] as const) {
+  test(`a newer bill for ${replacement} supersedes stock receipts of a different scope after a return`, (t) => {
+    const s = setup(t);
+    s.f.store.updateBilling((billing) => {
+      billing.rules[0].reference = 'invoiceNumber';
+    });
+    const accountId = 'seller-0';
+    const ctx = stockConfiguration(
+      s.f.store.read(),
+      s.f.store.readMarketplace(),
+      s.f.store.readBilling(),
+      s.companyId,
+    );
+    const parent = { ...s.orders.get(accountId)![0], quantity: 2 };
+    const whole = replacement === 'whole item';
+    const order: StockCoverageOrder = summarizeShipments(parent, [
+      {
+        shipmentId: 'A',
+        quantity: 1,
+        invoiceNumber: 'FK-A',
+        marketplaceStatus: 'RETURNED',
+        stockReturnObserved: true,
+        stockReturnVerified: true,
+        stockDispatchObserved: true,
+        stockDisposition: 'uncertain',
+        eligibilityUnverified: true,
+      },
+      {
+        shipmentId: 'B',
+        quantity: 1,
+        invoiceNumber: whole ? 'FK-A' : 'FK-B',
+        marketplaceStatus: 'PACKED',
+      },
+    ]);
+    const stockToken = stockIdentityToken(ctx, accountId, order, ctx.items.get(s.itemId)!, 2)!;
+    assert.ok(stockToken);
+    const old = { stockToken, billId: 'older-voucher' };
+    const newer = { stockToken, billId: 'replacement-voucher' };
+    if (whole) {
+      order.verifiedShipmentDeductions = [{ ...old, shipmentId: 'A' }];
+      order.billingDeduction = newer;
+    } else {
+      order.verifiedDeduction = old;
+      order.billingShipmentDeductions = [{ ...newer, shipmentId: 'B' }];
+    }
+    const coverage = {
+      companyId: s.companyId,
+      from: parent.orderDate,
+      checkedThrough: null,
+      signature: ctx.signature,
+      orders: [{ accountId, order }],
+    };
+    const check = (bills: TallySalesBill[]) =>
+      reconcileOrders(ctx, coverage, new Map([[accountId, bills]]))[0].result;
+    const missing = check([]);
+    assert.equal(missing.status, 'review');
+    assert.equal(missing.remainingBaseUnits, undefined);
+    assert.ok(missing.shipments?.every((part) => !part.bill));
+
+    const voucher = s.bill(0, newer.billId);
+    voucher.reference = whole ? 'FK-A' : 'FK-B';
+    voucher.lines[0].quantity = whole ? 2 : 1;
+    const recovered = check([voucher]);
+    assert.equal(recovered.status, whole ? 'matched' : 'reserved');
+    assert.equal(recovered.remainingBaseUnits, whole ? 0 : 1);
+    assert.deepEqual(
+      recovered.shipments?.map((part) => part.bill?.id),
+      [whole ? newer.billId : undefined, newer.billId],
+    );
   });
 }
 

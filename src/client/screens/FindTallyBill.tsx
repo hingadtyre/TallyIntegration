@@ -13,7 +13,7 @@ import { formatIndiaDay } from '../format.js';
 import { fieldLabels } from './BillingSetup.js';
 import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 
-export type BillTarget = Pick<BillingRow, 'orderItemId' | 'orderId' | 'sku'> &
+export type BillTarget = Pick<BillingRow, 'orderItemId' | 'orderId' | 'sku' | 'shipments'> &
   BillingMarketplaceStatus & {
     previewId?: string;
   };
@@ -43,6 +43,8 @@ export function FindTallyBill({
   const [lookup, setLookup] = useState<BillLookup | null>(null);
   const [billId, setBillId] = useState('');
   const [accepted, setAccepted] = useState(false);
+  const wholeAvailable = !order.shipments?.some((part) => part.bill || part.manualBillId);
+  const [shipmentId, setShipmentId] = useState<string | null>(wholeAvailable ? '' : null);
   const [busy, setBusy] = useState<'search' | 'save' | null>(null);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
@@ -51,7 +53,7 @@ export function FindTallyBill({
   const ready = lookup && bill && bill.issue === null && (!bill.referenceMismatch || accepted);
 
   async function search() {
-    if (pending.current || !billNumber.trim()) return;
+    if (pending.current || !billNumber.trim() || shipmentId === null) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy('search');
@@ -66,6 +68,7 @@ export function FindTallyBill({
           companyId,
           accountId,
           orderItemId: order.orderItemId,
+          ...(shipmentId && { shipmentId }),
           ...(order.previewId && { previewId: order.previewId }),
           billNumber: billNumber.trim(),
         },
@@ -105,6 +108,7 @@ export function FindTallyBill({
           accountId,
           orderItemId: order.orderItemId,
           billId: bill.id,
+          ...(lookup.shipmentId && { shipmentId: lookup.shipmentId }),
           reviewId: lookup.reviewId,
           acceptReferenceMismatch: bill.referenceMismatch && accepted,
         },
@@ -149,6 +153,42 @@ export function FindTallyBill({
           void search();
         }}
       >
+        {order.shipments && (
+          <label className="field">
+            <span>What does this bill cover?</span>
+            <select
+              required={shipmentId === null}
+              value={shipmentId ?? 'choose'}
+              disabled={!!busy}
+              onChange={(event) => {
+                const selected = event.target.value;
+                setShipmentId(selected);
+                setMarketplace(
+                  order.shipments?.find((part) => part.shipmentId === selected) ?? order,
+                );
+                setLookup(null);
+                setBillId('');
+                setAccepted(false);
+                setError('');
+              }}
+            >
+              {shipmentId === null && (
+                <option value="choose" disabled>
+                  Choose a shipment
+                </option>
+              )}
+              {wholeAvailable && <option value="">Entire order item · all shipments</option>}
+              {order.shipments
+                .filter((part) => !part.bill && !part.manualBillId)
+                .map((part) => (
+                  <option key={part.shipmentId} value={part.shipmentId}>
+                    Shipment {part.shipmentId} · Quantity {part.quantity}
+                    {part.invoiceNumber && ' · Invoice ' + part.invoiceNumber}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
         <label className="field">
           <span>Exact Tally bill number</span>
           <input
@@ -167,7 +207,7 @@ export function FindTallyBill({
           <button
             type="submit"
             className="button secondary"
-            disabled={!!busy || !billNumber.trim()}
+            disabled={!!busy || !billNumber.trim() || shipmentId === null}
           >
             {busy === 'search'
               ? 'Checking Tally…'

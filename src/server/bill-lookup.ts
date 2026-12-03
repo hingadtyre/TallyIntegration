@@ -3,14 +3,15 @@ import type { BillLookup, TrackedBillHistory } from '../shared/billing-contracts
 import {
   billingMarketplaceStatus,
   hasUnverifiedCourierReturn,
-  isBillEligible,
   isVerifiedSale,
 } from '../shared/stock-coverage.js';
 import {
   fingerprint,
   isInspectedBillLink,
+  isWholeOrderBillEligible,
   matchBills,
   mappedUnits,
+  shipmentOrder,
   storeReviewedBillLink,
   type BillingScope,
 } from './billing-matcher.js';
@@ -26,7 +27,12 @@ import { InputError, requireCompany, requireText } from './validation.js';
 
 const conflict = (message: string) => new InputError(message, 409);
 
-type Search = BillingScope & { orderItemId: string; billNumber: string; previewId?: string };
+type Search = BillingScope & {
+  orderItemId: string;
+  shipmentId?: string;
+  billNumber: string;
+  previewId?: string;
+};
 type Review = { id: string; search: Search; expires: number; evidence: string };
 
 function billDecisions(data: BillingData, scope: BillingScope) {
@@ -49,11 +55,13 @@ function trackedOrders(
   expanded?: ExpandedBillEvidence,
 ): TrackedBillHistory {
   const { ctx } = evidence;
-  const links = new Map(
-    ctx.billing.links
-      .filter((l) => l.companyId === scope.companyId && l.accountId === scope.accountId)
-      .map((l) => [l.orderItemId, l]),
-  );
+  const linksByOrder = new Map<string, BillingLink[]>();
+  for (const link of ctx.billing.links) {
+    if (link.companyId !== scope.companyId || link.accountId !== scope.accountId) continue;
+    const links = linksByOrder.get(link.orderItemId) ?? [];
+    links.push(link);
+    linksByOrder.set(link.orderItemId, links);
+  }
   const vouchers = new Map(
     evidence.vouchers.get(scope.accountId)?.map((bill) => [bill.externalId, bill]),
   );
@@ -86,19 +94,23 @@ function trackedOrders(
         ? expanded!.observed.has(order.orderItemId) ||
           [...groups].every((group) => !failed?.has(group))
         : !failed?.has('standard') && !failed?.has('selfShip'));
-    const saved = links.get(order.orderItemId);
+    const orderLinks = linksByOrder.get(order.orderItemId) ?? [];
+    const saved = orderLinks.find((link) => !link.shipmentId);
+    const hasShipmentBill = result.shipments?.some((s) => s.bill !== null);
     const requiresVoucherCheck =
-      (saved && isInspectedBillLink(saved)) ||
+      hasShipmentBill ||
+      orderLinks.some(isInspectedBillLink) ||
       !isVerifiedSale(order) ||
       hasUnverifiedCourierReturn(order);
     const incompleteClaimCheck =
       expanded &&
       requiresVoucherCheck &&
-      (match?.method === 'seller-confirmed'
+      (match?.method === 'seller-confirmed' ||
+      result.shipments?.some((s) => s.method === 'seller-confirmed')
         ? !expanded.check.complete
         : expanded.failedGroups.size > 0 || expanded.unreadableBills.size > 0);
     const uncheckedClaim =
-      result.status === 'matched' &&
+      (result.status === 'matched' || hasShipmentBill) &&
       ((itemId && expanded?.uncheckedItems.get(itemId)) ||
         (incompleteClaimCheck &&
           'Retry the incomplete fulfilment checks to verify the Tally bill and competing orders.'));
@@ -113,6 +125,30 @@ function trackedOrders(
         !stockGroup);
     if (checked && !uncheckedClaim && result.status === 'matched' && match)
       history.billed.push({ ...identity, ...match });
+    const shipments = result.shipments?.map((shipment) => {
+      if (!checked || uncheckedClaim) return { ...shipment, bill: null, method: undefined };
+      if (shipment.bill && shipment.method && !match) {
+        history.billed.push({
+          ...identity,
+          shipmentId: shipment.shipmentId,
+          bill: shipment.bill,
+          method: shipment.method,
+        });
+      }
+      return shipment;
+    });
+    const unverifiedShipmentLinks = orderLinks.flatMap((link) => {
+      if (!link.shipmentId || shipments?.some((s) => s.shipmentId === link.shipmentId)) return [];
+      const voucher = vouchers.get(link.billId);
+      return [
+        {
+          shipmentId: link.shipmentId,
+          manualBillId: link.billId,
+          linkToken: fingerprint(link),
+          ...(voucher && { manualBillNumber: voucher.number, manualBillDate: voucher.date }),
+        },
+      ];
+    });
     const bill = saved && vouchers.get(saved.billId);
     const stockMapping =
       !expanded ||
@@ -131,27 +167,41 @@ function trackedOrders(
     const knownQuantity =
       !!item &&
       mappedUnits(order, mappedSaleListing(ctx, accountId, order, 'billing') ?? undefined) !== null;
+    const reservedUnits = result.remainingBaseUnits ?? result.baseUnits;
     const canFindBill =
       checked &&
       !expanded?.check.billingIssue &&
       !saved &&
       !match &&
+      !unverifiedShipmentLinks.length &&
       knownQuantity &&
-      isBillEligible(order);
+      (isWholeOrderBillEligible(order) || !!shipments) &&
+      (!shipments || shipments.some((s) => !s.bill && !s.manualBillId));
     history.orders.push({
       ...identity,
+      ...(unverifiedShipmentLinks.length && { unverifiedShipmentLinks }),
+      ...(shipments && {
+        quantity: order.quantity,
+        shipments,
+        ...(!uncheckedClaim &&
+          checked && {
+            billedQuantity: result.billedQuantity,
+            remainingBaseUnits: result.remainingBaseUnits,
+          }),
+      }),
       ...billingMarketplaceStatus(order),
       ...(expanded && !observed && { savedOnly: true }),
       ...(checked &&
         !billingOnly &&
+        !uncheckedClaim &&
         !(itemId && expanded?.uncheckedItems.has(itemId)) &&
         result.status === 'reserved' &&
         item &&
-        result.baseUnits && { reserved: { quantity: result.baseUnits, unit: item.unit } }),
+        reservedUnits && { reserved: { quantity: reservedUnits, unit: item.unit } }),
       ...(returnReceipt && { returnReceipt }),
       ...(groups?.size === 1 && { fulfilment: [...groups][0] }),
       ...(checked &&
-        !saved &&
+        !orderLinks.length &&
         result.status === 'unmapped' &&
         isVerifiedSale(order) &&
         order.listingId &&
@@ -213,9 +263,20 @@ function inspectBill(
       'This order item could not be verified for this seller and company in the reviewed period.',
     );
   const item = target.itemId ? ctx.items.get(target.itemId) : undefined;
-  if (!item || !isBillEligible(target.order)) throw conflict(target.result.reason);
+  const part = search.shipmentId
+    ? target.order.shipments?.find((s) => s.shipmentId === search.shipmentId)
+    : undefined;
+  if (search.shipmentId && !part)
+    throw conflict('This shipment is no longer verified on this order. Refresh tracked orders.');
+  const selectedOrder = part ? shipmentOrder(target.order, part) : target.order;
+  if (!item || !isWholeOrderBillEligible(selectedOrder)) throw conflict(target.result.reason);
   const incomplete = expanded?.check.complete === false;
   const uncheckedClaim = expanded?.uncheckedItems.get(item.id);
+  const alreadyAssigned =
+    target.match ||
+    target.result.shipments?.some(
+      (shipment) => shipment.bill && (!part || shipment.shipmentId === part.shipmentId),
+    );
   const { rows, voucherMatches } = matchBills(
     { companyId: search.companyId, accountId: search.accountId },
     rule,
@@ -233,7 +294,7 @@ function inspectBill(
   const row = rows.find((r) => r.orderItemId === search.orderItemId);
   if (!row || row.baseUnits === null)
     throw conflict('Verify the stock item, pickup location and Set of for this order first.');
-  const expectedReference = row.referenceValue ?? null;
+  const expectedReference = rule.field === 'manual' ? null : selectedOrder[rule.reference];
   const itemNames = new Map(
     ctx.state.items
       .filter((i) => i.companyId === search.companyId)
@@ -248,7 +309,7 @@ function inspectBill(
         uncheckedClaim ??
         (incomplete
           ? 'Retry the incomplete fulfilment checks before confirming a bill. Another order could claim it.'
-          : target.match
+          : alreadyAssigned
             ? 'This order already has a bill assignment.'
             : null);
       if (!issue && m.link) links.set(m.bill.id, m.link);
@@ -269,14 +330,20 @@ function inspectBill(
     });
   const result: Omit<BillLookup, 'reviewId'> = {
     orderItemId: row.orderItemId,
+    ...(part && { shipmentId: part.shipmentId }),
     orderId: row.orderId,
     orderDate: target.order.orderDate,
-    ...billingMarketplaceStatus(target.order),
+    ...billingMarketplaceStatus(selectedOrder),
     sku: row.sku,
     ledgerName: rule.ledgerName,
     itemName: item.name,
     unit: item.unit,
-    baseUnits: row.baseUnits,
+    baseUnits: part
+      ? mappedUnits(
+          selectedOrder,
+          mappedSaleListing(ctx, search.accountId, target.order, 'billing') ?? undefined,
+        )
+      : row.baseUnits,
     expectedReference,
     field: rule.field,
     bills,
@@ -311,7 +378,12 @@ export class BillLookupService {
   private async check(search: Search) {
     const previewStart = () =>
       search.previewId
-        ? this.billing.previewStartForOrder(search, search.previewId, search.orderItemId)
+        ? this.billing.previewStartForOrder(
+            search,
+            search.previewId,
+            search.orderItemId,
+            search.shipmentId,
+          )
         : undefined;
     const previewFrom = previewStart();
     const expanded =
@@ -359,11 +431,13 @@ export class BillLookupService {
       return trackedOrders(evidence, scope);
     }
     const orderItemId = requireText(input.orderItemId, 'Order item');
+    const shipmentId =
+      input.shipmentId === undefined ? undefined : requireText(input.shipmentId, 'Shipment');
     if (path === '/api/billing/find-bill') {
       const billNumber = requireText(input.billNumber, 'Tally bill number');
       const previewId =
         input.previewId === undefined ? undefined : requireText(input.previewId, 'Billing preview');
-      const search = { ...scope, orderItemId, billNumber, previewId };
+      const search = { ...scope, orderItemId, shipmentId, billNumber, previewId };
       const { match } = await this.check(search);
       const reviewId = randomUUID();
       this.reviews.set(key, {
@@ -380,7 +454,10 @@ export class BillLookupService {
       this.store.updateBilling((data, state) => {
         const saved = data.links.find(
           (l) =>
-            l.companyId === companyId && l.accountId === accountId && l.orderItemId === orderItemId,
+            l.companyId === companyId &&
+            l.accountId === accountId &&
+            l.orderItemId === orderItemId &&
+            l.shipmentId === shipmentId,
         );
         if (!saved || saved.billId !== billId || fingerprint(saved) !== linkToken)
           throw conflict('This bill match changed. Refresh the order before releasing it.');
@@ -394,6 +471,7 @@ export class BillLookupService {
           !review ||
           review.id !== input.reviewId ||
           review.search.orderItemId !== orderItemId ||
+          review.search.shipmentId !== shipmentId ||
           Date.now() >= review.expires
         )
           throw conflict('This bill review expired or changed. Find the bill again.');

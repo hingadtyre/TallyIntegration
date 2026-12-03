@@ -21,6 +21,7 @@ import {
   createInventoryReservationHistory,
   addRefreshStatus,
   addTyreAdvertise100,
+  upgradeBillingLinks,
   createStockCoverageSchema,
   addCompanyStockIssue,
   addProposalIssue,
@@ -136,6 +137,7 @@ export function prepareDatabase(
       if (version < 19) createInventoryReservationHistory(database);
       if (version < 20) addRefreshStatus(database);
       if (version < 21) addTyreAdvertise100(database);
+      if (version < 22) upgradeBillingLinks(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     // The old-schema reader converted holds to pauses with their drafts and queued work.

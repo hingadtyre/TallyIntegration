@@ -207,3 +207,70 @@ test('receiving a whole returned item requires its full quantity confirmation an
     { ...scope, orderItemId: 'return-1', token: 'receipt-1', confirmed: true },
   ]);
 });
+
+test('a partially billed split stays unresolved, finds either shipment bill, and sends the selected shipment to Tally bill lookup', async (t) => {
+  const firstBill = { id: 'voucher-A', number: 'BILL-A', date: '2026-11-09' };
+  const order = {
+    orderId: 'OD-split',
+    orderItemId: 'split-item',
+    orderDate: from,
+    sku: 'Red',
+    status: 'reserved',
+    reason: 'One shipment still needs a bill.',
+    canFindBill: true,
+    quantity: 2,
+    billedQuantity: 1,
+    remainingBaseUnits: 1,
+    shipments: [
+      {
+        shipmentId: 'shipment-A',
+        quantity: 1,
+        marketplaceStatus: 'SHIPPED',
+        invoiceNumber: 'invoice-A',
+        bill: firstBill,
+        method: 'seller-confirmed',
+      },
+      { shipmentId: 'shipment-B', quantity: 1, marketplaceStatus: 'APPROVED', bill: null },
+    ],
+  };
+  let selected: string | undefined;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/workspace')) return response({ trackingFrom: from, rule, report: null });
+    if (url.endsWith('/coverage')) return response({ from, current: true });
+    if (url.endsWith('/tracked-bills'))
+      return response({
+        orders: [order],
+        billed: [
+          { ...order, bill: firstBill, method: 'seller-confirmed', shipmentId: 'shipment-A' },
+        ],
+      });
+    assert.equal(url, '/api/billing/find-bill');
+    selected = JSON.parse(String(init.body)).shipmentId;
+    return response({
+      ...order,
+      reviewId: 'split-lookup',
+      shipmentId: selected,
+      bills: [],
+      ledgerName: 'Sales',
+    });
+  });
+  showOrders();
+  const table = within(await screen.findByRole('table', { name: 'Tracked orders' }));
+  assert.ok(table.getByText('Partially billed'));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Order status' }), {
+    target: { value: 'unresolved' },
+  });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'BILL-A' } });
+  assert.ok(table.getByText('split-item'));
+  fireEvent.click(table.getByRole('button', { name: 'Find Tally bill' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  const target = dialog.getByRole('combobox', { name: 'What does this bill cover?' });
+  assert.equal(dialog.queryByRole('option', { name: /Entire order item/ }), null);
+  fireEvent.change(target, { target: { value: 'shipment-B' } });
+  fireEvent.change(dialog.getByRole('textbox', { name: 'Exact Tally bill number' }), {
+    target: { value: 'BILL-B' },
+  });
+  fireEvent.click(dialog.getByRole('button', { name: 'Search bills' }));
+  await dialog.findByText(/No sales bill with this number/);
+  assert.equal(selected, 'shipment-B');
+});

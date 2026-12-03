@@ -166,7 +166,8 @@ test('restore keeps current matching decisions in configured scopes and restores
     assert.equal(readInventoryReservations(db)[first.id].lastSuccessfulAt, coverage.from);
   });
   const currentRule = { ...rule, ledgerName: 'Marketplace sales account' };
-  const newLink = { ...link, billId: 'subsequent-confirmation' };
+  const newLink = { ...link, shipmentId: 'shipment-a', billId: 'subsequent-confirmation' };
+  const siblingLink = { ...newLink, shipmentId: 'shipment-b', billId: 'subsequent-second-bill' };
   const store = new Store(f.destination, f.mode);
   try {
     store.update((state) => {
@@ -174,7 +175,7 @@ test('restore keeps current matching decisions in configured scopes and restores
     });
     store.updateBilling((data) => {
       data.rules.push(currentRule);
-      data.links.push(newLink);
+      data.links.push(newLink, siblingLink);
     });
     store.saveStockCoverage({ ...coverage, signature: 'current' });
   } finally {
@@ -183,7 +184,7 @@ test('restore keeps current matching decisions in configured scopes and restores
   const result = await restorePilotBackup(restoreOptions(f));
   const billing = queryFile(result.destination, readBilling);
   assert.deepEqual(billing.rules, [currentRule, secondRule]);
-  assert.deepEqual(billing.links, [newLink, secondLink]);
+  assert.deepEqual(billing.links, [newLink, siblingLink, secondLink]);
   assert.equal(
     queryFile(result.destination, (db) => readStockCoverage(db, first.id)),
     null,

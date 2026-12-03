@@ -824,6 +824,35 @@ async function verifyPilot(zip) {
       };
       const latestVersion = await readVersion(databaseFile);
       // Both downgrade fixtures operate on this extracted package's disposable workspace.
+      let downgradeBillLinks = '';
+      if (latestVersion >= 22) {
+        const schema = pathToFileURL(join(packageRoot, 'dist/src/server/storage/schema.js')).href;
+        const previousDefinition = await command(
+          node,
+          [
+            '--input-type=module',
+            '-e',
+            `
+          import { DatabaseSync } from 'node:sqlite';
+          const { createSchema } = await import(process.argv[1]);
+          const db = new DatabaseSync(':memory:');
+          createSchema(db, 21);
+          console.log(db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'billing_links'").get().sql);
+          db.close();
+        `,
+            schema,
+          ],
+          options,
+        );
+        const columns =
+          'company_id, account_id, order_item_id, bill_id, item_id, ledger_id, fingerprint';
+        downgradeBillLinks = `
+          ALTER TABLE billing_links RENAME TO current_billing_links;
+          ${previousDefinition.stdout.trim()};
+          INSERT INTO billing_links (${columns}) SELECT ${columns} FROM current_billing_links;
+          DROP TABLE current_billing_links;
+        `;
+      }
       const removeTyreAdvertise100 =
         latestVersion >= 21
           ? 'ALTER TABLE listing_pack_settings DROP COLUMN tyre_advertise_100;'
@@ -860,7 +889,7 @@ async function verifyPilot(zip) {
           // not distinguish a confirmed quantity from one inherited on upgrade.
           const preparePrevious = `
             const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
-            db.exec(${JSON.stringify(removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
+            db.exec(${JSON.stringify(downgradeBillLinks + removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
             const row = db.prepare('SELECT keep_back_units, keep_back_previous_unit FROM stock_items WHERE id = ?').get(process.argv[2]);
             require('node:assert/strict').equal(row.keep_back_units, 1.25);
             require('node:assert/strict').equal(row.keep_back_previous_unit, null);
@@ -906,7 +935,7 @@ async function verifyPilot(zip) {
           import { DatabaseSync } from 'node:sqlite';
           import { join } from 'node:path';
           const db = new DatabaseSync(join(process.env.STOCKBRIDGE_DATA_DIR, 'live.sqlite'));
-          db.exec(${JSON.stringify(removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
+          db.exec(${JSON.stringify(downgradeBillLinks + removeTyreAdvertise100 + removeRefreshStatus + removeReservationHistory)});
           db.exec('UPDATE companies SET automation = 1');
           db.prepare("INSERT INTO listings (id,account_id,sku,title,location,item_id,pack_size,pack_evidence,verified,policy,remaining,paused,version,sort_order) SELECT 'paused-pilot',?,'pilot-sku','Pilot tyre','test location',id,1,'test fixture',1,'limited',2,1,1,0 FROM stock_items LIMIT 1").run(process.argv[1]);
           if (db.prepare('PRAGMA table_info(stock_items)').all().some(row => row.name === 'keep_back_units')) db.exec('ALTER TABLE stock_items DROP COLUMN keep_back_units');

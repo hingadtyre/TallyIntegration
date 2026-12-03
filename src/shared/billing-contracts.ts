@@ -50,6 +50,31 @@ export interface BillCandidate {
   date: string;
 }
 
+export interface ShipmentLinkTarget {
+  shipmentId: string;
+  manualBillId?: string;
+  manualBillNumber?: string;
+  manualBillDate?: string;
+  linkToken?: string;
+}
+
+export interface BillingShipmentRow extends ShipmentLinkTarget {
+  quantity: number;
+  marketplaceStatus?: string;
+  invoiceNumber?: string | null;
+  bill: BillCandidate | null;
+  method?: 'automatic' | 'seller-confirmed';
+}
+
+export interface SplitBillingProgress {
+  unverifiedShipmentLinks?: ShipmentLinkTarget[];
+  shipments?: BillingShipmentRow[];
+  /** Quantity billed in marketplace listing units. */
+  billedQuantity?: number;
+  /** Verified outstanding quantity in Tally base units. */
+  remainingBaseUnits?: number;
+}
+
 export interface BillLookupCandidate extends BillCandidate {
   recordedReference: string | null;
   lines: { itemName: string; unit: string; quantity: number }[];
@@ -67,6 +92,7 @@ export interface BillingMarketplaceStatus {
 
 export interface BillLookup extends BillingMarketplaceStatus {
   reviewId: string;
+  shipmentId?: string;
   orderItemId: string;
   orderId: string;
   orderDate: string;
@@ -80,7 +106,7 @@ export interface BillLookup extends BillingMarketplaceStatus {
   bills: BillLookupCandidate[];
 }
 
-export interface BillingRow extends BillingMarketplaceStatus {
+export interface BillingRow extends BillingMarketplaceStatus, SplitBillingProgress {
   orderItemId: string;
   orderId: string;
   listingId: string;
@@ -150,7 +176,7 @@ export interface PendingListings {
   refreshIssue?: string;
 }
 
-export interface PendingOrderResult {
+export interface PendingOrderResult extends SplitBillingProgress {
   orderItemId: string;
   status: 'matched' | 'reserved' | 'review' | 'cancelled' | 'unmapped' | 'received' | 'accounted';
   reason: string;
@@ -159,8 +185,9 @@ export interface PendingOrderResult {
   returnReceipt?: ReturnReceiptAction;
 }
 
-export interface TrackedBillOrder extends BillingMarketplaceStatus {
+export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBillingProgress {
   orderItemId: string;
+  quantity?: number;
   orderId: string;
   orderDate: string;
   sku: string;
@@ -179,6 +206,7 @@ export interface TrackedBillOrder extends BillingMarketplaceStatus {
 }
 
 export interface BilledOrderItem {
+  shipmentId?: string;
   orderId: string;
   orderItemId: string;
   orderDate: string;

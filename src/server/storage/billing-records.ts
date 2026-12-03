@@ -7,6 +7,7 @@ export interface BillingLink {
   companyId: string;
   accountId: string;
   orderItemId: string;
+  shipmentId?: string;
   billId: string;
   itemId: string;
   fingerprint: string;
@@ -50,30 +51,55 @@ export function readBilling(database: DatabaseSync): BillingData {
       } satisfies BillingData['rules'][number];
     });
   const links = database
-    .prepare('SELECT * FROM billing_links ORDER BY account_id, order_item_id')
+    .prepare('SELECT * FROM billing_links ORDER BY account_id, order_item_id, bill_id')
     .all()
     .map((row) => ({
       companyId: text(row.company_id),
       accountId: text(row.account_id),
       orderItemId: text(row.order_item_id),
+      ...(row.shipment_id !== undefined &&
+        row.shipment_id !== '' && {
+          shipmentId: text(row.shipment_id),
+        }),
       billId: text(row.bill_id),
       itemId: text(row.item_id),
       fingerprint: text(row.fingerprint),
       ledgerId: text(row.ledger_id),
     }));
+  validateBilling({ rules, links });
   return { rules, links };
+}
+
+function validateBilling(data: BillingData): void {
+  const unique = (keys: string[]) => new Set(keys).size === keys.length;
+  const orders = new Map<string, BillingLink>();
+  for (const link of data.links) {
+    if (link.shipmentId !== undefined) text(link.shipmentId);
+    const key = JSON.stringify([link.accountId, link.orderItemId]);
+    const previous = orders.get(key);
+    if (
+      previous &&
+      (!previous.shipmentId || !link.shipmentId || previous.companyId !== link.companyId)
+    )
+      throw new InvalidStoredState(
+        'billing',
+        'conflicting whole-order or shipment bill assignments',
+      );
+    orders.set(key, link);
+  }
+  if (
+    !unique(data.rules.map((row) => JSON.stringify([row.companyId, row.accountId]))) ||
+    !unique(
+      data.links.map((row) => JSON.stringify([row.accountId, row.orderItemId, row.shipmentId])),
+    ) ||
+    !unique(data.links.map((row) => JSON.stringify([row.companyId, row.billId, row.itemId])))
+  )
+    throw new InvalidStoredState('billing', 'conflicting rules or order-to-bill assignments');
 }
 
 /** Called inside the owning Store or offline restore transaction. */
 export function writeBilling(database: DatabaseSync, data: BillingData): void {
-  // Upserts alone would silently let the last copy of a duplicate order win.
-  const unique = (keys: string[]) => new Set(keys).size === keys.length;
-  if (
-    !unique(data.rules.map((row) => JSON.stringify([row.companyId, row.accountId]))) ||
-    !unique(data.links.map((row) => JSON.stringify([row.accountId, row.orderItemId]))) ||
-    !unique(data.links.map((row) => JSON.stringify([row.companyId, row.billId, row.itemId])))
-  )
-    throw new InvalidStoredState('billing', 'conflicting rules or order-to-bill assignments');
+  validateBilling(data);
   syncTable(
     database,
     'billing_rules',
@@ -90,11 +116,12 @@ export function writeBilling(database: DatabaseSync, data: BillingData): void {
   syncTable(
     database,
     'billing_links',
-    ['account_id', 'order_item_id'],
+    ['account_id', 'order_item_id', 'shipment_id'],
     data.links.map((link) => ({
       company_id: link.companyId,
       account_id: link.accountId,
       order_item_id: link.orderItemId,
+      shipment_id: link.shipmentId ?? '',
       bill_id: link.billId,
       item_id: link.itemId,
       fingerprint: link.fingerprint,

@@ -214,6 +214,14 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           any stock reversal in Tally. Release manual match undoes your link.
         </p>
         <p>
+          When one order item has several shipments, expand the shipment count to see the units and
+          bill for each one. In Find Tally bill, choose the entire item for one bill covering all
+          units, or select the shipment covered by a separate bill. With invoice-number matching,
+          Stockbridge can link each shipment automatically when its verified Flipkart invoice and
+          the outward quantity agree with one Tally voucher. The item stays under Unresolved until
+          its full quantity is billed.
+        </p>
+        <p>
           Choose Set starting stock if verified Standard or Self-ship sales should reserve units
           before billing. Confirm the earlier sales, sellers, mapped pack sizes and stock balance.
           If other order types draw on that balance, continue using bill matching while you verify

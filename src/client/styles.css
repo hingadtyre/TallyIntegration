@@ -1979,6 +1979,20 @@ small {
   gap: 20px;
 }
 
+.billing-shipment-details {
+  margin-block: 0.35rem;
+  overflow-wrap: anywhere;
+}
+.billing-shipment-details summary {
+  cursor: pointer;
+}
+.billing-shipment-details ul {
+  padding-inline-start: 1.2rem;
+}
+.billing-shipment-details li + li {
+  margin-block-start: 0.6rem;
+}
+
 .billing-layout,
 .billing-form,
 .billing-panel {

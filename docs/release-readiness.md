@@ -4,6 +4,14 @@
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
 
+## Split shipments and Tally bills on 3 December 2026
+
+A read-only check of the affected seller and tracking period found six Standard order items and zero in the other four fulfilment types. Both the order-matching and stock readers counted the split item once with two units. The exact order lookup showed both one-unit shipments. Seller Hub displayed the two shipments as separate rows. [Flipkart validation](integration/flipkart-validation.md)
+
+Local regression checks cover a single bill for the full quantity, separate shipment bills, a partially billed order after restart and selecting a shipment when the documents share a reference. Customer acceptance still requires upgrading the installed package and comparing these matches with the seller’s actual Tally vouchers. [Tally validation](integration/tally-validation.md)
+
+Automatic matching was rechecked through the tracked order refresh and setup preview. The regression cases cover mixed shipment statuses, conflicting voucher references and the original automatic bill on a later return. Stock proof is recorded separately from billing so an unavailable balance keeps a reversal under review.
+
 ## Calculated stock when Flipkart omits a quantity on 29 November 2026
 
 The local tests cover full Tally-driven updates and reviewed calculated drafts for a verified pickup, including what happens when an order arrives between checks. They also exercise automatic readback after an acknowledged write. Customer acceptance still requires observing an affected listing in the installed build and comparing the resulting stock in Seller Hub. [Stock publication validation](integration/flipkart-validation.md#stock-publication-with-a-missing-quantity-on-29-november-2026)

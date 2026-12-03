@@ -29,7 +29,11 @@ import {
 import { sampleBills, sampleLedger, sampleOrderDate } from './billing-sample.js';
 import { invalidateReservationDrafts } from './proposals.js';
 import type { BillingData } from './storage/billing-records.js';
-import { mergeRetainedBillOrders, type StockAvailabilityService } from './stock-availability.js';
+import {
+  mergeRetainedBillOrders,
+  previouslyMatchedShipmentBills,
+  type StockAvailabilityService,
+} from './stock-availability.js';
 import { stockConfiguration } from './stock-configuration.js';
 import { trackedBillCheckSignature, type TrackedBillingService } from './tracked-billing.js';
 import type { Store } from './store.js';
@@ -224,7 +228,8 @@ function saveDecision(
       (link) =>
         link.accountId === scope.accountId &&
         link.companyId === scope.companyId &&
-        link.orderItemId === orderItemId,
+        link.orderItemId === orderItemId &&
+        !link.shipmentId,
     );
     if (!previous || !row?.manualBillId)
       throw new InputError('This order has no manual confirmation here.', 409);
@@ -255,7 +260,12 @@ export class BillingService {
       if (session.accountId === accountId) this.sessions.delete(key);
   }
 
-  previewStartForOrder(scope: BillingScope, previewId: string, orderItemId: string): string {
+  previewStartForOrder(
+    scope: BillingScope,
+    previewId: string,
+    orderItemId: string,
+    shipmentId?: string,
+  ): string {
     const saved = this.store.readBilling();
     const rule = configuredRule(saved, scope);
     const session = currentReview(
@@ -265,7 +275,11 @@ export class BillingService {
       rule,
     );
     if (
-      !session.report.rows.some((row) => row.orderItemId === orderItemId) ||
+      !session.report.rows.some(
+        (row) =>
+          row.orderItemId === orderItemId &&
+          (!shipmentId || row.shipments?.some((part) => part.shipmentId === shipmentId)),
+      ) ||
       session.savedDecisions !== decisionsDigest(saved, scope, session.report.rule.ledgerId) ||
       session.tallyUrl !== this.store.read().settings.tallyUrl ||
       session.sellerId !==
@@ -536,20 +550,20 @@ export class BillingService {
       verifyAccess,
     );
     const reviewedOrders = new Set(evidence.orders.map((order) => order.orderItemId));
-    const savedLinks = new Map(
-      saved.links
-        .filter(
-          (link) =>
-            link.companyId === company.id &&
-            link.accountId === accountId &&
-            reviewedOrders.has(link.orderItemId),
-        )
-        .map((link) => [link.orderItemId, link]),
+    const savedLinks = saved.links.filter(
+      (link) =>
+        link.companyId === company.id &&
+        link.accountId === accountId &&
+        reviewedOrders.has(link.orderItemId),
+    );
+    const savedOrders = new Set(savedLinks.map((link) => link.orderItemId));
+    const inspectedOrders = new Set(
+      savedLinks.filter(isInspectedBillLink).map((link) => link.orderItemId),
     );
     const needsVoucherCheck = evidence.orders.filter((order) => {
-      const link = savedLinks.get(order.orderItemId);
       return (
-        (link && isInspectedBillLink(link)) ||
+        inspectedOrders.has(order.orderItemId) ||
+        !!order.shipments?.length ||
         isVerifiedCancellation(order) ||
         isVerifiedReturn(order) ||
         hasUnverifiedCourierReturn(order)
@@ -566,6 +580,7 @@ export class BillingService {
       );
       const unchecked = new Map<string, string>();
       const previouslyMatched = new Map<string, string>();
+      const previouslyMatchedShipments = new Map<string, Map<string, string>>();
       const verifiedRows = new Map(
         expanded?.evidence.orders
           .filter((row) => row.accountId === accountId)
@@ -577,7 +592,7 @@ export class BillingService {
         // For automatic matches the matcher checks only invoice failures compatible with its deduction.
         const incomplete =
           !expanded ||
-          (savedLinks.has(order.orderItemId)
+          (savedOrders.has(order.orderItemId)
             ? !expanded.check.complete
             : expanded.failedGroups.size > 0 || expanded.unreadableBills.size > 0);
         const issue =
@@ -585,11 +600,16 @@ export class BillingService {
           ((incomplete || !checked) &&
             'The order check is incomplete. Refresh tracked orders to verify the bill match.');
         if (issue) unchecked.set(order.orderItemId, issue);
-        else if (checked?.match?.method === 'automatic')
-          previouslyMatched.set(order.orderItemId, checked.match.bill.id);
+        else if (checked) {
+          if (checked.match?.method === 'automatic')
+            previouslyMatched.set(order.orderItemId, checked.match.bill.id);
+          const shipments = previouslyMatchedShipmentBills(checked.order, checked.stockToken);
+          if (shipments.size) previouslyMatchedShipments.set(order.orderItemId, shipments);
+        }
       }
       evidence.uncheckedVoucherOrders = unchecked;
       evidence.previouslyMatchedBills = previouslyMatched;
+      evidence.previouslyMatchedShipments = previouslyMatchedShipments;
       if (expanded) {
         const bills = expanded.evidence;
         evidence.knownOrders = bills.coverage.orders;

@@ -31,10 +31,23 @@ export function marketplaceStatusLabel(status?: string | null, held?: boolean) {
   return held ? 'On hold · ' + label : label;
 }
 
-export function BillingOrderStatus({ order }: { order: BillingMarketplaceStatus }) {
+export function BillingOrderStatus({
+  order,
+}: {
+  order: BillingMarketplaceStatus & { shipments?: ReadonlyArray<BillingMarketplaceStatus> };
+}) {
+  const mixed =
+    !order.marketplaceStatus &&
+    new Set(
+      order.shipments?.flatMap((part) => (part.marketplaceStatus ? [part.marketplaceStatus] : [])),
+    ).size > 1;
   return (
     <>
-      <strong>{marketplaceStatusLabel(order.marketplaceStatus, order.marketplaceHold)}</strong>
+      <strong>
+        {mixed
+          ? 'Statuses vary by shipment'
+          : marketplaceStatusLabel(order.marketplaceStatus, order.marketplaceHold)}
+      </strong>
       {order.marketplaceStatus && order.statusVerifiedAt && (
         <small>Last verified {indiaTimestamp(order.statusVerifiedAt)}</small>
       )}
@@ -93,7 +106,7 @@ export function ExactOrderLookup(scope: LookupScope) {
             <>
               <ul className="billing-order-details">
                 {result.items.map((item) => (
-                  <li key={item.orderItemId}>
+                  <li key={JSON.stringify([item.orderItemId, item.shipmentId])}>
                     <strong>{item.orderItemId}</strong> ·{' '}
                     {marketplaceStatusLabel(item.marketplaceStatus, item.marketplaceHold)}
                     <br />

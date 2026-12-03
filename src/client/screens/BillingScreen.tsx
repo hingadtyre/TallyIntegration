@@ -3,6 +3,7 @@ import type {
   BillingPreviewPeriod,
   BillingReport,
   BillingRule,
+  ShipmentLinkTarget,
   BillingWorkspace,
   TrackedBillOrder,
 } from '../../shared/billing-contracts.js';
@@ -348,8 +349,12 @@ function BillingReview({
     if (rule && !tracked) await preview(rule, days);
     setNotice(message);
   }
-  async function releaseTracked(order: TrackedBillOrder) {
-    if (locked || !order.manualBillId || !order.linkToken) return;
+  async function releaseTracked(
+    order: Pick<TrackedBillOrder, 'orderItemId' | 'manualBillId' | 'linkToken'>,
+    shipment?: ShipmentLinkTarget,
+  ) {
+    const target = shipment ?? order;
+    if (locked || !target.manualBillId || !target.linkToken) return;
     setBusy('Releasing match…');
     setError('');
     setNotice('');
@@ -358,8 +363,9 @@ function BillingReview({
         companyId,
         accountId,
         orderItemId: order.orderItemId,
-        billId: order.manualBillId,
-        linkToken: order.linkToken,
+        billId: target.manualBillId,
+        linkToken: target.linkToken,
+        ...(shipment && { shipmentId: shipment.shipmentId }),
       });
       await refreshBillDecision('Manual confirmation released for ' + order.orderItemId + '.');
     } catch (cause) {
@@ -452,7 +458,7 @@ function BillingReview({
             onTrackingDateChanged: syncCheckedDate,
             renderDateEditor: coverageSetup,
             onFind: openBillFinder,
-            onRelease: (order) => void releaseTracked(order),
+            onRelease: (order, shipment) => void releaseTracked(order, shipment),
             onReceive: (order) => void receiveTracked(order),
             renderMapping: (order, disabled) => (
               <TrackedListingMapping
@@ -657,6 +663,7 @@ function BillingReview({
           busy={locked}
           onMatch={(order, bill) => void match(order, bill)}
           onUnmatch={(order) => void unmatch(order)}
+          onReleaseShipment={(row, shipment) => void releaseTracked(row, shipment)}
           onFindBill={
             visibleReport
               ? (row, trigger) =>

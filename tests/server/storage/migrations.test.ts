@@ -66,6 +66,53 @@ function createLegacy(file: string, value: unknown): void {
   }
 }
 
+test('schema 21 retains whole-order bill links and verifies the backup with the old layout', (t) => {
+  const f = fixture(t);
+  const state = legacyState(f.directory);
+  const scope = { companyId: state.companies[0].id, accountId: state.accounts[0].id };
+  const rule = {
+    ...scope,
+    ledgerId: 'ledger',
+    ledgerName: 'Sales',
+    field: 'manual',
+    reference: 'orderItemId',
+  };
+  const link = {
+    ...scope,
+    orderItemId: 'line',
+    billId: 'voucher',
+    itemId: 'stock-item',
+    fingerprint: 'inspected-evidence',
+    ledgerId: rule.ledgerId,
+  };
+  queryFile(f.file, (db) => {
+    createSchema(db, 21);
+    db.exec('PRAGMA user_version = 21');
+    writeSnapshot(db, state);
+    db.prepare('INSERT INTO billing_rules VALUES (?, ?, ?, ?, ?, ?)').run(
+      scope.companyId,
+      scope.accountId,
+      rule.ledgerId,
+      rule.ledgerName,
+      rule.field,
+      rule.reference,
+    );
+    db.prepare('INSERT INTO billing_links VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      scope.companyId,
+      scope.accountId,
+      link.orderItemId,
+      link.billId,
+      link.itemId,
+      link.ledgerId,
+      link.fingerprint,
+    );
+  });
+  const migrated = f.open();
+  assert.deepEqual(migrated.readBilling(), { rules: [rule], links: [link] });
+  assert.ok(migrated.migrationBackupPath);
+  assert.equal(inspectPilotBackup(migrated.migrationBackupPath, 'demo').schemaVersion, 21);
+});
+
 test('schema 17 upgrades without inventing a previous successful billing check', (t) => {
   const f = fixture(t);
   const state = legacyState(f.directory);

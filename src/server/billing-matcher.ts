@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { saleDay } from '../domain/sale-day.js';
-import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
+import type {
+  FlipkartBillingOrder,
+  FlipkartBillingShipment,
+} from '../adapters/flipkart-billing.js';
 import type { TallySalesBill, TallyStockItem } from '../adapters/tally.js';
 import { availableForMarketplaces } from '../domain/stock-policy.js';
 import {
@@ -37,6 +40,10 @@ export interface BillingEvidence {
   knownBills?: ReadonlyArray<TallySalesBill>;
   /** Prior automatic deductions checked against the current order, mapping and stock identity. */
   previouslyMatchedBills?: ReadonlyMap<string, string>;
+  /** Prior automatic shipment deductions, revalidated against their original scope. */
+  previouslyMatchedShipments?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** Terminal shipments whose previously verified outward stock deduction was reversed. */
+  accountedShipments?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Review issues from company-wide checks needed by these individual voucher decisions. */
   uncheckedVoucherOrders?: ReadonlyMap<string, string>;
 }
@@ -136,9 +143,12 @@ function voucherMentions(bill: TallySalesBill, id: string) {
 }
 
 function refersTo(bill: TallySalesBill, order: FlipkartBillingOrder) {
-  return [order.orderId, order.orderItemId, order.invoiceNumber].some(
-    (id) => id && voucherMentions(bill, id),
-  );
+  return [
+    order.orderId,
+    order.orderItemId,
+    order.invoiceNumber,
+    ...(order.shipments ?? []).map((part) => part.invoiceNumber),
+  ].some((id) => id && voucherMentions(bill, id));
 }
 
 function sameOrderIdentity(left: FlipkartBillingOrder, right: FlipkartBillingOrder) {
@@ -149,7 +159,63 @@ function sameOrderIdentity(left: FlipkartBillingOrder, right: FlipkartBillingOrd
     left.locationId === right.locationId &&
     left.quantity === right.quantity &&
     Date.parse(left.orderDate) === Date.parse(right.orderDate) &&
-    (!left.invoiceNumber || !right.invoiceNumber || left.invoiceNumber === right.invoiceNumber)
+    (!left.stockShipmentId ||
+      !right.stockShipmentId ||
+      left.stockShipmentId === right.stockShipmentId) &&
+    !(left.shipments && right.stockShipmentId) &&
+    !(right.shipments && left.stockShipmentId) &&
+    (!left.invoiceNumber || !right.invoiceNumber || left.invoiceNumber === right.invoiceNumber) &&
+    (!left.shipments ||
+      !right.shipments ||
+      (left.shipments.length === right.shipments.length &&
+        left.shipments.every((part) =>
+          right.shipments!.some(
+            (other) =>
+              other.shipmentId === part.shipmentId &&
+              other.quantity === part.quantity &&
+              (!part.invoiceNumber ||
+                !other.invoiceNumber ||
+                part.invoiceNumber === other.invoiceNumber),
+          ),
+        )))
+  );
+}
+
+function validSplitQuantities(order: FlipkartBillingOrder) {
+  const parts = order.shipments;
+  return (
+    !parts ||
+    (parts.length >= 2 &&
+      new Set(parts.map((part) => part.shipmentId)).size === parts.length &&
+      parts.every(
+        (part) => part.shipmentId && Number.isSafeInteger(part.quantity) && part.quantity > 0,
+      ) &&
+      parts.reduce((sum, part) => sum + part.quantity, 0) === order.quantity)
+  );
+}
+
+/** Mixed shipment statuses need their individual eligibility evidence for a whole-item voucher. */
+export function isWholeOrderBillEligible(order: FlipkartBillingOrder): boolean {
+  if (!order.shipments) return isBillEligible(order);
+  return (
+    validSplitQuantities(order) &&
+    !order.stockIdentityConflict &&
+    !order.marketplaceHold &&
+    !order.stockReconciliationRequired &&
+    !order.stockReturnConflict &&
+    (!order.eligibilityUnverified ||
+      order.shipments.some((part) => part.eligibilityUnverified || part.stockDisposition)) &&
+    order.shipments.every((part) => isBillEligible(shipmentOrder(order, part)))
+  );
+}
+
+function conflictingBillStatus(current: FlipkartBillingOrder, observed: FlipkartBillingOrder) {
+  return (
+    !isWholeOrderBillEligible(observed) ||
+    ((isVerifiedSale(current) || hasUnverifiedCourierReturn(current)) &&
+      (isVerifiedCancellation(observed) || isVerifiedReturn(observed))) ||
+    (isVerifiedCancellation(current) &&
+      (observed.stockDispatchObserved || observed.stockReturnObserved))
   );
 }
 
@@ -168,6 +234,30 @@ interface KnownVoucherOrder {
   baseUnits: number | null;
 }
 
+export function shipmentOrder(
+  order: FlipkartBillingOrder,
+  part: FlipkartBillingShipment,
+): FlipkartBillingOrder {
+  return {
+    orderId: order.orderId,
+    orderItemId: order.orderItemId,
+    orderDate: order.orderDate,
+    listingId: order.listingId,
+    sku: order.sku,
+    locationId: order.locationId,
+    ...part,
+    stockShipmentId: part.shipmentId,
+  };
+}
+
+function failedInvoiceOrders(order: FlipkartBillingOrder) {
+  const failed = (order.shipments ?? [])
+    .filter((part) => part.invoiceLookup === 'failed')
+    .map((part) => shipmentOrder(order, part));
+  if (order.invoiceLookup === 'failed') failed.push(order);
+  return failed;
+}
+
 function inspectVoucher(
   target: VoucherOrder,
   bill: TallySalesBill,
@@ -177,8 +267,11 @@ function inspectVoucher(
   knownOrders: KnownVoucherOrder[],
   owner: BillingLink | undefined,
   automatic: boolean,
+  part?: FlipkartBillingShipment,
 ): VoucherMatch {
-  const { order, row, item, mapping } = target;
+  const { order: parent, row, item, mapping } = target;
+  const order = part ? shipmentOrder(parent, part) : parent;
+  const units = part ? mappedUnits(order, mapping) : row.baseUnits;
   const candidate: VoucherMatch = {
     bill: { id: bill.externalId, number: bill.number, date: bill.date },
     lines: bill.lines,
@@ -191,20 +284,32 @@ function inspectVoucher(
     (entry) => entry.accountId === scope.accountId && entry.order.orderItemId === order.orderItemId,
   );
   if (
-    !isBillEligible(order) ||
-    targetIdentities.some(
-      (entry) =>
-        !isBillEligible(entry.order) ||
-        (isVerifiedSale(order) &&
-          (isVerifiedCancellation(entry.order) || isVerifiedReturn(entry.order))) ||
-        !sameOrderIdentity(order, entry.order),
-    )
+    !validSplitQuantities(parent) ||
+    !isWholeOrderBillEligible(order) ||
+    targetIdentities.some(({ order: other }) => {
+      if (!sameOrderIdentity(parent, other) || other.stockIdentityConflict) return true;
+      const sibling =
+        part && other.shipments?.find((candidate) => candidate.shipmentId === part.shipmentId);
+      if (part && !sibling) return true;
+      const observed = sibling ? shipmentOrder(other, sibling) : other;
+      if (conflictingBillStatus(order, observed)) return true;
+      return (
+        !part &&
+        parent.shipments?.some((current) => {
+          const known = other.shipments?.find((entry) => entry.shipmentId === current.shipmentId);
+          return (
+            known &&
+            conflictingBillStatus(shipmentOrder(parent, current), shipmentOrder(other, known))
+          );
+        })
+      );
+    })
   ) {
     candidate.reason = 'The order has an unverified or conflicting sale status or identity.';
   } else if (
     !mapping?.verified ||
     !item ||
-    row.baseUnits === null ||
+    units === null ||
     (mapping.marketplaceListingId && mapping.marketplaceListingId !== order.listingId)
   ) {
     candidate.reason = 'Verify the listing, pickup location, Tally item and Set of for this order.';
@@ -215,24 +320,29 @@ function inspectVoucher(
   } else if (
     itemLines.length !== 1 ||
     itemLines[0].unit !== item.unit ||
-    itemLines[0].quantity !== row.baseUnits
+    itemLines[0].quantity !== units
   ) {
     candidate.reason =
       'The voucher must have one line for this stock item with the same unit and quantity.';
   } else if (
     owner &&
-    (owner.accountId !== scope.accountId || owner.orderItemId !== order.orderItemId)
+    (owner.accountId !== scope.accountId ||
+      owner.orderItemId !== order.orderItemId ||
+      owner.shipmentId !== part?.shipmentId)
   ) {
     candidate.reason = 'The voucher’s stock item is already assigned to another order.';
   } else if (
-    knownOrders.some(
-      ({ order: known, mappedItemId, baseUnits }) =>
-        known.invoiceLookup === 'failed' &&
-        isBillEligible(known) &&
-        (!automatic ||
-          (bill.date >= saleDay(known.orderDate) &&
-            (!mappedItemId ||
-              (mappedItemId === item.id && (baseUnits === null || baseUnits === row.baseUnits))))),
+    knownOrders.some(({ order: known, mappedItemId, baseUnits }) =>
+      failedInvoiceOrders(known).some(
+        (unverified) =>
+          isBillEligible(unverified) &&
+          (!automatic ||
+            (bill.date >= saleDay(known.orderDate) &&
+              (!mappedItemId ||
+                (mappedItemId === item.id &&
+                  (baseUnits === null ||
+                    (baseUnits / known.quantity) * unverified.quantity === units))))),
+      ),
     )
   ) {
     // Inspecting a voucher checks all its reference fields against the other
@@ -242,14 +352,29 @@ function inspectVoucher(
   } else if (
     knownOrders.some((entry) => {
       if (entry.accountId === scope.accountId) {
-        if (entry.order.orderItemId === order.orderItemId) return false;
+        if (entry.order.orderItemId === order.orderItemId) {
+          return (
+            !!part &&
+            !!entry.order.shipments?.some(
+              (other) =>
+                other.shipmentId !== part.shipmentId &&
+                other.invoiceNumber &&
+                other.invoiceNumber !== part.invoiceNumber &&
+                voucherMentions(bill, other.invoiceNumber),
+            )
+          );
+        }
         // Separate stock items can legitimately share their parent order and invoice.
         if (
           entry.order.orderId === order.orderId &&
           entry.mappedItemId &&
           entry.mappedItemId !== item.id
         ) {
-          return [entry.order.orderItemId, entry.order.invoiceNumber].some(
+          return [
+            entry.order.orderItemId,
+            entry.order.invoiceNumber,
+            ...(entry.order.shipments ?? []).map((shipment) => shipment.invoiceNumber),
+          ].some(
             (id) =>
               id && id !== order.orderId && id !== order.invoiceNumber && voucherMentions(bill, id),
           );
@@ -264,7 +389,11 @@ function inspectVoucher(
       (other) =>
         other.externalId !== bill.externalId &&
         other.date >= saleDay(order.orderDate) &&
-        refersTo(other, order) &&
+        (part
+          ? !!part.invoiceNumber &&
+            parent.shipments?.filter((p) => p.invoiceNumber === part.invoiceNumber).length === 1 &&
+            voucherMentions(other, part.invoiceNumber)
+          : refersTo(other, order)) &&
         other.lines.some((line) => line.itemExternalId === item.externalId),
     )
   ) {
@@ -274,7 +403,7 @@ function inspectVoucher(
     const lineEvidence = bill.lines
       .map((line) => JSON.stringify([line.itemExternalId, line.unit, line.quantity]))
       .sort();
-    const proof = (reference: string | null) =>
+    const proof = (reference: string | null, shipmentInvoice = part?.invoiceNumber) =>
       inspectedVoucher +
       fingerprint([
         scope.companyId,
@@ -294,13 +423,21 @@ function inspectVoucher(
         mapping.packSize,
         item.externalId,
         item.unit,
-        row.baseUnits,
+        units,
         bill.externalId,
         bill.number,
         bill.date,
         bill.reference,
         bill.narration,
         lineEvidence,
+        ...(part
+          ? [
+              part.shipmentId,
+              parent.quantity,
+              part.quantity,
+              rule.reference === 'invoiceNumber' ? reference : shipmentInvoice,
+            ]
+          : []),
       ]);
     let confirmedProof = proof(order[rule.reference]);
     // An Approved sale may have no Flipkart invoice yet. Preserve the original
@@ -308,10 +445,13 @@ function inspectVoucher(
     if (
       owner &&
       isInspectedBillLink(owner) &&
-      rule.reference === 'invoiceNumber' &&
       order.invoiceNumber &&
-      (rule.field === 'manual' || !bill[rule.field].trim()) &&
-      storedProof(owner) === proof(null)
+      ((rule.reference === 'invoiceNumber' &&
+        (rule.field === 'manual' || !bill[rule.field].trim()) &&
+        storedProof(owner) === proof(null)) ||
+        (part &&
+          rule.reference !== 'invoiceNumber' &&
+          storedProof(owner) === proof(order[rule.reference], null)))
     ) {
       confirmedProof = storedProof(owner);
     }
@@ -319,6 +459,7 @@ function inspectVoucher(
       ...scope,
       ledgerId: rule.ledgerId,
       orderItemId: order.orderItemId,
+      ...(part && { shipmentId: part.shipmentId }),
       billId: bill.externalId,
       itemId: item.externalId,
       fingerprint: confirmedProof,
@@ -334,7 +475,7 @@ export function matchBills(
   saved: BillingData,
   state: Snapshot,
   catalogue: MarketplaceListing[],
-  lookup?: { orderItemId: string; billNumber: string },
+  lookup?: { orderItemId: string; billNumber: string; shipmentId?: string },
 ): {
   rows: BillingRow[];
   stock: BillingReport['stock'];
@@ -365,8 +506,17 @@ export function matchBills(
       .map((l) => [billItemKey(l.billId, l.itemId), l]),
   );
   const assigned = new Map(
-    saved.links.filter((l) => l.accountId === scope.accountId).map((l) => [l.orderItemId, l]),
+    saved.links
+      .filter((l) => l.accountId === scope.accountId && !l.shipmentId)
+      .map((l) => [l.orderItemId, l]),
   );
+  const assignmentsByShipmentOrder = new Map<string, BillingLink[]>();
+  for (const link of saved.links) {
+    if (!link.shipmentId || link.accountId !== scope.accountId) continue;
+    const group = assignmentsByShipmentOrder.get(link.orderItemId);
+    if (group) group.push(link);
+    else assignmentsByShipmentOrder.set(link.orderItemId, [link]);
+  }
   const listings = new Map(
     catalogue.filter((l) => l.observedAt).map((l) => [JSON.stringify([l.accountId, l.id]), l]),
   );
@@ -416,12 +566,14 @@ export function matchBills(
       (order) => !requestedOrders.has(order.orderItemId) && !isVerifiedCancellation(order),
     ),
   ];
+  const splitClaimants = [
+    ...orders.map((order) => ({ accountId: scope.accountId, order })),
+    ...(evidence.knownOrders ?? []).filter((entry) => entry.accountId !== scope.accountId),
+  ].filter((entry) => entry.order.shipments?.length);
   // An unavailable invoice can dispute a deduction in this ledger only for
   // the same stock item, unit and quantity, on or after the competing sale.
   const missingInvoices = usesInvoiceNumber(rule)
-    ? orders
-        .filter((order) => order.invoiceLookup === 'failed')
-        .map((order) => ({ accountId: scope.accountId, order }))
+    ? orders.flatMap(failedInvoiceOrders).map((order) => ({ accountId: scope.accountId, order }))
     : [];
   if (sharedLedger) {
     const invoicePeers = new Set(
@@ -436,8 +588,9 @@ export function matchBills(
         .map((r) => r.accountId),
     );
     for (const entry of evidence.knownOrders ?? [])
-      if (entry.order.invoiceLookup === 'failed' && invoicePeers.has(entry.accountId))
-        missingInvoices.push(entry);
+      if (invoicePeers.has(entry.accountId))
+        for (const order of failedInvoiceOrders(entry.order))
+          missingInvoices.push({ accountId: entry.accountId, order });
   }
   const earliestMissing = new Map<string, { itemExternalId: string; date: string }>();
   for (const { accountId, order } of missingInvoices) {
@@ -492,11 +645,18 @@ export function matchBills(
     rows.push(row);
     const prior = assigned.get(order.orderItemId);
     if (prior?.companyId === scope.companyId) row.manualBillId = prior.billId;
-    const missingReturn = hasUnverifiedCourierReturn(order);
-    const terminal = isVerifiedCancellation(order) || isVerifiedReturn(order);
+    const shipmentOrders = order.shipments?.map((part) => shipmentOrder(order, part)) ?? [];
+    const missingReturn =
+      hasUnverifiedCourierReturn(order) || shipmentOrders.some(hasUnverifiedCourierReturn);
+    const terminal =
+      isVerifiedCancellation(order) ||
+      isVerifiedReturn(order) ||
+      shipmentOrders.some((part) => isVerifiedCancellation(part) || isVerifiedReturn(part));
     const inspectMatchingBill = missingReturn || terminal;
     if (
       lookup?.orderItemId === order.orderItemId ||
+      order.shipments?.length ||
+      assignmentsByShipmentOrder.has(order.orderItemId) ||
       inspectMatchingBill ||
       (prior?.companyId === scope.companyId && isInspectedBillLink(prior))
     ) {
@@ -509,10 +669,11 @@ export function matchBills(
       stockItems.set(item.id, group);
     }
     const recorded = retained.get(order.orderItemId);
+    if (order.shipments?.length) row.baseUnits = mappedUnits(order, mapping);
     if (
-      !isBillEligible(order) ||
+      !isWholeOrderBillEligible(order) ||
       (recorded &&
-        (!isBillEligible(recorded) ||
+        (!isWholeOrderBillEligible(recorded) ||
           (isVerifiedSale(order) && !isVerifiedSale(recorded)) ||
           !sameOrderIdentity(order, recorded)))
     ) {
@@ -546,6 +707,7 @@ export function matchBills(
     const signature = JSON.stringify([item.externalId, item.unit, units]);
     let competingVoucher = false;
     let competingInvoice = false;
+    let disputedExactReference = false;
     for (const bill of billsByStock.get(signature) ?? []) {
       if (bill.date < saleDay(order.orderDate)) continue;
       const lineId = billItemKey(bill.externalId, item.externalId);
@@ -558,6 +720,24 @@ export function matchBills(
         continue;
       }
       const refMatches = hasReference(rule, bill, order);
+      if (
+        splitClaimants.some(({ accountId, order: other }) => {
+          if (accountId === scope.accountId && other.orderItemId === order.orderItemId)
+            return false;
+          const competingItem = mappingFor(other, accountId)?.itemId;
+          return (
+            (!competingItem || competingItem === item.id) &&
+            bill.date >= saleDay(other.orderDate) &&
+            other.shipments?.some(
+              (part) => part.invoiceNumber && voucherMentions(bill, part.invoiceNumber),
+            )
+          );
+        })
+      ) {
+        if (refersTo(bill, order)) competingInvoice = true;
+        if (refMatches) disputedExactReference = true;
+        continue;
+      }
       // These orders use the full voucher inspection for seller confirmation.
       // An earlier ordinary manual decision must still pass its original fingerprint.
       if (inspectMatchingBill && prior?.billId !== bill.externalId) {
@@ -583,6 +763,7 @@ export function matchBills(
         continue;
       if (unverifiedBillItems.has(lineId)) {
         competingInvoice = true;
+        if (refMatches) disputedExactReference = true;
         continue;
       }
       const link: BillingLink = {
@@ -634,8 +815,10 @@ export function matchBills(
       row.candidates = [];
       row.reason =
         'A voucher for this order has been confirmed for another order. Review the assignments.';
-    } else if (competingInvoice && !row.candidates.length) {
+    } else if (disputedExactReference || (competingInvoice && !row.candidates.length)) {
       row.status = 'review';
+      row.bill = null;
+      row.candidates = [];
       row.reason = competingInvoiceMessage;
     } else if (row.status !== 'matched' && prior) {
       row.status = 'review';
@@ -732,8 +915,235 @@ export function matchBills(
         baseUnits: mappedUnits(entry.order, mapped),
       };
     });
+    function reconcileShipmentBills(
+      target: VoucherOrder,
+      prior: BillingLink | undefined,
+      shipmentAssignments: BillingLink[],
+    ) {
+      const { order, row, item } = target;
+      // The recent preview cannot assign a shipment-sized deduction using an order-wide choice.
+      row.candidates = [];
+      links.delete(order.orderItemId);
+      if (!item || !target.mapping || row.baseUnits === null || order.stockIdentityConflict) return;
+      const parts = order.shipments;
+      const progress = row.shipments;
+      if (!parts || !progress) return;
+      const related = knownBills.filter(
+        (bill) =>
+          bill.date >= saleDay(order.orderDate) &&
+          refersTo(bill, order) &&
+          bill.lines.some((line) => line.itemExternalId === item.externalId),
+      );
+      const knownIdentityConflict = knownOrders.some(
+        (entry) =>
+          entry.accountId === scope.accountId &&
+          entry.order.orderItemId === order.orderItemId &&
+          (!sameOrderIdentity(entry.order, order) || entry.order.stockIdentityConflict),
+      );
+      const knownParts = knownOrders
+        .filter(
+          (entry) =>
+            entry.accountId === scope.accountId && entry.order.orderItemId === order.orderItemId,
+        )
+        .flatMap(({ order: other }) =>
+          (other.shipments ?? []).map((part) => shipmentOrder(other, part)),
+        );
+      if (knownIdentityConflict || !validSplitQuantities(order)) {
+        row.status = 'review';
+        row.reason =
+          'The shipment quantities or identities changed. Refresh the order before matching bills.';
+        row.bill = null;
+        row.canFindBill = false;
+        return;
+      }
+      if (row.bill && row.status === 'matched' && !shipmentAssignments.length) {
+        row.billedQuantity = order.quantity;
+        row.remainingBaseUnits = 0;
+        for (const shipment of progress) {
+          shipment.bill = row.bill;
+          shipment.method = prior ? 'seller-confirmed' : 'automatic';
+        }
+        return;
+      }
+      const assignedBills = new Set<string>();
+      let disputed =
+        !!prior ||
+        shipmentAssignments.some(
+          (link) => !parts.some((part) => part.shipmentId === link.shipmentId),
+        );
+      let billedQuantity = 0;
+      let outstandingUnits = 0;
+      row.bill = null;
+      for (const [index, part] of parts.entries()) {
+        const current = shipmentOrder(order, part);
+        const subtotal = mappedUnits(current, target.mapping)!;
+        const savedPart = shipmentAssignments.find((link) => link.shipmentId === part.shipmentId);
+        const selected =
+          lookup?.orderItemId === order.orderItemId && lookup.shipmentId === part.shipmentId
+            ? selectedBills
+            : [];
+        const earlierBill = evidence.previouslyMatchedShipments
+          ?.get(order.orderItemId)
+          ?.get(part.shipmentId);
+        const forwardSale = isVerifiedSale(current) || hasUnverifiedCourierReturn(current);
+        const invoiceCandidates =
+          !sharedLedger &&
+          usesInvoiceNumber(rule) &&
+          part.invoiceNumber &&
+          parts.filter((other) => other.invoiceNumber === part.invoiceNumber).length === 1 &&
+          (forwardSale || earlierBill)
+            ? evidence.bills.filter(
+                (bill) =>
+                  hasReference(rule, bill, current) &&
+                  bill.date >= saleDay(order.orderDate) &&
+                  bill.lines.some((line) => line.itemExternalId === item.externalId),
+              )
+            : [];
+        const automatic =
+          !savedPart &&
+          invoiceCandidates.length === 1 &&
+          (forwardSale || invoiceCandidates[0].externalId === earlierBill)
+            ? invoiceCandidates[0]
+            : undefined;
+        const checkedBills = new Set(selected);
+        if (automatic) checkedBills.add(automatic);
+        const confirmed = savedPart && billsById.get(savedPart.billId);
+        if (confirmed) checkedBills.add(confirmed);
+        for (const bill of checkedBills) {
+          const owner = used.get(billItemKey(bill.externalId, item.externalId));
+          const result = inspectVoucher(
+            target,
+            bill,
+            scope,
+            rule,
+            knownBills,
+            knownOrders,
+            owner,
+            bill === automatic,
+            part,
+          );
+          if (
+            prior ||
+            related.some((other) =>
+              other.lines.some(
+                (line) =>
+                  line.itemExternalId === item.externalId &&
+                  line.unit === item.unit &&
+                  line.quantity === row.baseUnits,
+              ),
+            )
+          ) {
+            delete result.link;
+            result.reason =
+              'A whole-order voucher also claims this stock item. Reconcile the bills first.';
+          }
+          const accepted =
+            result.link &&
+            (savedPart
+              ? bill === confirmed &&
+                savedPart.companyId === scope.companyId &&
+                savedPart.itemId === result.link.itemId &&
+                savedPart.ledgerId === rule.ledgerId &&
+                storedProof(savedPart) === result.link.fingerprint
+              : bill === automatic);
+          if (accepted) {
+            progress[index].bill = result.bill;
+            progress[index].method = savedPart ? 'seller-confirmed' : 'automatic';
+            assignedBills.add(bill.externalId);
+            billedQuantity += part.quantity;
+          }
+          if (selected.includes(bill)) {
+            if (savedPart || accepted || (automatic && automatic !== bill)) {
+              delete result.link;
+              result.reason = 'This shipment already has a bill assignment.';
+            }
+            voucherMatches.push(result);
+          }
+        }
+        if (!progress[index].bill) {
+          if (
+            savedPart ||
+            part.invoiceLookup === 'failed' ||
+            !isBillEligible(current) ||
+            knownParts.some(
+              (observed) =>
+                observed.stockShipmentId === part.shipmentId &&
+                conflictingBillStatus(current, observed),
+            ) ||
+            (hasUnverifiedCourierReturn(current) && !isVerifiedSale(current))
+          )
+            disputed = true;
+          const accounted =
+            isVerifiedReturn(current) &&
+            evidence.accountedShipments?.get(order.orderItemId)?.has(part.shipmentId);
+          if (!isVerifiedCancellation(current) && !accounted) outstandingUnits += subtotal;
+        }
+      }
+      // A referenced, unallocated voucher may already have deducted stock. Confirm its shipment
+      // before calculating availability. A second voucher cannot reuse a covered shipment.
+      if (related.some((bill) => !assignedBills.has(bill.externalId))) disputed = true;
+      row.billedQuantity = billedQuantity;
+      row.canFindBill =
+        !prior &&
+        progress.some(
+          (part) =>
+            !shipmentAssignments.some((link) => link.shipmentId === part.shipmentId) && !part.bill,
+        );
+      if (disputed) {
+        row.status = 'review';
+        row.reason =
+          'Reconcile the shipment quantities and Tally vouchers before using this stock deduction.';
+      } else {
+        row.remainingBaseUnits = outstandingUnits;
+        row.status = billedQuantity === order.quantity ? 'matched' : 'unmatched';
+        if (billedQuantity === order.quantity)
+          row.reason = 'Every shipment has a verified Tally bill.';
+        else if (outstandingUnits === 0)
+          row.reason = 'No shipment has an outstanding stock reservation.';
+        else
+          row.reason = billedQuantity
+            ? 'Some shipments still need a Tally bill.'
+            : 'No corresponding sales bill found for these shipments.';
+      }
+    }
     for (const target of voucherOrders) {
       const { order, row, item } = target;
+      const shipmentAssignments = assignmentsByShipmentOrder.get(order.orderItemId) ?? [];
+      const releaseDetails = (link: BillingLink) => {
+        const original = billsById.get(link.billId);
+        return {
+          manualBillId: link.billId,
+          linkToken: fingerprint(link),
+          ...(original && { manualBillNumber: original.number, manualBillDate: original.date }),
+        };
+      };
+      const orphaned = shipmentAssignments.filter(
+        (link) =>
+          link.companyId === scope.companyId &&
+          !order.shipments?.some((p) => p.shipmentId === link.shipmentId),
+      );
+      if (orphaned.length)
+        row.unverifiedShipmentLinks = orphaned.map((link) => ({
+          shipmentId: link.shipmentId!,
+          ...releaseDetails(link),
+        }));
+      if (order.shipments?.length) {
+        row.shipments = order.shipments.map(
+          ({ shipmentId, quantity, invoiceNumber, marketplaceStatus }) => {
+            const prior = shipmentAssignments.find(
+              (link) => link.companyId === scope.companyId && link.shipmentId === shipmentId,
+            );
+            return {
+              shipmentId,
+              quantity,
+              invoiceNumber,
+              marketplaceStatus,
+              bill: null,
+              ...(prior && releaseDetails(prior)),
+            };
+          },
+        );
+      }
       if (evidence.uncheckedVoucherOrders?.has(order.orderItemId)) continue;
       const prior = assigned.get(order.orderItemId);
       const restoring = prior?.companyId === scope.companyId && isInspectedBillLink(prior);
@@ -741,11 +1151,15 @@ export function matchBills(
         row.status = 'review';
         row.reason = 'The stock mapping for this confirmed voucher changed. Review the assignment.';
       }
-      const selections = lookup?.orderItemId === order.orderItemId ? selectedBills : [];
+      const selections =
+        lookup?.orderItemId === order.orderItemId && !lookup.shipmentId ? selectedBills : [];
       const inspectedBills = new Set(selections);
       const savedBill = restoring && billsById.get(prior.billId);
       if (savedBill) inspectedBills.add(savedBill);
-      const matchedBill = target.inspectMatchingBill && row.bill && billsById.get(row.bill.id);
+      const matchedBill =
+        (target.inspectMatchingBill || order.shipments?.length) &&
+        row.bill &&
+        billsById.get(row.bill.id);
       if (matchedBill) inspectedBills.add(matchedBill);
       for (const bill of inspectedBills) {
         const selected = selections.includes(bill);
@@ -777,7 +1191,7 @@ export function matchBills(
           row.bill = result.bill;
         }
         if (selected) {
-          if (prior || row.status === 'matched') {
+          if (prior || shipmentAssignments.length || row.status === 'matched') {
             delete result.link;
             result.reason = 'This order already has a bill assignment.';
           }
@@ -789,11 +1203,25 @@ export function matchBills(
         row.candidates = [];
         links.delete(order.orderItemId);
       }
+      if (!order.shipments?.length) {
+        if (shipmentAssignments.length) {
+          row.status = 'review';
+          row.reason =
+            'Refresh the split shipment details before verifying these bill assignments.';
+          row.bill = null;
+          row.canFindBill = false;
+          row.candidates = [];
+          links.delete(order.orderItemId);
+        }
+        continue;
+      }
+      reconcileShipmentBills(target, prior, shipmentAssignments);
     }
   }
   const company = state.companies.find((c) => c.id === scope.companyId);
   const stock = [...stockItems.values()].map(({ item, rows: itemRows }) => {
     const total = itemRows.reduce((sum, row) => {
+      if (row.shipments) return sum + (row.remainingBaseUnits ?? NaN);
       if (row.status === 'matched') return sum;
       const order = requestedOrders.get(row.orderItemId)!;
       if (isVerifiedCancellation(order)) return sum;

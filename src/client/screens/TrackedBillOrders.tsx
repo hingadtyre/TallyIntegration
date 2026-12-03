@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import type {
   BilledOrderItem,
+  ShipmentLinkTarget,
   BillingFulfilment,
   TrackedBillHistory,
   TrackedBillOrder,
@@ -8,6 +9,7 @@ import type {
 import { errorMessage, RequestError, requestJson } from '../api.js';
 import { CheckTime, Icon } from '../components.js';
 import { formatIndiaDay } from '../format.js';
+import { BillingShipments } from './BillingShipments.js';
 import type { BillTarget } from './FindTallyBill.js';
 import {
   BillingOrderStatus,
@@ -37,7 +39,7 @@ export interface TrackedBillScope {
   headingRef?: Ref<HTMLHeadingElement>;
   onTrackingDateChanged?: (from: string) => void;
   onFind: (order: BillTarget, trigger: HTMLButtonElement) => void;
-  onRelease: (order: TrackedBillOrder) => void;
+  onRelease: (order: TrackedBillOrder, shipment?: ShipmentLinkTarget) => void;
   onReceive?: (order: TrackedBillOrder) => void;
   renderDateEditor?: (from: string, disabled: boolean) => ReactNode;
   renderMapping?: (order: TrackedBillOrder, disabled: boolean) => ReactNode;
@@ -99,6 +101,18 @@ function useTrackedBillHistory(
               reason: 'Bill check incomplete.',
               canFindBill: false,
               reserved: undefined,
+              unverifiedShipmentLinks: order.unverifiedShipmentLinks?.map((link) => ({
+                ...link,
+                linkToken: undefined,
+              })),
+              billedQuantity: undefined,
+              remainingBaseUnits: undefined,
+              shipments: order.shipments?.map((shipment) => ({
+                ...shipment,
+                bill: null,
+                method: undefined,
+                linkToken: undefined,
+              })),
               returnReceipt: undefined,
               mapping: undefined,
               linkToken: undefined,
@@ -190,9 +204,12 @@ function emptyResultMessage(filter: OrderFilter, search: string, partial: boolea
 }
 
 function matchesSearch(order: TrackedBillOrder, bill: BilledOrderItem | undefined, search: string) {
-  return [order.orderId, order.orderItemId, bill?.bill.number ?? order.manualBillNumber].some(
-    (value) => value?.toLowerCase().includes(search),
-  );
+  return [
+    order.orderId,
+    order.orderItemId,
+    bill?.bill.number ?? order.manualBillNumber,
+    ...(order.shipments ?? []).flatMap((s) => [s.shipmentId, s.bill?.number, s.manualBillNumber]),
+  ].some((value) => value?.toLowerCase().includes(search));
 }
 
 export function TrackedBillOrders({
@@ -220,16 +237,19 @@ export function TrackedBillOrders({
   const locked = busy || !!current?.retrying;
   const orders = current?.history?.orders;
   const billed = current?.history?.billed;
-  const matches = useMemo(() => new Map(billed?.map((row) => [row.orderItemId, row])), [billed]);
+  const matches = useMemo(
+    () => new Map(billed?.filter((row) => !row.shipmentId).map((row) => [row.orderItemId, row])),
+    [billed],
+  );
   const search = query.trim().toLowerCase();
   const visibleOrders = useMemo(
     () =>
       orders?.filter((order) => {
-        const bill = matches.get(order.orderItemId)?.bill;
-        if (filter === 'billed' && !bill) return false;
+        const fullyBilled = !!matches.get(order.orderItemId) || order.status === 'matched';
+        if (filter === 'billed' && !fullyBilled) return false;
         if (
           filter === 'unresolved' &&
-          (bill || ['cancelled', 'received', 'accounted'].includes(order.status))
+          (fullyBilled || ['cancelled', 'received', 'accounted'].includes(order.status))
         )
           return false;
         return !search || matchesSearch(order, matches.get(order.orderItemId), search);
@@ -463,7 +483,20 @@ function TrackedOrderRow({
         {order.savedOnly && <small>Saved order item · unseen in this check</small>}
       </td>
       <td data-label="Billing status">
-        <strong>{match ? 'Billed' : statusLabel[order.status]}</strong>
+        <strong>
+          {match
+            ? 'Billed'
+            : order.status !== 'review' &&
+                order.billedQuantity &&
+                order.billedQuantity < (order.quantity ?? 0)
+              ? 'Partially billed'
+              : statusLabel[order.status]}
+        </strong>
+        <BillingShipments
+          order={order}
+          disabled={locked}
+          onRelease={(shipment) => scope.onRelease(order, shipment)}
+        />
         {match && (
           <>
             <small>

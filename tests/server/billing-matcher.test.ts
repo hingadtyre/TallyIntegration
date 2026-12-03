@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FlipkartBillingOrder } from '../../src/adapters/flipkart-billing.js';
+import { summarizeShipments } from '../../src/adapters/flipkart-billing.js';
 import type { TallySalesBill } from '../../src/adapters/tally.js';
 import type { BillingRule } from '../../src/shared/billing-contracts.js';
 import {
@@ -75,6 +76,353 @@ function fixture() {
     },
   };
 }
+
+function splitFixture() {
+  const f = fixture();
+  const shipments = [
+    { shipmentId: 'ship-a', quantity: 1, invoiceNumber: 'FK-A', marketplaceStatus: 'PACKED' },
+    { shipmentId: 'ship-b', quantity: 1, invoiceNumber: 'FK-B', marketplaceStatus: 'SHIPPED' },
+  ];
+  Object.assign(f.order, { quantity: 2, shipments, invoiceNumber: null });
+  const bills = shipments.map((part) => ({
+    ...f.bill,
+    externalId: 'v-' + part.shipmentId,
+    number: 'SALE-' + part.shipmentId,
+    reference: part.invoiceNumber,
+  }));
+  const find = (bill: TallySalesBill, shipmentId?: string, available = bills) =>
+    matchBills(
+      f.scope,
+      f.rule,
+      { orders: [f.order], bills: available },
+      f.saved,
+      f.state,
+      f.catalogue.listings,
+      { orderItemId: f.order.orderItemId, billNumber: bill.number, shipmentId },
+    ).voucherMatches[0];
+  return { ...f, shipments, bills, findPart: find };
+}
+
+test('split shipments require their own verified invoice for automatic allocation and release only covered units', () => {
+  const f = splitFixture();
+  f.rule.reference = 'invoiceNumber';
+  const partial = f.match([f.order], [f.bills[0]]);
+  assert.deepEqual(
+    partial.rows[0].shipments?.map((part) => part.bill?.id),
+    ['v-ship-a', undefined],
+  );
+  assert.equal(partial.rows[0].billedQuantity, 1);
+  assert.equal(partial.rows[0].remainingBaseUnits, 1);
+  assert.equal(partial.stock[0].unmatchedUnits, 1);
+  const complete = f.match([f.order], f.bills);
+  assert.equal(complete.rows[0].status, 'matched');
+  assert.equal(complete.rows[0].bill, null);
+  assert.equal(complete.rows[0].billedQuantity, 2);
+  assert.equal(complete.stock[0].unmatchedUnits, 0);
+  const duplicate = { ...f.bills[0], externalId: 'collision' };
+  const disputed = f.match([f.order], [...f.bills, duplicate]);
+  assert.equal(disputed.rows[0].status, 'review');
+  assert.equal(disputed.rows[0].shipments?.[0].bill, null);
+  assert.equal(disputed.stock[0].unmatchedUnits, null);
+});
+
+test('seller can confirm separate vouchers that carry only a common order reference, then recheck or release one', () => {
+  const f = splitFixture();
+  for (const bill of f.bills) bill.reference = f.order.orderId;
+  const first = f.match([f.order], f.bills);
+  assert.equal(first.rows[0].billedQuantity, 0);
+  assert.equal(first.rows[0].canFindBill, true);
+  assert.equal(first.stock[0].unmatchedUnits, null);
+  assert.equal(f.findPart(f.bills[0]).link, undefined);
+  for (const [index, bill] of f.bills.entries()) {
+    const result = f.findPart(bill, f.shipments[index].shipmentId);
+    assert.ok(result.link, result.reason ?? undefined);
+    f.saved.links.push(storeReviewedBillLink(result.link, String(index)));
+    assert.equal(f.findPart(bill, f.shipments[1 - index].shipmentId).link, undefined);
+  }
+  const full = f.match([f.order], f.bills).rows[0];
+  assert.equal(full.status, 'matched');
+  assert.deepEqual(
+    full.shipments?.map((part) => part.method),
+    ['seller-confirmed', 'seller-confirmed'],
+  );
+  f.bills[1].narration = 'Amended voucher';
+  assert.equal(f.match([f.order], f.bills).rows[0].billedQuantity, 1);
+  f.saved.links.pop();
+  const released = f.match([f.order], [f.bills[0]]).rows[0];
+  assert.equal(released.status, 'unmatched');
+  assert.equal(released.remainingBaseUnits, 1);
+});
+
+test('one combined voucher covers a verified split once and cannot coexist with a separate allocation', () => {
+  const f = splitFixture();
+  const combined = { ...f.bill, lines: [{ ...f.bill.lines[0], quantity: 2 }] };
+  const whole = f.match([f.order], [combined]);
+  assert.equal(whole.rows[0].bill?.id, combined.externalId);
+  assert.equal(whole.rows[0].remainingBaseUnits, 0);
+  assert.equal(whole.rows[0].billedQuantity, 2);
+  assert.equal(f.match([f.order], [combined, f.bills[0]]).rows[0].status, 'review');
+  const single = f.findPart(f.bills[0], 'ship-a', [f.bills[0]]);
+  assert.ok(single.link);
+  f.saved.links.push(storeReviewedBillLink(single.link, 'one'));
+  assert.equal(f.findPart(combined, undefined, [combined, f.bills[0]]).link, undefined);
+  const conflict = f.match([f.order], [combined, f.bills[0]]).rows[0];
+  assert.equal(conflict.status, 'review');
+  assert.equal(conflict.remainingBaseUnits, undefined);
+});
+
+test('a shipment invoice and a competing order cannot both take the same voucher deduction', () => {
+  const f = splitFixture();
+  f.rule.reference = 'invoiceNumber';
+  const other: FlipkartBillingOrder = {
+    ...f.order,
+    orderId: 'other-order',
+    orderItemId: 'other-line',
+    quantity: 1,
+    shipments: undefined,
+    invoiceNumber: f.shipments[0].invoiceNumber,
+  };
+  for (const orders of [
+    [f.order, other],
+    [other, f.order],
+  ]) {
+    const result = f.match(orders, [f.bills[0]]);
+    assert.equal(result.rows.find((row) => row.orderItemId === other.orderItemId)?.bill, null);
+    assert.equal(
+      result.rows.find((row) => row.orderItemId === f.order.orderItemId)?.billedQuantity,
+      0,
+    );
+  }
+  other.invoiceNumber = null;
+  other.invoiceLookup = 'failed';
+  assert.equal(
+    f
+      .match([f.order, other], [f.bills[0]])
+      .rows.find((row) => row.orderItemId === f.order.orderItemId)?.billedQuantity,
+    0,
+  );
+});
+
+test('split stock progress follows each leg’s billing and cancellation evidence and keeps a stale assignment releasable', () => {
+  const f = splitFixture();
+  f.rule.reference = 'invoiceNumber';
+  f.state.listings[0].packSize = 2;
+  for (const bill of f.bills) bill.lines = [{ ...bill.lines[0], quantity: 2 }];
+  assert.equal(f.match([f.order], [f.bills[0]]).rows[0].remainingBaseUnits, 2);
+  Object.assign(f.order.shipments![1], {
+    stockDisposition: 'cancelled',
+    marketplaceStatus: 'CANCELLED',
+  });
+  const mixed = f.match([f.order], [f.bills[0]]).rows[0];
+  assert.equal(mixed.billedQuantity, 1);
+  assert.equal(mixed.remainingBaseUnits, 0);
+  assert.equal(f.match([f.order], f.bills).rows[0].shipments?.[1].bill, null);
+  const confirmed = f.findPart(f.bills[1], 'ship-b');
+  assert.ok(confirmed.link);
+  f.saved.links.push(storeReviewedBillLink(confirmed.link, 'confirmed'));
+  const restored = f.match([f.order], f.bills).rows[0];
+  assert.equal(restored.billedQuantity, 2);
+  assert.ok(restored.shipments?.[1].linkToken);
+  const noSplit = { ...f.order, quantity: 1, shipments: undefined };
+  const stale = f.match([noSplit], f.bills).rows[0];
+  assert.equal(stale.status, 'review');
+  assert.equal(stale.unverifiedShipmentLinks?.[0].shipmentId, 'ship-b');
+  assert.equal(stale.unverifiedShipmentLinks?.[0].linkToken, restored.shipments?.[1].linkToken);
+});
+
+test('a combined bill keeps the strictest shipment reference and identity checks', () => {
+  const f = splitFixture();
+  Object.assign(f.order.shipments![0], {
+    marketplaceStatus: 'APPROVED',
+    preDispatchWithoutCourierReturn: true,
+  });
+  Object.assign(f.order.shipments![1], {
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true,
+  });
+  f.order.stockDispatchObserved = true;
+  const combined = { ...f.bill, lines: [{ ...f.bill.lines[0], quantity: 2 }] };
+  assert.equal(f.match([f.order], [combined]).rows[0].bill, null);
+  assert.ok(f.findPart(combined, undefined, [combined]).link);
+  f.rule.reference = 'orderItemId';
+  combined.reference = f.order.orderItemId;
+  assert.equal(f.match([f.order], [combined]).rows[0].bill?.id, combined.externalId);
+  f.order.shipments![1].quantity = 2;
+  assert.equal(f.findPart(combined, undefined, [combined]).link, undefined);
+});
+
+test('a combined voucher checks each shipment when Flipkart reports different qualifying statuses', () => {
+  for (const field of ['reference', 'number', 'narration'] as const) {
+    for (const reference of ['orderItemId', 'invoiceNumber', 'orderId'] as const) {
+      const f = splitFixture();
+      Object.assign(f.rule, { field, reference });
+      const parts = f.shipments.map((part, index) => ({
+        ...part,
+        invoiceNumber: 'COMMON-INVOICE',
+        ...(index === 0
+          ? { marketplaceStatus: 'APPROVED', preDispatchWithoutCourierReturn: true as const }
+          : {
+              stockDisposition: 'uncertain' as const,
+              eligibilityUnverified: true as const,
+              postDispatchWithoutCourierReturn: true as const,
+              stockDispatchObserved: true as const,
+            }),
+      }));
+      const order = summarizeShipments(f.order, parts);
+      const bill = { ...f.bill, lines: [{ ...f.bill.lines[0], quantity: 2 }] };
+      bill[field] = field === 'narration' ? 'Sale ' + order[reference] + '.' : order[reference]!;
+      const row = f.match([order], [bill]).rows[0];
+      assert.equal(row.bill?.id, reference === 'orderId' ? undefined : bill.externalId);
+      assert.equal(row.remainingBaseUnits, reference === 'orderId' ? undefined : 0);
+      const stale = summarizeShipments(order, [
+        { ...parts[0], stockDisposition: 'cancelled', marketplaceStatus: 'CANCELLED' },
+        parts[1],
+      ]);
+      const disputed = matchBills(
+        f.scope,
+        f.rule,
+        {
+          orders: [order],
+          bills: [bill],
+          knownOrders: [{ accountId: f.scope.accountId, order: stale }],
+        },
+        f.saved,
+        f.state,
+        f.catalogue.listings,
+      );
+      assert.equal(disputed.rows[0].bill, null);
+    }
+  }
+});
+
+test('a disputed voucher cannot make a second voucher appear unique for an ordinary order', () => {
+  const f = splitFixture();
+  f.rule.reference = 'orderItemId';
+  const single = {
+    ...f.order,
+    orderId: 'OTHER',
+    orderItemId: 'OTHER-ITEM',
+    quantity: 1,
+    shipments: undefined,
+  };
+  const valid = { ...f.bill, reference: single.orderItemId };
+  const disputed = { ...valid, externalId: 'second', narration: f.shipments[0].invoiceNumber };
+  const row = f
+    .match([single, f.order], [valid, disputed])
+    .rows.find((r) => r.orderItemId === single.orderItemId)!;
+  assert.equal(row.bill, null);
+  assert.equal(row.status, 'review');
+});
+
+test('a voucher naming only a split shipment leaves an unrelated sale unbilled', () => {
+  const f = splitFixture();
+  f.rule.reference = 'invoiceNumber';
+  const single = {
+    ...f.order,
+    orderId: 'OTHER',
+    orderItemId: 'OTHER-ITEM',
+    invoiceNumber: 'OTHER-INVOICE',
+    quantity: 1,
+    shipments: undefined,
+  };
+  const result = f.match([single, f.order], [f.bills[0]]);
+  assert.equal(result.rows.find((r) => r.orderItemId === single.orderItemId)?.status, 'unmatched');
+  assert.equal(result.rows.find((r) => r.orderItemId === f.order.orderItemId)?.billedQuantity, 1);
+  assert.equal(result.stock[0].unmatchedUnits, 2);
+});
+
+test('only the configured field and an exact, freshly verified shipment invoice can assign a partial voucher', () => {
+  for (const field of ['reference', 'number', 'narration'] as const) {
+    const f = splitFixture();
+    Object.assign(f.rule, { field, reference: 'invoiceNumber' });
+    const bill = { ...f.bills[0], reference: '', narration: '', number: 'SALE' };
+    const invoice = f.shipments[0].invoiceNumber;
+    const check = () => f.match([f.order], [bill]).rows[0].billedQuantity;
+    bill[field] = field === 'narration' ? 'Sale ' + invoice + '.' : invoice;
+    assert.equal(check(), 1);
+    Object.assign(f.shipments[0], { invoiceLookup: 'failed' });
+    assert.equal(check(), 0);
+    delete f.order.shipments![0].invoiceLookup;
+    bill[field] = invoice + '-9';
+    assert.equal(check(), 0);
+    bill[field] = invoice;
+    f.shipments[1].invoiceNumber = invoice;
+    assert.equal(check(), 0);
+  }
+});
+
+test('a terminal shipment rechecks only its own prior automatic voucher and stock reversal', () => {
+  const f = splitFixture();
+  f.rule.reference = 'invoiceNumber';
+  Object.assign(f.shipments[0], {
+    marketplaceStatus: 'RETURNED',
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    stockDispatchObserved: true,
+    stockReturnObserved: true,
+    stockReturnVerified: true,
+  });
+  const order = summarizeShipments(f.order, f.shipments);
+  const run = (overrides: Partial<BillingEvidence> = {}) =>
+    matchBills(
+      f.scope,
+      f.rule,
+      { orders: [order], bills: [f.bills[0]], ...overrides },
+      f.saved,
+      f.state,
+      f.catalogue.listings,
+    ).rows[0];
+  const earlier = (shipmentId: string, billId: string) =>
+    new Map([[order.orderItemId, new Map([[shipmentId, billId]])]]);
+  assert.equal(run().billedQuantity, 0);
+  assert.equal(
+    run({ previouslyMatchedShipments: earlier('ship-b', f.bills[0].externalId) }).billedQuantity,
+    0,
+  );
+  assert.equal(
+    run({ previouslyMatchedShipments: earlier('ship-a', 'different-voucher') }).billedQuantity,
+    0,
+  );
+  const previouslyMatchedShipments = earlier('ship-a', f.bills[0].externalId);
+  assert.equal(run({ previouslyMatchedShipments }).billedQuantity, 1);
+  f.bills[0].reference = 'changed-invoice';
+  assert.equal(run({ previouslyMatchedShipments }).billedQuantity, 0);
+  const accountedShipments = new Map([[order.orderItemId, new Set(['ship-a', 'ship-b'])]]);
+  const reversed = run({ bills: [], accountedShipments });
+  assert.equal(reversed.billedQuantity, 0);
+  assert.equal(reversed.remainingBaseUnits, 1);
+  f.bills[0].reference = f.shipments[0].invoiceNumber;
+  assert.equal(run({ accountedShipments }).remainingBaseUnits, undefined);
+});
+
+test('an Approved shipment confirmed on a shared order reference keeps its bill when its first invoice arrives', () => {
+  const f = splitFixture();
+  const ship = f.order.shipments![0];
+  ship.invoiceNumber = null;
+  ship.marketplaceStatus = 'APPROVED';
+  f.bills[0].reference = f.order.orderId;
+  const inspected = f.findPart(f.bills[0], ship.shipmentId);
+  assert.ok(inspected.link, inspected.reason ?? undefined);
+  f.saved.links.push(storeReviewedBillLink(inspected.link, 'approved'));
+  ship.invoiceNumber = 'FIRST-INVOICE';
+  assert.equal(f.match([f.order], f.bills).rows[0].shipments?.[0].bill?.id, f.bills[0].externalId);
+  const competitor = { ...f.bills[0], externalId: 'other', reference: ship.invoiceNumber };
+  assert.equal(f.match([f.order], [...f.bills, competitor]).rows[0].shipments?.[0].bill, null);
+});
+
+test('a recorded single shipment with a different identity cannot authorize a combined voucher', () => {
+  const f = splitFixture();
+  const single = { ...f.order, shipments: undefined, stockShipmentId: 'unrelated-shipment' };
+  const combined = { ...f.bill, lines: [{ ...f.bill.lines[0], quantity: f.order.quantity }] };
+  const checked = f.find(
+    combined.number,
+    [{ accountId: f.scope.accountId, order: single }],
+    [combined],
+  );
+  assert.equal(checked.rows[0].bill, null);
+  assert.equal(checked.rows[0].remainingBaseUnits, undefined);
+  assert.equal(checked.voucherMatches[0]?.link, undefined);
+});
 
 test('stock preview deducts an unbilled order across purchases and releases it after matching the bill', () => {
   const f = fixture();

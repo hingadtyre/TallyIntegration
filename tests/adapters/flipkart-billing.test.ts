@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   FlipkartBillingClient,
   FlipkartBillingError,
+  shipmentEvidence,
+  summarizeShipments,
 } from '../../src/adapters/flipkart-billing.js';
 import {
   hasUnverifiedCourierReturn,
@@ -35,6 +37,155 @@ const shipment = {
 };
 const empty = () => Response.json({ hasMore: false, shipments: [] });
 const searchable = ['PICKUP_COMPLETE', 'SHIPPED', 'DELIVERED'];
+
+test('summarizing verified shipment components preserves a child identity conflict and input order', () => {
+  const identity = { ...baseItem, invoiceNumber: null, locationId: shipment.locationId };
+  const first = shipmentEvidence({ ...identity, quantity: 1, stockDisposition: 'cancelled' }, 'a');
+  const disputed = { ...first, shipmentId: 'b', stockIdentityConflict: true as const };
+  const parts = [disputed, first];
+  const result = summarizeShipments(identity, parts);
+  assert.equal(result.quantity, 2);
+  assert.equal(result.stockIdentityConflict, true);
+  assert.equal(result.stockDisposition, 'uncertain');
+  assert.equal(result.eligibilityUnverified, true);
+  assert.deepEqual(
+    result.shipments?.map((part) => part.shipmentId),
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    parts.map((part) => part.shipmentId),
+    ['b', 'a'],
+  );
+});
+
+test('split quantities agree with the order item and each distinct shipment keeps its own invoice', async () => {
+  const unit = { ...baseItem, quantity: 1 };
+  const first = { ...shipment, shipmentId: 'first', orderItems: [unit] };
+  const second = { ...first, shipmentId: 'second' };
+  let confirmedQuantity = 2;
+  let secondLocation = shipment.locationId;
+  let exactReads = 0;
+  const client = new FlipkartBillingClient({
+    request: async (input, options) => {
+      const url = new URL(String(input));
+      const parts = [first, { ...second, locationId: secondLocation }];
+      if (url.pathname === '/sellers/v2/orders/') {
+        assert.equal(url.searchParams.get('orderItemIds'), baseItem.orderItemId);
+        exactReads++;
+        // The v2 timestamp can differ from both identical v3 shipment timestamps.
+        return Response.json({
+          orderItems: [{ ...baseItem, orderDate: to, quantity: confirmedQuantity }],
+        });
+      }
+      if (url.pathname === '/sellers/v3/shipments') return Response.json({ shipments: parts });
+      if (url.pathname.endsWith('/invoices'))
+        return Response.json({
+          invoices: parts.map(({ shipmentId }) => ({
+            shipmentId,
+            invoiceNumber: 'INV-' + shipmentId,
+            orderItems: [unit],
+          })),
+        });
+      const { filter } = JSON.parse(String(options?.body));
+      if (filter.shipmentTypes[0] !== 'NORMAL' || filter.type !== 'preDispatch' || filter.hold)
+        return empty();
+      return Response.json({ hasMore: false, shipments: [...parts, first] });
+    },
+  });
+  for (const read of [
+    () => client.readFulfilmentOrders(token, from, to, 'standard', true),
+    () => client.readStockOrders(token, from, to, true),
+    () => client.readOrders(token, from, to, true),
+    () => client.readOrders(token, from, to, true, true),
+  ]) {
+    const rows = await read();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].quantity, 2);
+    assert.equal(rows[0].invoiceNumber, null);
+    assert.deepEqual(
+      rows[0].shipments?.map(({ shipmentId, quantity, invoiceNumber }) => [
+        shipmentId,
+        quantity,
+        invoiceNumber,
+      ]),
+      [
+        ['first', 1, 'INV-first'],
+        ['second', 1, 'INV-second'],
+      ],
+    );
+  }
+  const details = await client.readExactOrder(token, baseItem.orderId);
+  assert.deepEqual(
+    details.items.map(({ shipmentId, quantity }) => [shipmentId, quantity]),
+    [
+      ['first', 1],
+      ['second', 1],
+    ],
+  );
+  assert.equal(exactReads, 5);
+  for (const group of ['smart', 'fbf', 'selfShip', 'express'] as const)
+    assert.deepEqual(await client.readFulfilmentOrders(token, from, to, group), []);
+  assert.equal(exactReads, 5);
+  confirmedQuantity = 1;
+  await assert.rejects(client.readStockOrders(token, from, to), FlipkartBillingError);
+  await assert.rejects(client.readExactOrder(token, baseItem.orderId), FlipkartBillingError);
+  confirmedQuantity = 2;
+  secondLocation = 'different-pickup';
+  await assert.rejects(client.readStockOrders(token, from, to), FlipkartBillingError);
+  await assert.rejects(client.readExactOrder(token, baseItem.orderId), FlipkartBillingError);
+});
+
+test('split verification refuses a missing or contradictory canonical item and preserves a mixed lifecycle', async () => {
+  const cancelled = { ...baseItem, quantity: 1, status: 'CANCELLED', cancellationDate: to };
+  const sent = { ...baseItem, quantity: 2, status: 'SHIPPED' };
+  const canonical = { ...baseItem, quantity: 3 };
+  let checked: unknown = { orderItems: [canonical] };
+  const client = new FlipkartBillingClient({
+    request: async (input, options) => {
+      if (String(input).includes('/v2/orders/')) return Response.json(checked);
+      const { filter } = JSON.parse(String(options?.body));
+      if (filter.shipmentTypes[0] !== 'NORMAL') return empty();
+      const status = filter.states[0];
+      let item;
+      if (status === 'SHIPPED') item = sent;
+      else if (filter.cancellationType === 'buyerCancellation') item = cancelled;
+      else return empty();
+      return Response.json({
+        hasMore: false,
+        shipments: [{ ...shipment, shipmentId: 'shipment-' + item.status, orderItems: [item] }],
+      });
+    },
+  });
+  const read = () => client.readStockOrders(token, from, to);
+  const [order] = await read();
+  assert.equal(order.quantity, 3);
+  assert.equal(order.stockDisposition, 'uncertain');
+  assert.equal(order.marketplaceStatus, undefined);
+  assert.equal(order.stockShipmentId, undefined);
+  assert.deepEqual(
+    order.shipments?.map((part) => [part.marketplaceStatus, part.quantity, part.stockDisposition]),
+    [
+      ['CANCELLED', 1, 'cancelled'],
+      ['SHIPPED', 2, undefined],
+    ],
+  );
+  for (const invalid of [
+    {},
+    { orderItems: [] },
+    { orderItems: [canonical, canonical] },
+    ...[
+      { orderId: 'different' },
+      { orderItemId: 'different' },
+      { sku: 'different' },
+      { listingId: 'different' },
+      { serviceProfile: 'FBF' },
+      { quantity: 4 },
+    ].map((fields) => ({ orderItems: [{ ...canonical, ...fields }] })),
+  ]) {
+    checked = invalid;
+    await assert.rejects(read(), /incomplete or inconsistent/);
+  }
+});
 
 test('the retrospective preview keeps verified cancellations and returns and rejects held or replacement lines for billing', async () => {
   const client = new FlipkartBillingClient({
@@ -392,6 +543,35 @@ test('a foreign row must have a known membership and a consistent order identity
   }
 });
 
+test('an unclassified row and a confirmed foreign row cannot count as a Smart order across pages', async () => {
+  for (const foreignFirst of [false, true]) {
+    const page = (foreign: boolean, hasMore: boolean) =>
+      Response.json({
+        hasMore,
+        nextPageUrl: '?next_token=scope',
+        shipments: [
+          {
+            ...shipment,
+            orderItems: [{ ...baseItem, serviceProfile: foreign ? 'Seller_Fulfilment' : null }],
+          },
+        ],
+      });
+    const client = new FlipkartBillingClient({
+      request: async (input, options) => {
+        if (String(input).includes('next_token=')) return page(!foreignFirst, false);
+        const { filter } = JSON.parse(String(options?.body));
+        return filter.shipmentTypes[0] === 'NORMAL' && filter.type === 'preDispatch' && !filter.hold
+          ? page(foreignFirst, true)
+          : empty();
+      },
+    });
+    await assert.rejects(
+      client.readFulfilmentOrders(token, from, to, 'smart'),
+      /incomplete or inconsistent/,
+    );
+  }
+});
+
 test('bill inspection evidence is absent on a shipped line with an additional exception or a contradictory duplicate', async () => {
   const clean = { ...baseItem, status: 'SHIPPED', courierReturn: null };
   const found = (items: Record<string, unknown>[], hold = false) => ({
@@ -550,7 +730,7 @@ test('exact order and pickup diagnostics return bounded, read-only evidence from
   assert.equal(urls.length, 1);
   for (const bad of [
     { shipments: [{ ...shipment, orderItems: [{ ...baseItem, orderId: 'other' }] }] },
-    { shipments: [shipment, shipment] },
+    { shipments: [shipment, { ...shipment, orderItems: [{ ...baseItem, quantity: 3 }] }] },
     { shipments: [{ ...shipment, orderItems: [{ ...baseItem, quantity: 0 }] }] },
     { shipments: null },
   ]) {

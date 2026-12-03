@@ -121,7 +121,7 @@ A quantity prepared for review before publication to a marketplace. A manual pro
 An attempt to send a proposed stock quantity to a marketplace. A sent request and a confirmed marketplace update are distinct outcomes.
 
 **Order-to-bill match**:
-Evidence that a Flipkart order item was billed through the selected Tally company and sales ledger for its mapped item and units. An approved order can already have a Tally bill while it awaits packing or pickup. A ledger entry identifies a possible sales channel. A matching order reference or explicit seller confirmation links the bill to the order item.
+Evidence that a Flipkart order item was billed through the selected Tally company and sales ledger for its mapped item and units. An approved order can already have a Tally bill while it awaits packing or pickup. A ledger entry identifies a possible sales channel. A matching reference or explicit seller confirmation links a qualifying bill to the whole order item or to one verified shipment of that item.
 
 **Unbilled stock reservation**:
 The units of a **Tally stock item** committed to a verified order while its stock deduction is outstanding. Releasing the reservation removes that commitment from shared availability and leaves the recorded Tally balance untouched.

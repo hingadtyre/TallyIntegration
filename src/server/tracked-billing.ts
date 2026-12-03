@@ -23,6 +23,7 @@ import {
   fingerprint,
   isInspectedBillLink,
   saleDay,
+  shipmentOrder,
   type BillingScope,
 } from './billing-matcher.js';
 import { sampleBills, sampleOrderDate } from './billing-sample.js';
@@ -453,7 +454,15 @@ export class TrackedBillingService {
           observations
             .filter(({ order }) => {
               const current = reconciled.get(order.orderItemId);
-              return current?.invoiceLookup === 'failed' && isBillEligible(current);
+              return (
+                current &&
+                ((current.invoiceLookup === 'failed' && isBillEligible(current)) ||
+                  current.shipments?.some(
+                    (part) =>
+                      part.invoiceLookup === 'failed' &&
+                      isBillEligible(shipmentOrder(current, part)),
+                  ))
+              );
             })
             .map(({ group }) => group),
         );

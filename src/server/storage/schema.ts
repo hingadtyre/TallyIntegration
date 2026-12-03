@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 21;
+export const CURRENT_SCHEMA_VERSION = 22;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -22,7 +22,8 @@ export function createSchema(
     | 18
     | 19
     | 20
-    | 21 = CURRENT_SCHEMA_VERSION,
+    | 21
+    | 22 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -124,7 +125,7 @@ export function createSchema(
   // historical identifiers, so deleting a record must not delete its history.
   createMarketplaceSchema(database);
   createPackSchema(database);
-  createBillingSchema(database);
+  createBillingSchema(database, version >= 22);
   createStockCoverageSchema(database);
   if (version >= 7) upgradeOrderSyncSchema(database);
   if (version >= 8) addCompanyStockIssue(database);
@@ -343,7 +344,7 @@ export function createStockCoverageSchema(database: DatabaseSync): void {
   `);
 }
 
-export function createBillingSchema(database: DatabaseSync): void {
+export function createBillingSchema(database: DatabaseSync, shipmentLinks = false): void {
   database.exec(`
     CREATE TABLE billing_rules (
       company_id TEXT NOT NULL REFERENCES companies(id) DEFERRABLE INITIALLY DEFERRED,
@@ -354,6 +355,12 @@ export function createBillingSchema(database: DatabaseSync): void {
       reference TEXT NOT NULL CHECK (reference IN ('orderId','orderItemId','invoiceNumber')),
       PRIMARY KEY(company_id, account_id)
     ) STRICT;
+  `);
+  createBillingLinks(database, shipmentLinks);
+}
+
+function createBillingLinks(database: DatabaseSync, shipmentLinks: boolean): void {
+  database.exec(`
     CREATE TABLE billing_links (
       company_id TEXT NOT NULL,
       account_id TEXT NOT NULL,
@@ -362,10 +369,22 @@ export function createBillingSchema(database: DatabaseSync): void {
       item_id TEXT NOT NULL CHECK (length(trim(item_id)) > 0),
       ledger_id TEXT NOT NULL CHECK (length(trim(ledger_id)) > 0),
       fingerprint TEXT NOT NULL CHECK (length(trim(fingerprint)) > 0),
-      PRIMARY KEY(account_id, order_item_id),
+      ${shipmentLinks ? "shipment_id TEXT NOT NULL DEFAULT '' CHECK (shipment_id = '' OR length(trim(shipment_id)) > 0)," : ''}
+      PRIMARY KEY(account_id, order_item_id${shipmentLinks ? ', shipment_id' : ''}),
       UNIQUE(company_id, bill_id, item_id),
       FOREIGN KEY(company_id, account_id) REFERENCES billing_rules(company_id, account_id) DEFERRABLE INITIALLY DEFERRED
     ) STRICT;
+  `);
+}
+
+/** An empty shipment ID identifies a voucher for the entire order item. */
+export function upgradeBillingLinks(database: DatabaseSync): void {
+  database.exec('ALTER TABLE billing_links RENAME TO previous_billing_links');
+  createBillingLinks(database, true);
+  database.exec(`
+    INSERT INTO billing_links (company_id, account_id, order_item_id, bill_id, item_id, ledger_id, fingerprint)
+    SELECT company_id, account_id, order_item_id, bill_id, item_id, ledger_id, fingerprint FROM previous_billing_links;
+    DROP TABLE previous_billing_links;
   `);
 }
 

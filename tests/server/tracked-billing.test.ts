@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
   FlipkartBillingClient,
+  summarizeShipments,
   type FlipkartBillingOrder,
 } from '../../src/adapters/flipkart-billing.js';
 import type { TallySalesBill } from '../../src/adapters/tally.js';
@@ -17,8 +18,10 @@ import {
   type BillingFulfilment,
   type BillLookup,
   type BillingReport,
+  type BillingPreviewPeriod,
   type BillingWorkspace,
   type MarketplaceOrderLookup,
+  type OrderReference,
   type TrackedBillHistory,
 } from '../../src/shared/billing-contracts.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
@@ -101,7 +104,7 @@ function fixture(
   const bills: TallySalesBill[] = [];
   const sources: BillingSources = {
     orders: {
-      readOrders: async () => assert.fail('the short preview is not an expanded order source'),
+      readOrders: async () => structuredClone(orders.get('standard') ?? []),
       readStockOrders: async () => assert.fail('billing must not run a stock scan'),
       readFulfilmentOrders: async (token, from, to, group) => {
         calls.push({ group, from, to });
@@ -151,9 +154,9 @@ function fixture(
     lookup.command('/api/billing/' + path, { companyId, ...values }, accountId);
   const history = (values: Record<string, unknown> = {}) =>
     command('tracked-bills', values) as Promise<TrackedBillHistory>;
-  const preview = (reference: 'orderId' | 'orderItemId' = 'orderId') => {
+  const preview = (reference: OrderReference = 'orderId', days: BillingPreviewPeriod = 7) => {
     const previewSources: BillingSources = {
-      orders: { ...sources.orders, readOrders: async () => orders.get('standard') ?? [] },
+      orders: sources.orders,
       tally: () => ({
         ...sources.tally(''),
         listLedgers: async () => [{ externalId: 'ledger', name: 'Ledger' }],
@@ -168,7 +171,7 @@ function fixture(
         ledgerId: 'ledger',
         field: 'reference',
         reference,
-        days: 7,
+        days,
       },
       async () => accountId,
       () => {},
@@ -721,6 +724,272 @@ test('returns one sale across fulfilment groups and retains a changed identity f
   assert.equal((await f.history()).orders[0].status, 'review');
 });
 
+test('Flipkart split shipments automatically match posted Tally vouchers through recent previews and tracked billing', async (t) => {
+  const f = fixture(t);
+  const sale = f.sale('split-line', 'OD-2048');
+  const item = {
+    ...sale,
+    status: 'APPROVED',
+    serviceProfile: 'Seller_Fulfilment',
+    is_replacement: false,
+    courierReturn: false,
+  };
+  let omitFromFlipkart = false;
+  const shipments = ['first', 'second'].map((shipmentId) => ({
+    shipmentId,
+    locationId: sale.locationId,
+    hold: false,
+    shipmentType: 'NORMAL',
+    orderItems: [{ ...item }],
+  }));
+  f.sources.orders = new FlipkartBillingClient({
+    request: async (url, options) => {
+      const { pathname, searchParams } = new URL(String(url));
+      if (pathname === '/sellers/v2/orders/') {
+        assert.equal(searchParams.get('orderItemIds'), sale.orderItemId);
+        return Response.json({ orderItems: [{ ...item, quantity: 2 }] });
+      }
+      if (pathname.endsWith('/invoices'))
+        return Response.json({
+          invoices: shipments
+            .filter(({ shipmentId }) => pathname.split('/').at(-2)?.split(',').includes(shipmentId))
+            .map(({ shipmentId }) => ({
+              shipmentId,
+              invoiceNumber: 'FK-' + shipmentId,
+              orderItems: [item],
+            })),
+        });
+      assert.equal(pathname, '/sellers/v3/shipments/filter');
+      const { filter } = JSON.parse(String(options?.body));
+      // The same Standard shipments can appear in searches for other programmes.
+      const found = !omitFromFlipkart && filter.type === 'preDispatch' && filter.hold === false;
+      return Response.json({ hasMore: false, shipments: found ? shipments : [] });
+    },
+  });
+  f.store.updateBilling((data) => {
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  const check = async (numbers: (string | undefined)[]) => {
+    const covered = numbers.filter(Boolean).length;
+    const recent = await f.preview('invoiceNumber');
+    const history = await f.history();
+    assert.equal(recent.rows.length, 1);
+    assert.equal(history.orders.length, 1);
+    assert.equal(history.check?.complete, true);
+    assert.deepEqual(
+      history.check.groups.map((g) => g.count),
+      [1, 0, 0, 0, 0],
+    );
+    for (const row of [recent.rows[0], history.orders[0]]) {
+      assert.equal(row.billedQuantity, covered);
+      assert.equal(row.remainingBaseUnits, (2 - covered) * 2);
+      assert.deepEqual(
+        row.shipments?.map((s) => s.bill?.number),
+        numbers,
+      );
+      assert.deepEqual(
+        row.shipments?.map((s) => s.method),
+        numbers.map((n) => n && 'automatic'),
+      );
+      assert.equal(row.status === 'matched', covered === 2);
+    }
+    assert.deepEqual(
+      history.billed.map((b) => [b.shipmentId, b.bill.number]),
+      numbers.flatMap((number, index) => (number ? [[shipments[index].shipmentId, number]] : [])),
+    );
+    assert.deepEqual(f.store.readBilling().links, []);
+  };
+  await check([undefined, undefined]);
+  f.bills.push(f.voucher('SALE-B', 'FK-second'));
+  await check([undefined, undefined]);
+  shipments[1].orderItems[0].status = 'PACKED';
+  await check([undefined, 'SALE-B']);
+  shipments[0].orderItems[0].status = 'PACKED';
+  f.bills.push(f.voucher('SALE-A', 'FK-first'));
+  await check(['SALE-A', 'SALE-B']);
+  f.reopenLookup();
+  omitFromFlipkart = true;
+  const retained = await f.history();
+  assert.equal(retained.orders[0].savedOnly, true);
+  assert.equal(retained.orders[0].status, 'matched');
+  assert.deepEqual(
+    retained.billed.map((b) => b.bill.number),
+    ['SALE-A', 'SALE-B'],
+  );
+  omitFromFlipkart = false;
+  f.store.updateBilling((data) => {
+    data.rules[0].reference = 'orderId';
+  });
+  const combined = f.voucher('SALE-C', sale.orderId);
+  combined.lines[0].quantity = 4;
+  f.bills.splice(0, 2, combined);
+  const tracked = await f.history();
+  assert.deepEqual(
+    tracked.billed.map((b) => [b.shipmentId, b.bill.number, b.method]),
+    [[undefined, 'SALE-C', 'automatic']],
+  );
+  for (const days of [1, 'tracking'] as const) {
+    const report = await f.preview('orderId', days);
+    assert.equal(report.rows[0].bill?.number, 'SALE-C');
+    assert.equal(report.rows[0].billedQuantity, 2);
+    assert.equal(report.rows[0].remainingBaseUnits, 0);
+  }
+  assert.deepEqual(f.store.readBilling().links, []);
+});
+
+test('independent automatic shipment invoices remain billed when an unrelated order invoice needs a retry', async (t) => {
+  const f = fixture(t);
+  f.store.updateBilling((data) => {
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  const order = {
+    ...f.sale('split-line'),
+    quantity: 2,
+    shipments: ['A', 'B'].map((suffix) => ({
+      shipmentId: 'shipment-' + suffix,
+      quantity: 1,
+      invoiceNumber: 'FK-' + suffix,
+      marketplaceStatus: 'APPROVED',
+    })),
+  };
+  f.orders.set('standard', [order]);
+  f.orders.set('express', [{ ...f.sale('large-order'), quantity: 4, invoiceLookup: 'failed' }]);
+  f.bills.push(f.voucher('SALE-A', 'FK-A'), f.voucher('SALE-B', 'FK-B'));
+  const history = await f.history();
+  assert.equal(history.check?.complete, false);
+  assert.equal(
+    history.orders.find((row) => row.orderItemId === order.orderItemId)?.status,
+    'matched',
+  );
+  assert.deepEqual(
+    history.billed.map((b) => b.bill.number),
+    ['SALE-A', 'SALE-B'],
+  );
+  // A compatible deduction could belong to the order whose invoice was unavailable.
+  f.orders.set('express', [{ ...f.sale('another-line'), invoiceLookup: 'failed' }]);
+  assert.deepEqual((await f.history()).billed, []);
+});
+
+test('a failed invoice lookup on a billable shipment offers a retry while its sibling is held', async (t) => {
+  const f = fixture(t);
+  f.store.updateBilling((data) => {
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  const order: FlipkartBillingOrder = {
+    ...f.sale('mixed-invoices'),
+    quantity: 2,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    marketplaceHold: true,
+    invoiceLookup: 'failed',
+    shipments: [
+      { shipmentId: 'held', quantity: 1, invoiceNumber: null, marketplaceHold: true },
+      {
+        shipmentId: 'sent',
+        quantity: 1,
+        invoiceNumber: null,
+        invoiceLookup: 'failed',
+        marketplaceStatus: 'SHIPPED',
+      },
+    ],
+  };
+  f.orders.set('standard', [order]);
+  f.bills.push(f.voucher('SALE-SENT', 'FK-SENT'));
+  const first = await f.history();
+  assert.equal(first.check?.complete, false);
+  assert.match(first.check.groups.find((g) => g.group === 'standard')?.error ?? '', /invoice/i);
+  delete order.invoiceLookup;
+  const sent = order.shipments![1];
+  delete sent.invoiceLookup;
+  sent.invoiceNumber = 'FK-SENT';
+  const retried = await f.history({ retryGroup: 'standard', checkId: first.check.id });
+  assert.equal(retried.check?.complete, true);
+  assert.deepEqual(
+    retried.billed.map((b) => [b.shipmentId, b.bill.number]),
+    [['sent', 'SALE-SENT']],
+  );
+  assert.equal(retried.orders[0].status, 'review');
+});
+
+test('an order with two shipments accepts two scoped vouchers and releases only the selected shipment', async (t) => {
+  const f = fixture(t);
+  const order = {
+    ...f.sale('split-line'),
+    quantity: 2,
+    marketplaceStatus: 'SHIPPED',
+    shipments: ['shipment-a', 'shipment-b'].map((shipmentId) => ({
+      shipmentId,
+      quantity: 1,
+      invoiceNumber: null,
+      marketplaceStatus: 'SHIPPED',
+    })),
+  };
+  f.orders.set('standard', [order]);
+  f.bills.push(f.voucher('FIRST', ''), f.voucher('SECOND', ''));
+  const find = (billNumber: string, shipmentId?: string) =>
+    f.command('find-bill', {
+      orderItemId: order.orderItemId,
+      billNumber,
+      shipmentId,
+    }) as Promise<BillLookup>;
+  const first = await find('FIRST', 'shipment-a');
+  assert.equal(first.baseUnits, 2);
+  assert.equal(first.shipmentId, 'shipment-a');
+  assert.equal(first.bills[0].issue, null);
+  const confirmFirst = {
+    orderItemId: order.orderItemId,
+    billId: first.bills[0].id,
+    reviewId: first.reviewId,
+  };
+  await assert.rejects(
+    f.command('link-bill', { ...confirmFirst, shipmentId: 'shipment-b' }),
+    /expired or changed/,
+  );
+  await f.command('link-bill', { ...confirmFirst, shipmentId: 'shipment-a' });
+  const partial = await f.history();
+  assert.equal(partial.orders[0].billedQuantity, 1);
+  assert.equal(partial.orders[0].remainingBaseUnits, 2);
+  assert.deepEqual(
+    partial.billed.map((b) => b.shipmentId),
+    ['shipment-a'],
+  );
+  assert.equal(partial.orders[0].canFindBill, true);
+  assert.ok((await find('FIRST', 'shipment-b')).bills[0].issue);
+  assert.ok((await find('FIRST')).bills[0].issue);
+  const second = await find('SECOND', 'shipment-b');
+  assert.equal(second.bills[0].issue, null);
+  await f.command('link-bill', {
+    orderItemId: order.orderItemId,
+    billId: second.bills[0].id,
+    reviewId: second.reviewId,
+    shipmentId: 'shipment-b',
+  });
+  f.reopenLookup();
+  const full = await f.history();
+  assert.equal(full.orders[0].billedQuantity, 2);
+  assert.equal(full.orders[0].remainingBaseUnits, 0);
+  assert.deepEqual(
+    full.billed.map((b) => b.shipmentId),
+    ['shipment-a', 'shipment-b'],
+  );
+  const saved = full.orders[0].shipments!.find((s) => s.shipmentId === 'shipment-a')!;
+  const release = {
+    orderItemId: order.orderItemId,
+    billId: saved.manualBillId,
+    linkToken: saved.linkToken,
+  };
+  await assert.rejects(
+    f.command('release-bill', { ...release, shipmentId: 'shipment-b' }),
+    /changed/,
+  );
+  await f.command('release-bill', { ...release, shipmentId: 'shipment-a' });
+  assert.deepEqual(
+    f.store.readBilling().links.map((link) => link.shipmentId),
+    ['shipment-b'],
+  );
+  assert.equal((await f.history()).orders[0].remainingBaseUnits, 2);
+});
+
 test('a verified cancellation reported under one programme stays cancelled across the saved memberships after restart', async (t) => {
   const f = fixture(t);
   const sale = f.sale('cancelled-line');
@@ -759,6 +1028,73 @@ test('conflicting invoice results across fulfilment types require a retry in eit
       f.orders.set(otherGroup, [sale]);
       const resolved = await f.history({ checkId: disputed.check.id, retryGroup: otherGroup });
       assert.equal(resolved.billed[0]?.bill.number, 'TALLY-17');
+    }
+  }
+});
+
+test('conflicting invoice reads apply to the individual shipment in either order and a fresh success recovers it', async (t) => {
+  for (const numberedGroup of ['standard', 'smart'] as const) {
+    for (const issue of ['failed', 'no-number', 'unsupported-format'] as const) {
+      const f = fixture(t);
+      f.store.updateBilling((data) => {
+        data.rules[0].reference = 'invoiceNumber';
+      });
+      const order = { ...f.sale('split-line'), quantity: 3 };
+      const first = {
+        shipmentId: 'first',
+        quantity: 1,
+        invoiceNumber: 'FK-A',
+        marketplaceStatus: 'SHIPPED',
+        stockDispatchObserved: true as const,
+        statusVerifiedAt: order.orderDate,
+      };
+      const second = { ...first, shipmentId: 'second', quantity: 2, invoiceNumber: 'FK-B' };
+      const yes = summarizeShipments(order, [first, second]);
+      const no = summarizeShipments(order, [
+        { ...first, invoiceNumber: null, invoiceLookup: issue },
+        second,
+      ]);
+      const other = numberedGroup === 'standard' ? 'smart' : 'standard';
+      f.orders.set(numberedGroup, [yes]);
+      f.orders.set(other, [no]);
+      const voucherB = f.voucher('TALLY-B', 'FK-B');
+      voucherB.lines[0].quantity = 4;
+      f.bills.push(f.voucher('TALLY-A', 'FK-A'), voucherB);
+      const disputed = await f.history();
+      assert.equal(disputed.check?.complete, false);
+      assert.deepEqual(
+        disputed.billed.map((row) => row.bill.number),
+        ['TALLY-B'],
+      );
+
+      // A later invoice read may carry an older lifecycle observation.
+      const older = new Date(Date.parse(order.orderDate) - 1000).toISOString();
+      const recovered = summarizeShipments(order, [
+        { ...first, marketplaceStatus: 'PACKED', statusVerifiedAt: older },
+        second,
+      ]);
+      f.orders.set(numberedGroup, [recovered]);
+      f.orders.set(other, [recovered]);
+      const resolved = await f.history();
+      assert.equal(resolved.check?.complete, true);
+      assert.deepEqual(
+        resolved.billed.map((row) => row.bill.number),
+        ['TALLY-A', 'TALLY-B'],
+      );
+      assert.equal(resolved.orders[0].shipments?.[0].marketplaceStatus, 'SHIPPED');
+      const saved = f.store.readBillingOrders(
+        f.companyId,
+        f.accountId,
+        order.orderDate,
+        order.orderDate,
+        order.orderItemId,
+      );
+      assert.equal(saved[0].order.shipments?.[0].statusVerifiedAt, order.orderDate);
+
+      const skipped = summarizeShipments(order, [{ ...first, invoiceNumber: null }, second]);
+      f.orders.set(numberedGroup, [skipped]);
+      f.orders.set(other, [skipped]);
+      assert.equal((await f.history()).orders[0].billedQuantity, 3);
     }
   }
 });
