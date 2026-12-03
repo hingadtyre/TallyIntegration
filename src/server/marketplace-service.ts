@@ -48,7 +48,9 @@ import {
 import { desiredStock, needsStockEvidence } from './proposals.js';
 import { StockAvailabilityService, type StockEvidencePurpose } from './stock-availability.js';
 import { BillLookupService } from './bill-lookup.js';
-import { TrackedBillingService } from './tracked-billing.js';
+import { trackedBillCheckSignature, TrackedBillingService } from './tracked-billing.js';
+import { stockConfiguration } from './stock-configuration.js';
+import type { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
 import { MarketplaceStockRecovery } from './marketplace-stock-recovery.js';
 import { checkManualKeepBack } from './marketplace-keep-back.js';
 import type { Store } from './store.js';
@@ -114,6 +116,15 @@ export class MarketplaceService {
   private readonly availability: StockAvailabilityService;
   private readonly billLookup: BillLookupService;
   private readonly trackedBilling: TrackedBillingService;
+  private readonly trackedRefreshes = new Map<
+    string,
+    {
+      result: Promise<unknown>;
+      queue: Promise<unknown> | undefined;
+      revision: number | undefined;
+      manual: boolean;
+    }
+  >();
   private readonly orderListeners = new Set<(companyId: string, batch?: object) => void>();
   private readonly recovery: MarketplaceStockRecovery;
   private readonly stockRechecks = new Map<string, { due: number; delay: number }>();
@@ -135,7 +146,7 @@ export class MarketplaceService {
       const verify = this.sellerGuard(id);
       const token = await this.verifiedToken(id);
       verify();
-      return { token, verify };
+      return { token, verify, revision: this.verificationRevision.get(id) };
     };
     this.availability = new StockAvailabilityService(
       store,
@@ -914,8 +925,48 @@ export class MarketplaceService {
     };
   }
 
-  async billingCommand(path: string, input: Record<string, unknown>) {
+  async billingCommand(
+    path: string,
+    input: Record<string, unknown>,
+    batch?: ScheduledOrderReadBatch,
+  ) {
     const account = this.account(input.accountId);
+    if (path === '/api/billing/tracked-page')
+      return this.billLookup.command(path, input, account.id);
+    if (path === '/api/billing/workspace')
+      return this.billing.command(path, input, () => this.verifiedToken(account.id));
+    if (path === '/api/billing/tracked-refresh') {
+      const companyId = requireText(input.companyId, 'Tally company');
+      const key = JSON.stringify([companyId, account.id, input.retryGroup, input.checkId]);
+      const queueKey = 'billing:' + account.id;
+      const existing = this.trackedRefreshes.get(key);
+      const revision = this.verificationRevision.get(account.id);
+      // If a billing decision or credential change intervened, read after that change.
+      if (
+        existing &&
+        existing.queue === this.pending.get(queueKey) &&
+        existing.revision === revision
+      ) {
+        if (!batch) existing.manual = true;
+        return existing.result;
+      }
+      const scheduled = !!batch && input.checkId === undefined && input.retryGroup === undefined;
+      if (scheduled && this.trackedCheckIsRecent(companyId, account.id)) return { saved: true };
+      const result = this.serial(queueKey, async () => {
+        if (!entry.manual && this.trackedCheckIsRecent(companyId, account.id)) {
+          if (this.trackedRefreshes.get(key) === entry) this.trackedRefreshes.delete(key);
+          return { saved: true };
+        }
+        return this.billLookup.command(path, input, account.id, batch);
+      });
+      const entry = { result, queue: this.pending.get(queueKey), revision, manual: !scheduled };
+      this.trackedRefreshes.set(key, entry);
+      try {
+        return await result;
+      } finally {
+        if (this.trackedRefreshes.get(key) === entry) this.trackedRefreshes.delete(key);
+      }
+    }
     if (path === '/api/billing/confirm-return') {
       return this.serial('stock-evidence:' + requireText(input.companyId, 'Tally company'), () =>
         this.availability.confirmSellableReturn(input, account.id, this.trackedBilling),
@@ -957,6 +1008,25 @@ export class MarketplaceService {
         this.trackedBilling,
       ),
     );
+  }
+
+  private trackedCheckIsRecent(companyId: string, accountId: string) {
+    const from = this.store.readBillingTrackingStart(companyId);
+    if (!from) return false;
+    const state = this.store.read();
+    const ctx = stockConfiguration(
+      state,
+      this.store.readMarketplace(),
+      this.store.readBilling(),
+      companyId,
+    );
+    const check = this.store.readTrackedBillCheck(
+      companyId,
+      accountId,
+      trackedBillCheckSignature(ctx, from),
+    );
+    const age = check?.complete ? Date.now() - Date.parse(check.to) : Infinity;
+    return age >= 0 && age < state.settings.marketplaceSeconds * 1000;
   }
 
   availableStock(

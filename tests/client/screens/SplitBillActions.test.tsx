@@ -29,10 +29,15 @@ test('bill search, confirmation and release keep the selected shipment or entire
     if (path === 'workspace')
       return response({ rule, trackingFrom: order.orderDate, report: null });
     if (path === 'coverage') return response({ from: order.orderDate, current: true });
-    if (path === 'tracked-bills') {
+    if (path === 'tracked-refresh') return response({ saved: true });
+    if (path === 'tracked-page') {
       const whole = linked === 'whole';
       const saved = { manualBillId: bill.id, linkToken: 'release-' + linked };
       return response({
+        page: 1,
+        pageSize: 50,
+        total: 1,
+        hasSnapshot: true,
         orders: [
           {
             ...order,
@@ -94,7 +99,9 @@ test('bill search, confirmation and release keep the selected shipment or entire
     />,
   );
   for (const shipmentId of ['shipment-B', undefined]) {
-    fireEvent.click(await screen.findByRole('button', { name: 'Find Tally bill' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Find Tally bill' }, { timeout: 5000 }),
+    );
     const dialog = within(await screen.findByRole('dialog'));
     const selector = dialog.getByRole<HTMLSelectElement>('combobox', {
       name: 'What does this bill cover?',

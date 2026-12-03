@@ -5,6 +5,18 @@ import { checkedOrder } from './stock-coverage.js';
 import { schemaVersion } from './schema.js';
 
 export function verifyBillingOrders(database: DatabaseSync): void {
+  if (schemaVersion(database) >= 24) {
+    database
+      .prepare(
+        'SELECT company_id, account_id, signature, check_result FROM tracked_bill_checks LIMIT 0',
+      )
+      .all();
+    database
+      .prepare(
+        'SELECT company_id, account_id, order_item_id, order_time, category, search_text, order_result, bills FROM tracked_bill_items LIMIT 0',
+      )
+      .all();
+  }
   if (schemaVersion(database) >= 20)
     database
       .prepare(

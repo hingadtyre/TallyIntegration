@@ -18,6 +18,10 @@ import { Store } from '../../src/server/store.js';
 import { readSnapshot } from '../../src/server/storage/records.js';
 import { backupDigest } from '../../src/server/storage/backup.js';
 import { CURRENT_SCHEMA_VERSION } from '../../src/server/storage/schema.js';
+import {
+  readTrackedBillPage,
+  saveTrackedBillHistory,
+} from '../../src/server/storage/tracked-bill-history.js';
 import { readStockCoverage, writeStockCoverage } from '../../src/server/storage/stock-coverage.js';
 import {
   readInventoryReservations,
@@ -142,6 +146,31 @@ test('restore keeps current matching decisions in configured scopes and restores
   };
   customizeBackup(f.backupFile, (db) => {
     writeBilling(db, saved);
+    saveTrackedBillHistory(db, first.id, accountId, 'original', {
+      check: {
+        id: 'old-check',
+        from: coverage.from,
+        to: coverage.from,
+        complete: true,
+        groups: [],
+      },
+      orders: [
+        {
+          orderItemId: 'item-1',
+          orderId: 'order-1',
+          orderDate: coverage.from,
+          sku: 'sku',
+          status: 'matched',
+          reason: 'Billed',
+          canFindBill: false,
+        },
+      ],
+      billed: [],
+    });
+    assert.equal(
+      readTrackedBillPage(db, first.id, accountId, 'original', { search: 'item-1' }).total,
+      1,
+    );
     writeStockCoverage(db, coverage);
     const item = f.saved.items.find((row) => row.companyId === first.id)!;
     writeInventoryReservationCheck(
@@ -191,6 +220,12 @@ test('restore keeps current matching decisions in configured scopes and restores
   );
   assert.equal(result.requiresFreshRead, true);
   assert.deepEqual(queryFile(result.destination, readInventoryReservations), {});
+  assert.equal(
+    queryFile(result.destination, (db) =>
+      readTrackedBillPage(db, first.id, accountId, 'original', {}),
+    ).hasSnapshot,
+    false,
+  );
 });
 
 test('schema-four pilot backups restore their mappings with no billing setup', async (t) => {

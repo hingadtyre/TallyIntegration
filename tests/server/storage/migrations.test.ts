@@ -70,6 +70,59 @@ function createLegacy(file: string, value: unknown): void {
   }
 }
 
+test('schema 23 retains its billing setup, raw observations and completion time and requires a new matched snapshot', (t) => {
+  const f = fixture(t);
+  const state = legacyState(f.directory);
+  const company = state.companies[0].id;
+  const account = state.accounts[0].id;
+  const time = '2026-11-30T08:00:00.000Z';
+  const order = {
+    orderItemId: 'line-1',
+    orderId: 'order-1',
+    sku: 'sku',
+    listingId: 'listing',
+    locationId: 'store',
+    orderDate: time,
+    quantity: 1,
+    invoiceNumber: null,
+  };
+  queryFile(f.file, (db) => {
+    createSchema(db, 23);
+    db.exec('PRAGMA user_version = 23');
+    writeSnapshot(db, state);
+    db.prepare('INSERT INTO billing_rules VALUES (?, ?, ?, ?, ?, ?)').run(
+      company,
+      account,
+      'ledger',
+      'Sales',
+      'manual',
+      'orderItemId',
+    );
+    db.prepare('INSERT INTO billing_orders VALUES (?, ?, ?, ?, ?)').run(
+      company,
+      account,
+      'standard',
+      order.orderItemId,
+      JSON.stringify(order),
+    );
+    db.prepare('INSERT INTO billing_check_receipts VALUES (?, ?, ?, ?)').run(
+      company,
+      account,
+      'setup',
+      time,
+    );
+  });
+  const store = f.open();
+  assert.equal(store.readTrackedBillPage(company, account, 'setup', {}).hasSnapshot, false);
+  assert.equal(store.readLastBillingCheck(company, account, 'setup'), time);
+  assert.equal(
+    store.readBillingOrders(company, account, time, time)[0].order.orderItemId,
+    order.orderItemId,
+  );
+  assert.ok(store.migrationBackupPath);
+  assert.equal(inspectPilotBackup(store.migrationBackupPath, 'demo').schemaVersion, 23);
+});
+
 test('schema 22 preserves seller reservations and checked zeros without inventing order-level evidence', (t) => {
   const f = fixture(t);
   const state = legacyState(f.directory);

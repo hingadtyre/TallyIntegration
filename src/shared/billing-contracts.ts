@@ -33,6 +33,8 @@ export interface FulfilmentCheck {
   complete: boolean;
   lastCompleteAt?: string;
   billingIssue?: string;
+  /** Visible order items observed for this seller, counted once across fulfilment types. */
+  observedOrderCount?: number;
   /** Count reflects this seller's order search. Invoice and other sellers' checks can still need a retry. */
   groups: { group: BillingFulfilment; count: number | null; error?: string }[];
 }
@@ -189,6 +191,7 @@ export interface PendingOrderResult extends SplitBillingProgress {
 
 export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBillingProgress {
   orderItemId: string;
+  shipmentId?: string;
   quantity?: number;
   orderId: string;
   orderDate: string;
@@ -221,6 +224,21 @@ export interface TrackedBillHistory {
   check?: FulfilmentCheck;
   orders: TrackedBillOrder[];
   billed: BilledOrderItem[];
+}
+
+export interface TrackedBillQuery {
+  filter?: 'all' | 'unresolved' | 'billed';
+  search?: string;
+  fromDay?: string;
+  toDay?: string;
+  page?: number;
+}
+
+export interface TrackedBillPage extends TrackedBillHistory {
+  total: number;
+  page: number;
+  pageSize: number;
+  hasSnapshot: boolean;
 }
 
 export interface PendingListingCheck {

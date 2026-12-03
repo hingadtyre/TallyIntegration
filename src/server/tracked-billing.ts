@@ -39,6 +39,7 @@ import {
   type StockAvailabilityService,
 } from './stock-availability.js';
 import { stockConfiguration } from './stock-configuration.js';
+import type { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
 import type { Store } from './store.js';
 import { InputError, requireText } from './validation.js';
 
@@ -49,7 +50,9 @@ export function trackedBillCheckSignature(
 ) {
   return fingerprint([ctx.signature, ctx.reviewState, trackingFrom]);
 }
-type Access = (id: string) => Promise<{ token: string | null; verify: () => void }>;
+type Access = (
+  id: string,
+) => Promise<{ token: string | null; verify: () => void; revision?: number }>;
 type GroupResult = {
   accountId: string;
   group: BillingFulfilment;
@@ -88,6 +91,10 @@ const changed = () =>
 export class TrackedBillingService {
   private readonly sessions = new Map<string, Session>();
   private readonly revisions = new Map<string, number>();
+  private readonly scheduledReads = new WeakMap<
+    ScheduledOrderReadBatch,
+    Map<string, { revision: number; reads: GroupRead[] }>
+  >();
   constructor(
     private readonly store: Store,
     private readonly sources: BillingSources = {
@@ -204,6 +211,7 @@ export class TrackedBillingService {
     scope: BillingScope,
     input: Record<string, unknown> = {},
     inspection?: { previewFrom?: string; previewRule?: BillingRule },
+    batch?: ScheduledOrderReadBatch,
   ) {
     const { companyId, accountId } = scope;
     const key = JSON.stringify([companyId, accountId]);
@@ -246,7 +254,11 @@ export class TrackedBillingService {
         throw changed();
       for (const guard of previous.guards.values()) guard();
     }
-    const to = retry && previous ? previous.to : new Date().toISOString();
+    // A manual check may have completed after the reservation phase of this tick.
+    // In that case the older batch cannot replace the more recent source evidence.
+    if (batch && previous && previous.to > batch.cutoff(companyId)) batch = undefined;
+    const to =
+      retry && previous ? previous.to : (batch?.cutoff(companyId) ?? new Date().toISOString());
     const initialStock = this.store.readStockCoverage(companyId);
     const coverage: StockSyncCoverage = {
       companyId,
@@ -324,11 +336,20 @@ export class TrackedBillingService {
               .map((row) => row.group)
           : billingFulfilments;
       let token: string | null = null;
+      let reader: Pick<BillingSources['orders'], 'readFulfilmentOrders'> = this.sources.orders;
       if (!demo && groups.length) {
         try {
           const auth = await this.access(rule.accountId);
           guards.set(rule.accountId, auth.verify);
           token = auth.token;
+          if (batch && token)
+            reader = batch.orders(
+              this.sources.orders,
+              companyId,
+              rule.accountId,
+              token,
+              auth.revision,
+            );
         } catch {
           // Missing credentials for one seller must not discard the other reads.
         }
@@ -338,8 +359,8 @@ export class TrackedBillingService {
         try {
           let orders: FlipkartBillingOrder[];
           if (sample) orders = sample.byFulfilment[fulfilment];
-          else if (token && this.sources.orders.readFulfilmentOrders)
-            orders = await this.sources.orders.readFulfilmentOrders(
+          else if (token && reader.readFulfilmentOrders)
+            orders = await reader.readFulfilmentOrders(
               token,
               from,
               to,
@@ -367,9 +388,12 @@ export class TrackedBillingService {
       let bills = byLedger.get(rule.ledgerId);
       if (!bills) {
         try {
+          const args = [identity, rule.ledgerId, saleDay(from), saleDay(to)] as const;
           bills =
             sample?.bills ??
-            (await tally.readSalesBills(identity, rule.ledgerId, saleDay(from), saleDay(to)));
+            (await (batch
+              ? batch.readSalesBills(tally, ctx.state.settings.tallyUrl, ...args)
+              : tally.readSalesBills(...args)));
         } catch {
           billingIssue =
             'Could not read the Tally sales bills for this check. Verify the company and ledger, then refresh.';
@@ -475,7 +499,23 @@ export class TrackedBillingService {
       }
       if (!inspection && fresh.length) {
         const id = JSON.stringify([companyId, rule.accountId]);
-        const revision = revisions.get(id)! + 1;
+        const current = revisions.get(id)!;
+        // Peer sellers on the same timer may use precisely the same group reads.
+        // Their second pass must leave the first seller's partial group retry valid.
+        let journal = batch && this.scheduledReads.get(batch);
+        if (batch && !journal) {
+          journal = new Map();
+          this.scheduledReads.set(batch, journal);
+        }
+        const prior = journal?.get(id);
+        const shared =
+          prior?.revision === current &&
+          prior.reads.length === fresh.length &&
+          fresh.every(
+            (row, i) => row.group === prior.reads[i].group && row.orders === prior.reads[i].orders,
+          );
+        const revision = shared ? current : current + 1;
+        journal?.set(id, { revision, reads: fresh });
         this.revisions.set(id, revision);
         revisions.set(id, revision);
         // Programme membership is independent of the order's lifecycle. Update every
@@ -567,6 +607,7 @@ export class TrackedBillingService {
       from,
       to,
       groups: checks,
+      observedOrderCount: visible.filter(({ order }) => observed.has(order.orderItemId)).length,
       complete: !billingIssue && checks.every((row) => row.count !== null && !row.error),
       ...(billingIssue && { billingIssue }),
     };

@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { BillLookup, TrackedBillHistory } from '../shared/billing-contracts.js';
+import type {
+  BillLookup,
+  TrackedBillHistory,
+  TrackedBillQuery,
+} from '../shared/billing-contracts.js';
 import {
   billingMarketplaceStatus,
   hasUnverifiedCourierReturn,
@@ -18,14 +22,42 @@ import {
 import type { BillingService } from './billing-service.js';
 import { invalidateReservationDrafts } from './proposals.js';
 import type { CompanyBillEvidence, StockAvailabilityService } from './stock-availability.js';
-import { mappedSaleItem, mappedSaleListing } from './stock-configuration.js';
-import type { ExpandedBillEvidence, TrackedBillingService } from './tracked-billing.js';
+import { mappedSaleItem, mappedSaleListing, stockConfiguration } from './stock-configuration.js';
+import {
+  trackedBillCheckSignature,
+  type ExpandedBillEvidence,
+  type TrackedBillingService,
+} from './tracked-billing.js';
+import type { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
 import type { BillingData, BillingLink } from './storage/billing-records.js';
 import type { Snapshot } from '../shared/contracts.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany, requireText } from './validation.js';
 
 const conflict = (message: string) => new InputError(message, 409);
+
+function trackedBillQuery(input: Record<string, unknown>): TrackedBillQuery {
+  const { filter = 'all', search = '', page = 1 } = input;
+  if (filter !== 'all' && filter !== 'unresolved' && filter !== 'billed')
+    throw new InputError('Choose All, Unresolved or Billed.');
+  if (typeof search !== 'string') throw new InputError('Enter an order, shipment or bill number.');
+  if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1)
+    throw new InputError('Choose a valid page number.');
+  function day(value: unknown) {
+    if (value === undefined) return undefined;
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const date = new Date(value + 'T00:00:00Z');
+      if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value)
+        return value;
+    }
+    throw new InputError('Choose a valid calendar date.');
+  }
+  const fromDay = day(input.fromDay);
+  const toDay = day(input.toDay);
+  if (fromDay && toDay && fromDay > toDay)
+    throw new InputError('Choose an end date on or after the start date.');
+  return { filter, search: search.trim(), page, fromDay, toDay };
+}
 
 type Search = BillingScope & {
   orderItemId: string;
@@ -179,6 +211,7 @@ function trackedOrders(
       (!shipments || shipments.some((s) => !s.bill && !s.manualBillId));
     history.orders.push({
       ...identity,
+      ...(order.stockShipmentId && { shipmentId: order.stockShipmentId }),
       ...(unverifiedShipmentLinks.length && { unverifiedShipmentLinks }),
       ...(shipments && {
         quantity: order.quantity,
@@ -411,29 +444,63 @@ export class BillLookupService {
     return { evidence, match };
   }
 
-  async command(path: string, input: Record<string, unknown>, accountId: string) {
-    const { id: companyId } = requireCompany(this.store.read(), input.companyId);
+  async command(
+    path: string,
+    input: Record<string, unknown>,
+    accountId: string,
+    batch?: ScheduledOrderReadBatch,
+  ) {
+    const state = this.store.read();
+    const { id: companyId } = requireCompany(state, input.companyId);
     const scope = { companyId, accountId };
     const key = JSON.stringify([companyId, accountId]);
     if (path === '/api/billing/lookup-order' || path === '/api/billing/pickup-count') {
       if (!this.tracked) throw new InputError('Marketplace order lookups are unavailable.', 502);
       return this.tracked.lookup(scope, input, path.endsWith('/pickup-count'));
     }
-    if (path === '/api/billing/tracked-bills') {
+    if (
+      path === '/api/billing/tracked-bills' ||
+      path === '/api/billing/tracked-page' ||
+      path === '/api/billing/tracked-refresh'
+    ) {
+      const trackingFrom = this.store.readBillingTrackingStart(companyId);
+      const billing = this.store.readBilling();
       if (
-        !this.store.readBillingTrackingStart(companyId) ||
-        !this.store
-          .readBilling()
-          .rules.some((r) => r.companyId === companyId && r.accountId === accountId)
+        !trackingFrom ||
+        !billing.rules.some((r) => r.companyId === companyId && r.accountId === accountId)
       ) {
-        if (input.retryGroup !== undefined || input.checkId !== undefined)
+        if (
+          path !== '/api/billing/tracked-bills' ||
+          input.retryGroup !== undefined ||
+          input.checkId !== undefined
+        )
           throw conflict('The billing scope changed. Refresh tracked orders.');
         return { orders: [], billed: [] } satisfies TrackedBillHistory;
       }
-      if (this.tracked) {
-        const expanded = await this.tracked.check(scope, input);
-        return trackedOrders(expanded.evidence, scope, expanded);
+      if (path === '/api/billing/tracked-page') {
+        const query = trackedBillQuery(input);
+        const ctx = stockConfiguration(state, this.store.readMarketplace(), billing, companyId);
+        return this.store.readTrackedBillPage(
+          companyId,
+          accountId,
+          trackedBillCheckSignature(ctx, trackingFrom),
+          query,
+        );
       }
+      if (this.tracked) {
+        const expanded = await this.tracked.check(scope, input, undefined, batch);
+        const history = trackedOrders(expanded.evidence, scope, expanded);
+        expanded.evidence.verify();
+        this.store.saveTrackedBillHistory(
+          companyId,
+          accountId,
+          trackedBillCheckSignature(expanded.evidence.ctx, expanded.check.from),
+          history,
+        );
+        return path === '/api/billing/tracked-refresh' ? { saved: true } : history;
+      }
+      if (path === '/api/billing/tracked-refresh')
+        throw new InputError('Tracked order checks are unavailable.', 503);
       const evidence = await this.availability.readBillEvidence(companyId, accountId);
       return trackedOrders(evidence, scope);
     }

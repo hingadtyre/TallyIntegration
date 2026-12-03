@@ -2,6 +2,12 @@
 
 **Updated 2026-12-03.** Local fixtures cover all five tracked billing checks. The authenticated reads on 23 and 28 November found orders with no courier-return value before and after dispatch. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
 
+## Shipment modification time on 3 December 2026
+
+A read-only search on one seller account returned three shipments with an `updatedAt` timestamp in the sampled search. Adding a narrow `modifiedDate` range around one of those timestamps returned the expected shipment ID. A nearby range containing none of the three returned zero shipments. The check used the same order-date and shipment filters for both comparisons.
+
+This sample verifies date filtering for those shipments. Coverage across all fulfilment types, returns, cancellations and delayed invoice changes remains unverified. A Tally bill can also change independently of its Flipkart shipment. The scheduled comparison continues to check the configured tracking period against Tally and shares equivalent reads during a pass. [Shipment filter contract](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/search-pre-dispatch-shipment-post)
+
 ## Stock publication with a missing quantity on 29 November 2026
 
 Local tests simulate a listing detail response that identifies the enabled pickup but omits its inventory. They exercise the positive retry, a calculated zero, a reviewed quantity that changes, and a new order that lowers the available stock after publication. Separate cases cover a failed listing request, a malformed inventory value and missing confirmation after a write. Live acceptance of this fallback on a seller’s listing is still pending.

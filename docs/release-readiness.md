@@ -4,6 +4,10 @@
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
 
+## Browsing saved Order matching results on 3 December 2026
+
+Order matching now reads saved results by company, seller and matching setup. The local checks cover paging, searches for split and whole-order bills, retaining outstanding orders beyond the default date range, and restoring filters when returning to the page. Customer acceptance includes comparing the saved results, last complete check time and corresponding Tally bills after a scheduled check. See the [customer guide](customer-setup.md#match-marketplace-orders-to-tally-sales-bills) and the [Flipkart filter check](integration/flipkart-validation.md#shipment-modification-time-on-3-december-2026).
+
 ## Inventory during a failed stock or order check on 3 December 2026
 
 Local seller and Tally fixtures cover using a saved four-tyre reservation after an offline sale, combining reservations from two sellers during a partial refresh, and releasing billed units once. They also cover the minimum-five and Advertise 100 settings and an unchanged fallback calculation after a marketplace sale. Customer acceptance requires checking the source times, published pickup quantities and matching bill against the seller's installation. [Fallback decision and examples](adr/0010-reuse-stock-inputs-after-a-failed-refresh.md)

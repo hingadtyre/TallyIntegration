@@ -471,8 +471,8 @@ function writeStage(
     writeSnapshot(database, snapshot);
     writeMarketplace(database, marketplace);
     writeBilling(database, billing);
-    // A restored workspace must reconcile its starting stock again. An old
-    // order journal can omit sales since the backup and cannot authorize increases.
+    // Reconcile starting stock and rebuild tracked bill checks after restore.
+    // A backup can omit sales and changes to bill assignments since it was made.
     database.exec('COMMIT;');
     readCheckedSnapshot(database, snapshot.mode);
   } finally {

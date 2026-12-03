@@ -54,6 +54,7 @@ import { checkCalculationStock, saveCalculation } from './inventory-calculation.
 import { invalidateReservationDrafts, queueOrderProposal } from './proposals.js';
 import { mappedSaleItem, mappedSaleListing, stockConfiguration } from './stock-configuration.js';
 import type { BillingSources } from './billing-service.js';
+import { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
 import type { TrackedBillingService, ExpandedBillEvidence } from './tracked-billing.js';
 import type { Store } from './store.js';
 import { InputError, isRecentObservation, requireText } from './validation.js';
@@ -119,7 +120,9 @@ export function previouslyMatchedShipmentBills(
   return previous;
 }
 
-type Access = (accountId: string) => Promise<{ token: string | null; verify: () => void }>;
+type Access = (
+  accountId: string,
+) => Promise<{ token: string | null; verify: () => void; revision?: number }>;
 type CheckedStock = {
   itemVersion: number;
   physical: number;
@@ -1521,7 +1524,14 @@ export class StockAvailabilityService {
     const recordIssue = this.reservationIssueRecorder(companyId);
     let check: CompanyCheck | InputError;
     try {
-      check = await this.companyCheck(companyId, batch);
+      check = await this.companyCheck(
+        companyId,
+        batch,
+        'publish',
+        undefined,
+        undefined,
+        batch instanceof ScheduledOrderReadBatch ? batch : undefined,
+      );
     } catch (error) {
       check = recordIssue(error);
     }
@@ -1791,6 +1801,7 @@ export class StockAvailabilityService {
     mode: CheckMode = 'publish',
     scope?: ReviewScope,
     previewFrom?: string,
+    scheduled?: ScheduledOrderReadBatch,
   ): Promise<CompanyCheck> {
     let checks = batch && this.batches.get(batch);
     if (batch && !checks) {
@@ -1805,7 +1816,7 @@ export class StockAvailabilityService {
     const previous = this.pending.get(companyId);
     const result = (previous ?? Promise.resolve())
       .catch(() => {})
-      .then(() => this.capture(companyId, batch, mode, scope, previewFrom));
+      .then(() => this.capture(companyId, batch, mode, scope, previewFrom, scheduled));
     this.pending.set(companyId, result);
     if (checks) {
       const entry = { until: Infinity, read: result };
@@ -1831,6 +1842,7 @@ export class StockAvailabilityService {
     mode: CheckMode = 'publish',
     scope?: ReviewScope,
     previewFrom?: string,
+    scheduled?: ScheduledOrderReadBatch,
   ): Promise<CompanyCheck> {
     const ctx = configuration(this.store, companyId);
     const saved = this.store.readStockCoverage(companyId);
@@ -1849,7 +1861,7 @@ export class StockAvailabilityService {
         : null);
     if (!coverage) throw hold(startTrackingMessage);
     const displayScope = this.store.readInventoryReservationScope(companyId);
-    const to = nowIso();
+    const to = scheduled?.cutoff(companyId) ?? nowIso();
     const issue = coverageIssue(coverage, ctx.signature, Date.parse(to));
     if (issue) throw hold(issue);
     if (mode === 'bills' && previewFrom && previewFrom < coverage.from) coverage.from = previewFrom;
@@ -1933,10 +1945,20 @@ export class StockAvailabilityService {
             const auth = await this.access(rule.accountId);
             auth.verify();
             guards.push(auth.verify);
-            if (!auth.token || !this.sources.orders.readStockOrders)
+            const reader =
+              auth.token && scheduled
+                ? scheduled.orders(
+                    this.sources.orders,
+                    companyId,
+                    rule.accountId,
+                    auth.token,
+                    auth.revision,
+                  )
+                : this.sources.orders;
+            if (!auth.token || !reader.readStockOrders)
               throw hold('Verify each participating seller account and its shipment access.');
             const requireInvoices = requireInspectedInvoices || usesInvoiceNumber(rule);
-            orders = await this.sources.orders.readStockOrders(
+            orders = await reader.readStockOrders(
               auth.token,
               coverage.from,
               to,
@@ -1982,12 +2004,15 @@ export class StockAvailabilityService {
             let bills = ledgers.get(rule.ledgerId);
             if (!bills) {
               try {
-                bills = await tally.readSalesBills(
+                const args = [
                   identity,
                   rule.ledgerId,
                   saleDay(coverage.from),
                   saleDay(to),
-                );
+                ] as const;
+                bills = await (scheduled
+                  ? scheduled.readSalesBills(tally, ctx.state.settings.tallyUrl, ...args)
+                  : tally.readSalesBills(...args));
               } catch (error) {
                 if (!allowSaved || error instanceof TallyIdentityError) throw error;
                 ledgerIssues.set(rule.ledgerId, 'The Tally sales bill read failed.');

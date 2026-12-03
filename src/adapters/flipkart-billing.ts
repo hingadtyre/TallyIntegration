@@ -763,6 +763,45 @@ function rememberLine(
 export class FlipkartBillingClient {
   constructor(private readonly options: { request?: typeof fetch; now?: () => number } = {}) {}
 
+  private sharedReads?: {
+    token: string;
+    bytes: number;
+    responses: Map<string, { data: unknown; observedAt: string }>;
+  };
+
+  /** Only the scheduled pass that owns this reader may reuse identical seller responses. */
+  forOrderCheck(token: string): FlipkartBillingClient {
+    const reader = new FlipkartBillingClient(this.options);
+    reader.sharedReads = { token, bytes: 0, responses: new Map() };
+    return reader;
+  }
+
+  private async observedRequest(
+    token: string,
+    url: string,
+    key?: string,
+    body?: unknown,
+    invoice = false,
+  ) {
+    const cache = this.sharedReads?.token === token ? this.sharedReads : undefined;
+    const previous = key && cache?.responses.get(key);
+    if (previous) return previous;
+    const data = await this.request(token, url, body, invoice);
+    const observation = {
+      data,
+      observedAt: new Date((this.options.now ?? Date.now)()).toISOString(),
+    };
+    const limit = 16 * 1024 * 1024;
+    if (key && cache && cache.responses.size < 2048 && cache.bytes < limit) {
+      const size = Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(data));
+      if (cache.bytes + size <= limit) {
+        cache.bytes += size;
+        cache.responses.set(key, observation);
+      }
+    }
+    return observation;
+  }
+
   private async verifySplitQuantity(token: string, parts: SplitIdentity[]): Promise<number> {
     const item = parts[0];
     if (
@@ -785,7 +824,7 @@ export class FlipkartBillingClient {
       incomplete();
     const url = new URL('https://api.flipkart.net/sellers/v2/orders/');
     url.searchParams.set('orderItemIds', item.orderItemId);
-    const response = record(await this.request(token, url.href));
+    const response = record((await this.observedRequest(token, url.href, url.href)).data);
     if (!Array.isArray(response.orderItems) || response.orderItems.length !== 1) incomplete();
     const actual = record(response.orderItems[0]);
     const total = orderQuantity(actual.quantity);
@@ -1126,8 +1165,15 @@ export class FlipkartBillingClient {
               pagination: { pageSize: 20 },
             }
           : undefined;
-      const page = record(await this.request(token, url, body));
-      const observedAt = new Date((this.options.now ?? Date.now)()).toISOString();
+      // A stock read validates NORMAL and SELF together, while billing validates each
+      // programme independently. Share the original response and its observation time.
+      const sharePage =
+        this.sharedReads?.token === token &&
+        filter.serviceProfiles[0] === 'NON_FBF' &&
+        ['NORMAL', 'SELF'].includes(filter.shipmentTypes[0]);
+      const key = sharePage ? JSON.stringify([filter, orderDate, url]) : undefined;
+      const { data, observedAt } = await this.observedRequest(token, url, key, body);
+      const page = record(data);
       if (
         !page ||
         typeof page.hasMore !== 'boolean' ||
@@ -1172,7 +1218,7 @@ export class FlipkartBillingClient {
     const id = identifier(shipment.shipmentId);
     const url = new URL('https://api.flipkart.net/sellers/v3/shipments');
     url.searchParams.set('shipmentIds', id);
-    const result = record(await this.request(token, url.href));
+    const result = record((await this.observedRequest(token, url.href, url.href)).data);
     if (!Array.isArray(result?.shipments) || result.shipments.length !== 1) incomplete();
     const detail = record(result.shipments[0]);
     if (
@@ -1260,7 +1306,7 @@ export class FlipkartBillingClient {
   ) {
     if (batch.some((id) => !/^[A-Za-z0-9_-]+$/u.test(id))) incomplete();
     const url = 'https://api.flipkart.net/sellers/v3/shipments/' + batch.join(',') + '/invoices';
-    const rawResult = await this.request(token, url, undefined, true);
+    const rawResult = (await this.observedRequest(token, url, url, undefined, true)).data;
     if (rawResult === null) return null;
     const result = record(rawResult);
     const numbers = new Map<string, string>();

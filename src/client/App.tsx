@@ -9,6 +9,8 @@ import { SettingsScreen } from './screens/SettingsScreen.js';
 import { MarketplacesScreen } from './screens/MarketplacesScreen.js';
 import { BillingScreen } from './screens/BillingScreen.js';
 
+import type { TrackedOrderViews } from './screens/useTrackedOrderPage.js';
+
 const screens = {
   inventory: 'Inventory',
   marketplaces: 'Marketplaces',
@@ -27,6 +29,7 @@ function isNarrowViewport() {
 export function App() {
   const workspace = useWorkspace();
   const { state, busy, error, notice } = workspace;
+  const [trackedViews] = useState<TrackedOrderViews>(() => new Map());
   const [screen, setScreen] = useState<Screen>('inventory');
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [selectedAccountId, setSelectedAccountId] = useState('');
@@ -275,6 +278,7 @@ export function App() {
           />
           {screen === 'billing' && (
             <BillingScreen
+              trackedViews={trackedViews}
               companyId={companyId}
               accountId={accountId}
               inventory={state}

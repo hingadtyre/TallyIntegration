@@ -3,7 +3,12 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { ReservationInputs, Snapshot, VerifiedItemReservations } from '../shared/contracts.js';
-import type { BillingFulfilment, BillingPreviewPeriod } from '../shared/billing-contracts.js';
+import type {
+  BillingFulfilment,
+  BillingPreviewPeriod,
+  TrackedBillHistory,
+  TrackedBillQuery,
+} from '../shared/billing-contracts.js';
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
 import {
   isVerifiedCancellation,
@@ -13,6 +18,11 @@ import {
 import { backupDatabase } from './storage/backup.js';
 import { readBilling, writeBilling, type BillingData } from './storage/billing-records.js';
 import { readBillingOrders, saveBillingOrderObservations } from './storage/billing-orders.js';
+import {
+  readTrackedBillCheck,
+  readTrackedBillPage,
+  saveTrackedBillHistory,
+} from './storage/tracked-bill-history.js';
 import { prepareDatabase } from './storage/migrations.js';
 import {
   readMarketplace,
@@ -294,6 +304,28 @@ export class Store {
       )
       .get(companyId, accountId, signature);
     return row && String(row.completed_at);
+  }
+
+  readTrackedBillCheck(companyId: string, accountId: string, signature: string) {
+    return readTrackedBillCheck(this.database, companyId, accountId, signature);
+  }
+
+  readTrackedBillPage(
+    companyId: string,
+    accountId: string,
+    signature: string,
+    query: TrackedBillQuery,
+  ) {
+    return readTrackedBillPage(this.database, companyId, accountId, signature, query);
+  }
+
+  saveTrackedBillHistory(
+    companyId: string,
+    accountId: string,
+    signature: string,
+    history: TrackedBillHistory,
+  ) {
+    saveTrackedBillHistory(this.database, companyId, accountId, signature, history);
   }
 
   readBillingPreviewCheck(

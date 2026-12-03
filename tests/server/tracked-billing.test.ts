@@ -23,6 +23,7 @@ import {
   type MarketplaceOrderLookup,
   type OrderReference,
   type TrackedBillHistory,
+  type TrackedBillPage,
 } from '../../src/shared/billing-contracts.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
 import { serverFixture } from '../support/server-fixture.js';
@@ -706,6 +707,7 @@ test('returns one sale across fulfilment groups and retains a changed identity f
   f.orders.set('smart', [sale]);
   f.bills.push(f.voucher('TALLY-101', sale.orderId));
   const first = await f.history();
+  assert.equal(first.check?.observedOrderCount, 1);
   assert.equal(first.orders.length, 1);
   assert.equal(first.billed.length, 1);
   f.orders.clear();
@@ -1144,6 +1146,40 @@ test('invoice recovery for an order found in two fulfilment types survives a lat
   assert.deepEqual(
     retained.billed.map((row) => row.bill.number),
     ['TALLY-908'],
+  );
+});
+
+test('opening, paging and searching saved bill matches never fetch seller orders or Tally bills', async (t) => {
+  const f = fixture(t);
+  const page = (query: Record<string, unknown> = {}) =>
+    f.command('tracked-page', query) as Promise<TrackedBillPage>;
+  assert.equal((await page()).hasSnapshot, false);
+  f.orders.set('standard', [{ ...f.sale('line-a'), stockShipmentId: 'shipment-a' }]);
+  f.bills.push(f.voucher('TALLY-100', 'line-a'));
+  assert.deepEqual(await f.command('tracked-refresh'), { saved: true });
+  const sourceCalls = f.calls.length;
+  assert.ok(sourceCalls > 0);
+  f.sources.tally = () => assert.fail('Opening saved history contacted Tally');
+  f.reopenLookup();
+  for (const search of ['TALLY-100', 'line-a', 'shipment-a']) {
+    const result = await page({ filter: 'billed', search, page: 2 });
+    assert.deepEqual(
+      [result.hasSnapshot, result.page, result.total, result.pageSize],
+      [true, 1, 1, 50],
+    );
+    assert.equal(result.orders[0].orderItemId, 'line-a');
+    assert.equal(result.billed[0].bill.number, 'TALLY-100');
+  }
+  assert.equal(f.calls.length, sourceCalls);
+  await assert.rejects(page({ fromDay: '2026-02-30' }), /valid calendar date/);
+  await assert.rejects(page({ fromDay: '2026-02-28', toDay: '2026-02-27' }), /end date/);
+  f.store.updateBilling((data) => {
+    data.rules[0].ledgerId = 'other-ledger';
+  });
+  assert.equal(
+    (await page()).hasSnapshot,
+    false,
+    'another billing setup must not display old matches',
   );
 });
 

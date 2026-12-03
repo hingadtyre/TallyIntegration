@@ -22,8 +22,11 @@ import type { SaveMapping } from './MappingDialog.js';
 import { FindTallyBill, type BillTarget } from './FindTallyBill.js';
 import { indiaTimestamp } from './MarketplaceOrderLookup.js';
 
+import type { TrackedOrderViews } from './useTrackedOrderPage.js';
+
 type Scope = { companyId: string; accountId: string };
 type MappingAccess = {
+  trackedViews?: TrackedOrderViews;
   inventory: Snapshot;
   onSaveMapping: SaveMapping;
   onUnsavedChange?: (dirty: boolean) => void;
@@ -34,6 +37,7 @@ export function BillingScreen({
   accountId,
   inventory,
   onSaveMapping,
+  trackedViews,
   onAccountChange,
   onConnect,
   onUnsavedChange,
@@ -69,6 +73,7 @@ export function BillingScreen({
           companyId={companyId}
           accountId={accountId}
           inventory={inventory}
+          trackedViews={trackedViews}
           onSaveMapping={onSaveMapping}
           onUnsavedChange={onUnsavedChange}
         />
@@ -133,6 +138,7 @@ function BillingReview({
   companyId,
   accountId,
   initial,
+  trackedViews,
   inventory,
   onSaveMapping,
   onUnsavedChange,
@@ -453,6 +459,7 @@ function BillingReview({
             companyId,
             accountId,
             revision: trackingRevision,
+            views: trackedViews,
             lastCompleteAt: workspace.lastTrackedCheckAt,
             headingRef: trackedHeading,
             onTrackingDateChanged: syncCheckedDate,

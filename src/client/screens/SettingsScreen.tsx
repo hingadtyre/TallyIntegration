@@ -101,8 +101,8 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
                 <span>seconds</span>
               </div>
               <small>
-                Checks orders from the confirmed stock-tracking date and reserves units for verified
-                sales awaiting a Tally bill.
+                Checks tracked orders against Tally bills. With starting stock confirmed, it also
+                updates the units reserved for unbilled sales.
               </small>
             </label>
             <label className="field">

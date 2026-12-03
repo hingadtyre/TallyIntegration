@@ -15,6 +15,7 @@ import type {
   Snapshot,
 } from '../../src/shared/contracts.js';
 import type { MarketplaceListing } from '../../src/shared/marketplace-contracts.js';
+import type { TrackedBillPage } from '../../src/shared/billing-contracts.js';
 import {
   MarketplaceService,
   type AccountConnection,
@@ -391,6 +392,7 @@ async function mappedInventory(
     tyreFloor?: boolean;
     physical?: number;
     orderReader?: BillingSources['orders'];
+    onLedgerRead?: () => void;
   } = {},
 ) {
   let physical = options.physical ?? 14;
@@ -415,6 +417,7 @@ async function mappedInventory(
       },
       readStock,
       readSalesBills: async () => {
+        options.onLedgerRead?.();
         checkTallyConnection();
         return structuredClone(bills);
       },
@@ -511,6 +514,151 @@ async function mappedInventory(
     },
   };
 }
+
+test('the order timer checks billing-only sellers with sync off, shares competing reads and serves saved pages during refresh', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const groups: string[] = [];
+  let ledgerReads = 0;
+  let unavailable = false;
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const pause = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const s = await mappedInventory(t, 'manual', {
+    coverage: false,
+    onLedgerRead: () => {
+      ledgerReads++;
+    },
+    orderReader: {
+      readOrders: async () => [],
+      async readFulfilmentOrders(token, _from, _to, group) {
+        groups.push(token + ':' + group);
+        entered();
+        await pause;
+        if (unavailable && token === 'seller-a' && group === 'smart') throw new Error('offline');
+        return [];
+      },
+    },
+  });
+  const second = await s.f.add('seller-b');
+  const companyId = s.item.companyId;
+  s.f.store.updateBilling((data) => {
+    for (const account of [s.account, second])
+      data.rules.push({
+        companyId,
+        accountId: account.id,
+        ledgerId: 'shared',
+        ledgerName: 'Sales',
+        field: 'reference',
+        reference: 'orderItemId',
+      });
+  });
+  const first = { companyId, accountId: s.f.store.readBilling().rules[0].accountId };
+  const priorDay = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  s.f.store.saveBillingTrackingStart(companyId, priorDay + 'T18:30:00.000Z');
+  assert.equal(s.f.store.readStockCoverage(companyId), null);
+  assert.equal(s.f.store.read().companies.find((c) => c.id === companyId)?.automation, false);
+  const timers = new Map<number, () => void>();
+  const orderDelay = s.f.store.read().settings.marketplaceSeconds * 1000;
+  let orderSchedules = 0;
+  const inventory = s.inventory({
+    now: Date.now,
+    schedule(callback, delay) {
+      if (delay === orderDelay) orderSchedules++;
+      timers.set(delay, callback);
+      return () => timers.delete(delay);
+    },
+  });
+  const page = (accountId: string) =>
+    s.f.service.billingCommand('/api/billing/tracked-page', {
+      companyId,
+      accountId,
+    }) as Promise<TrackedBillPage>;
+  inventory.start();
+  try {
+    await inventory.idle();
+    const tick = () => timers.get(orderDelay)!();
+    tick();
+    await started;
+    const foreground = s.f.service.billingCommand('/api/billing/tracked-refresh', first);
+    assert.equal((await page(first.accountId)).hasSnapshot, false);
+    assert.ok(await s.f.service.billingCommand('/api/billing/workspace', first));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(orderSchedules, 2, 'reservation polling continues during a slow billing read');
+    tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(orderSchedules, 3);
+    assert.equal(groups.length, 1, 'the timer leaves the in-flight billing sweep in charge');
+    release();
+    await foreground;
+    await inventory.idle();
+    for (const account of [s.account, second]) {
+      const saved = await page(account.id);
+      assert.equal(saved.hasSnapshot, true);
+      assert.equal(saved.check?.complete, true);
+    }
+    assert.equal(groups.length, 10);
+    assert.equal(new Set(groups).size, 10);
+    assert.equal(ledgerReads, 1, 'both sellers reconcile against the same fresh Tally ledger');
+    const savedCheck = (await page(first.accountId)).check;
+    t.mock.timers.tick(orderDelay - 1);
+    tick();
+    await inventory.idle();
+    assert.equal(groups.length, 10, 'a recent complete check covers this scheduled poll');
+    assert.deepEqual((await page(first.accountId)).check, savedCheck);
+    t.mock.timers.tick(1);
+    tick();
+    await inventory.idle();
+    assert.equal(
+      groups.length,
+      20,
+      'the next tick reads all five programmes again for both sellers',
+    );
+    unavailable = true;
+    t.mock.timers.tick(orderDelay);
+    tick();
+    await inventory.idle();
+    const partial = await page(first.accountId);
+    assert.equal(partial.check?.complete, false);
+    unavailable = false;
+    await s.f.service.billingCommand('/api/billing/tracked-refresh', {
+      ...first,
+      checkId: partial.check!.id,
+      retryGroup: 'smart',
+    });
+    assert.equal((await page(first.accountId)).check?.complete, true);
+    assert.equal(groups.length, 31, 'retry reads just the failed seller programme');
+    tick();
+    await inventory.idle();
+    assert.equal(
+      groups.length,
+      41,
+      'a recently incomplete seller still receives a scheduled check',
+    );
+    await s.f.service.billingCommand('/api/billing/tracked-refresh', first);
+    assert.equal(groups.length, 51, 'a standalone manual refresh always reads the sources');
+    s.f.store.updateBilling((data) => {
+      data.rules.find((rule) => rule.accountId === first.accountId)!.field = 'narration';
+    });
+    tick();
+    await inventory.idle();
+    assert.equal(
+      groups.length,
+      61,
+      'changed bill matching makes the company setup due immediately',
+    );
+    assert.equal((await page(first.accountId)).check?.complete, true);
+    assert.equal(s.f.writes.length, 0);
+  } finally {
+    release();
+    inventory.stop();
+    await inventory.idle();
+  }
+});
 
 test('opening Inventory shares one background verification and keeps the previous reading through failure and restart', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 4, packSize: 4, tyreFloor: false });

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 23;
+export const CURRENT_SCHEMA_VERSION = 24;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -24,7 +24,8 @@ export function createSchema(
     | 20
     | 21
     | 22
-    | 23 = CURRENT_SCHEMA_VERSION,
+    | 23
+    | 24 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -142,6 +143,37 @@ export function createSchema(
   if (version >= 20) addRefreshStatus(database);
   if (version >= 21) addTyreAdvertise100(database);
   if (version >= 23) createReservationInputs(database);
+  if (version >= 24) createTrackedBillHistory(database);
+}
+
+export function createTrackedBillHistory(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE tracked_bill_checks (
+      company_id TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      signature TEXT NOT NULL,
+      check_result TEXT NOT NULL CHECK (json_valid(check_result) AND
+        json_type(check_result, '$.groups') IS 'array' AND
+        julianday(json_extract(check_result, '$.to')) IS NOT NULL),
+      PRIMARY KEY (company_id, account_id),
+      FOREIGN KEY (company_id, account_id) REFERENCES billing_rules(company_id, account_id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TABLE tracked_bill_items (
+      company_id TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      order_item_id TEXT NOT NULL,
+      order_time INTEGER NOT NULL,
+      category TEXT NOT NULL CHECK (category IN ('billed','unresolved','closed')),
+      search_text TEXT NOT NULL,
+      order_result TEXT NOT NULL CHECK (json_valid(order_result) AND
+        json_extract(order_result, '$.orderItemId') IS order_item_id),
+      bills TEXT NOT NULL CHECK (json_type(bills) IS 'array'),
+      PRIMARY KEY (company_id, account_id, order_item_id),
+      FOREIGN KEY (company_id, account_id) REFERENCES tracked_bill_checks(company_id, account_id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE INDEX tracked_bill_items_time ON tracked_bill_items(company_id, account_id, order_time DESC, order_item_id);
+    CREATE INDEX tracked_bill_items_status ON tracked_bill_items(company_id, account_id, category, order_time DESC, order_item_id);
+  `);
 }
 
 export function createReservationInputs(database: DatabaseSync): void {

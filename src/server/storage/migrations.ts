@@ -18,6 +18,7 @@ import {
   createBillingSchema,
   createBillingOrdersSchema,
   createBillingCheckReceipts,
+  createTrackedBillHistory,
   createInventoryReservationHistory,
   createReservationInputs,
   addRefreshStatus,
@@ -101,6 +102,7 @@ export function prepareDatabase(
   if (version >= 6) verifyStockCoverage(database);
   if (version >= 14) verifyBillingOrders(database);
   if (version >= 19) readInventoryReservations(database);
+  if (version >= 23) verifyReservationInputs(database);
   const original = version === 1 ? legacyJson(database) : JSON.stringify(readSnapshot(database));
   const state = version === 1 ? parseLegacySnapshot(original) : readSnapshot(database);
   requireMode(state, mode);
@@ -141,6 +143,7 @@ export function prepareDatabase(
       if (version < 21) addTyreAdvertise100(database);
       if (version < 22) upgradeBillingLinks(database);
       if (version < 23) createReservationInputs(database);
+      if (version < 24) createTrackedBillHistory(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     // The old-schema reader converted holds to pauses with their drafts and queued work.

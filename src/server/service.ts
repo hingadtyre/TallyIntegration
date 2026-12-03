@@ -37,6 +37,7 @@ import {
 } from './proposals.js';
 import { saveSettings } from './settings.js';
 import { StockRefresh, type TallyReaderFactory } from './stock-refresh.js';
+import { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
 import { stockConfiguration } from './stock-configuration.js';
 import type { InventoryReservationScope, Store } from './store.js';
 import {
@@ -173,6 +174,7 @@ export class InventoryService {
   private readonly polling: PollingLoop;
   private readonly catalogPolling: PollingLoop;
   private readonly orderPolling: PollingLoop;
+  private scheduledBilling?: Promise<void>;
   private readonly confirmationPolling: PollingLoop;
   private readonly draftPolling: PollingLoop;
   private readonly draftClock: () => number;
@@ -225,7 +227,7 @@ export class InventoryService {
       timers: dependencies.timers,
     });
     this.orderPolling = new PollingLoop({
-      task: async () => (await this.syncPending(undefined, true)).orderFailures === 0,
+      task: () => this.checkScheduledOrders(),
       intervalMilliseconds: () => store.read().settings.marketplaceSeconds * 1000,
       enabled: () => !!this.marketplaces && store.read().mode === 'live',
       nextRunChanged: () => {},
@@ -1381,6 +1383,36 @@ export class InventoryService {
     return success;
   }
 
+  private async checkScheduledOrders(): Promise<boolean> {
+    const batch = this.scheduledBilling ? undefined : new ScheduledOrderReadBatch();
+    const pass = await this.syncPending(undefined, true, batch);
+    // A slow history check must not delay the next reservation poll or start another sweep.
+    if (batch) {
+      this.scheduledBilling = this.checkScheduledBills(batch)
+        .catch((error) => this.diagnostics.error('tracked-billing', error))
+        .finally(() => {
+          this.scheduledBilling = undefined;
+        });
+    }
+    return pass.orderFailures === 0;
+  }
+
+  private async checkScheduledBills(batch: ScheduledOrderReadBatch): Promise<void> {
+    // A billing-only seller can have a confirmed rule and tracking date without stock coverage.
+    for (const { companyId, accountId } of this.store.readBilling().rules) {
+      if (!this.store.readBillingTrackingStart(companyId)) continue;
+      try {
+        await this.marketplaces?.billingCommand(
+          '/api/billing/tracked-refresh',
+          { companyId, accountId },
+          batch,
+        );
+      } catch (error) {
+        this.diagnostics.error('tracked-billing', error);
+      }
+    }
+  }
+
   private async syncPending(
     companyId: string | undefined,
     checkOrders: boolean,
@@ -1570,6 +1602,7 @@ export class InventoryService {
       this.orderPolling.idle(),
       this.draftPolling.idle(),
     ]);
+    await this.scheduledBilling;
     while (this.orderWake) await this.orderWake;
   }
 }

@@ -38,6 +38,52 @@ const shipment = {
 const empty = () => Response.json({ hasMore: false, shipments: [] });
 const searchable = ['PICKUP_COMPLETE', 'SHIPPED', 'DELIVERED'];
 
+test('a single order poll reuses identical stock and billing search pages with their original observation time', async () => {
+  let requests = 0;
+  let now = Date.parse(to);
+  const source = new FlipkartBillingClient({
+    now: () => now,
+    request: async (url, options) => {
+      requests++;
+      if (String(url).endsWith('/invoices'))
+        return Response.json({
+          invoices: [
+            { shipmentId: shipment.shipmentId, invoiceNumber: 'INV-1', orderItems: [baseItem] },
+          ],
+        });
+      if (options?.method === 'GET') return Response.json({ shipments: [shipment] });
+      const { filter } = JSON.parse(String(options?.body));
+      if (filter.type === 'preDispatch' && !filter.hold && filter.shipmentTypes[0] === 'NORMAL')
+        return Response.json({
+          hasMore: false,
+          shipments: [{ ...shipment, locationId: undefined }],
+        });
+      return empty();
+    },
+  });
+  const reader = source.forOrderCheck(token);
+  const [stock] = await reader.readStockOrders(token, from, to, true);
+  const stockRequests = requests;
+  now += 60_000;
+  const [billing] = await reader.readFulfilmentOrders(token, from, to, 'standard', true);
+  await reader.readFulfilmentOrders(token, from, to, 'selfShip');
+  assert.equal(requests, stockRequests);
+  assert.equal(billing.statusVerifiedAt, stock.statusVerifiedAt);
+  assert.equal(billing.invoiceNumber, 'INV-1');
+  assert.equal(billing.locationId, shipment.locationId);
+  await reader.readFulfilmentOrders('another-account', from, to, 'standard');
+  assert.ok(requests > stockRequests, 'seller tokens are isolated');
+  const beforeLonger = requests;
+  await reader.readFulfilmentOrders(token, '2026-10-31T00:00:00Z', to, 'standard');
+  assert.ok(requests > beforeLonger, 'different tracking periods require their own search');
+  const beforeNext = requests;
+  const [next] = await source
+    .forOrderCheck(token)
+    .readFulfilmentOrders(token, from, to, 'standard');
+  assert.ok(requests > beforeNext);
+  assert.notEqual(next.statusVerifiedAt, stock.statusVerifiedAt);
+});
+
 test('summarizing verified shipment components preserves a child identity conflict and input order', () => {
   const identity = { ...baseItem, invoiceNumber: null, locationId: shipment.locationId };
   const first = shipmentEvidence({ ...identity, quantity: 1, stockDisposition: 'cancelled' }, 'a');

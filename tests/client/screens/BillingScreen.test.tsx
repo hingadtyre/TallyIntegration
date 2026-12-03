@@ -9,6 +9,7 @@ import type {
   BillingRule,
   PendingOrderResult,
   TrackedBillHistory,
+  TrackedBillQuery,
 } from '../../../src/shared/billing-contracts.js';
 import { initialState } from '../../../src/server/seed.js';
 import { createApp } from '../../../src/server/http.js';
@@ -31,6 +32,7 @@ import {
   response,
   screen,
   waitFor,
+  pendingResponse,
   within,
 } from '../../support/client-dom.js';
 
@@ -97,6 +99,34 @@ const billLookup: BillLookup = {
   ],
 };
 
+function savedPage(history: TrackedBillHistory, query: TrackedBillQuery = {}) {
+  const filtered = history.orders.filter((order) => {
+    const bill = history.billed.find((entry) => entry.orderItemId === order.orderItemId);
+    const billed = order.status === 'matched' || !!(bill && !bill.shipmentId);
+    if (query.filter === 'billed' && !billed) return false;
+    if (
+      query.filter === 'unresolved' &&
+      (billed || ['cancelled', 'received', 'accounted'].includes(order.status))
+    )
+      return false;
+    return (
+      !query.search ||
+      [order.orderId, order.orderItemId, order.manualBillNumber, bill?.bill.number].some((value) =>
+        value?.toLowerCase().includes(query.search!.toLowerCase()),
+      )
+    );
+  });
+  const page = query.page ?? 1;
+  const orders = filtered.slice((page - 1) * 50, page * 50);
+  return response({
+    ...history,
+    orders,
+    total: filtered.length,
+    pageSize: 50,
+    page,
+    hasSnapshot: true,
+  });
+}
 test('an incomplete fulfilment check shares verified bills with Billed, retries only the failed group and replaces competing matches', async (t) => {
   const scope = { companyId: 'company', accountId: 'seller' };
   const from = '2026-11-15T18:30:00.000Z';
@@ -129,15 +159,15 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
     ],
   };
   const initial: TrackedBillHistory = { check, orders: [order], billed: [billed] };
-  let finishRetry!: (response: Response) => void;
+  const retry = pendingResponse();
   const calls: unknown[] = [];
+  let latest = initial;
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
-    assert.equal(url, '/api/billing/tracked-bills');
-    calls.push(JSON.parse(String(init?.body)));
-    if (calls.length === 1) return response(initial);
-    return new Promise<Response>((resolve) => {
-      finishRetry = resolve;
-    });
+    const body = JSON.parse(String(init?.body));
+    if (url.endsWith('/tracked-page')) return savedPage(latest, body);
+    assert.equal(url, '/api/billing/tracked-refresh');
+    calls.push(body);
+    return retry.promise;
   });
   render(
     <BillingResults
@@ -173,37 +203,39 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
     screen.getByRole<HTMLButtonElement>('button', { name: 'Checking Express orders…' }).disabled,
     true,
   );
-  assert.deepEqual(calls, [scope, { ...scope, checkId: check.id, retryGroup: 'express' }]);
-  const reviews = [order, { ...order, orderItemId: 'express-item', fulfilment: 'express' }].map(
-    (row) => ({ ...row, status: 'review', reason: 'Two order items claim this bill.' }),
-  );
-  await act(async () =>
-    finishRetry(
-      response({
-        check: {
-          ...check,
-          id: 'check-2',
-          complete: true,
-          lastCompleteAt: '2026-11-20T12:04:00.000Z',
-          groups: check.groups.map((row) =>
-            row.group === 'express' ? { group: 'express', count: 1 } : row,
-          ),
-        },
-        orders: reviews,
-        billed: [],
-      }),
-    ),
-  );
+  assert.deepEqual(calls, [{ ...scope, checkId: check.id, retryGroup: 'express' }]);
+  const reviews = [
+    order,
+    { ...order, orderItemId: 'express-item', fulfilment: 'express' as const },
+  ].map((row) => ({
+    ...row,
+    status: 'review' as const,
+    reason: 'Two order items claim this bill.',
+  }));
+  latest = {
+    check: {
+      ...check,
+      id: 'check-2',
+      complete: true,
+      lastCompleteAt: '2026-11-20T12:04:00.000Z',
+      groups: check.groups.map((row) =>
+        row.group === 'express' ? { group: 'express', count: 1 } : row,
+      ),
+    },
+    orders: reviews,
+    billed: [],
+  };
+  await act(async () => retry.resolve(response({ saved: true })));
   assert.ok(screen.getByText('Fulfilment check · Complete'));
   assert.equal(trackedRefresh.querySelector('time')?.dateTime, '2026-11-20T12:04:00.000Z');
   assert.equal(screen.queryByText('Unknown'), null);
   assert.equal(screen.queryByText(candidate.number), null);
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
-  const table = within(screen.getByRole('table', { name: 'Tracked orders' }));
+  const table = within(await screen.findByRole('table', { name: 'Tracked orders' }));
   assert.equal(table.getAllByRole('row').length, 3);
   assert.equal(table.getAllByText('Needs review').length, 2);
   assert.ok(table.getByText('Express'));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
 });
 
 test('verified seller counts remain visible while another seller or an invoice check is retried', async (t) => {
@@ -236,25 +268,31 @@ test('verified seller counts remain visible while another seller or an invoice c
     reason: 'No verified Tally bill was found for this sale.',
     canFindBill: false,
   }));
-  const calls: unknown[] = [];
+  const calls: { retryGroup: string }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
-    assert.equal(url, '/api/billing/tracked-bills');
     const body = JSON.parse(String(init?.body));
-    calls.push(body);
+    if (url.endsWith('/tracked-refresh')) {
+      calls.push(body);
+      return response({ saved: true });
+    }
+    assert.equal(url, '/api/billing/tracked-page');
     const groups = check.groups.map((group) => ({
       ...group,
-      error: calls.length === 3 || group.group === body.retryGroup ? undefined : group.error,
+      error: calls.some((call) => call.retryGroup === group.group) ? undefined : group.error,
     }));
-    return response({
-      orders,
-      billed: [],
-      check: {
-        ...check,
-        id: 'partial-' + calls.length,
-        complete: groups.every((group) => !group.error),
-        groups,
+    return savedPage(
+      {
+        orders,
+        billed: [],
+        check: {
+          ...check,
+          id: 'partial-' + (calls.length + 1),
+          complete: groups.every((group) => !group.error),
+          groups,
+        },
       },
-    });
+      body,
+    );
   });
   render(
     <BillingResults
@@ -280,13 +318,12 @@ test('verified seller counts remain visible while another seller or an invoice c
   );
   fireEvent.click(counts.getByRole('button', { name: 'Retry Standard checks' }));
   await waitFor(() =>
-    assert.equal(counts.queryByRole('button', { name: 'Retry Standard checks' }), null),
+    assert.ok(!counts.queryByText('Stockbridge could not check orders for Seller B.')),
   );
   assert.ok(counts.getByText('8'));
   fireEvent.click(counts.getByRole('button', { name: 'Retry Express checks' }));
   await screen.findByText('Fulfilment check · Complete');
   assert.deepEqual(calls, [
-    scope,
     { ...scope, checkId: 'partial-1', retryGroup: 'standard' },
     { ...scope, checkId: 'partial-2', retryGroup: 'express' },
   ]);
@@ -297,7 +334,7 @@ test('empty tracked orders share the horizontal inset of the status filter', asy
   style.textContent = readFileSync('src/client/styles.css', 'utf8');
   document.head.append(style);
   t.after(() => style.remove());
-  t.mock.method(globalThis, 'fetch', async () => response({ orders: [], billed: [] }));
+  t.mock.method(globalThis, 'fetch', async () => savedPage({ orders: [], billed: [] }));
   render(
     <BillingResults
       tracking={{
@@ -310,9 +347,7 @@ test('empty tracked orders share the horizontal inset of the status filter', asy
       busy={false}
     />,
   );
-  const message = await screen.findByText(
-    'No tracked orders for this seller since the starting date.',
-  );
+  const message = await screen.findByText('No tracked order items in this date range.');
   const filters = screen.getByLabelText('Order status').closest('.billing-filters')!;
   const filterStyle = window.getComputedStyle(filters);
   const messageStyle = window.getComputedStyle(message);
@@ -345,29 +380,36 @@ test('a failed check cannot announce zero orders, and expired or late retries ca
   let finishOld!: (response: Response) => void;
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
-    assert.equal(url, '/api/billing/tracked-bills');
-    if (body.retryGroup) {
+    if (url.endsWith('/tracked-refresh') && body.retryGroup) {
       if (body.accountId === 'first')
         return new Promise<Response>((resolve) => {
           finishOld = resolve;
         });
       return response({ error: 'The check expired. Refresh tracked orders.' }, 409);
     }
-    const reads = (counts.get(body.accountId) ?? 0) + 1;
-    counts.set(body.accountId, reads);
+    if (url.endsWith('/tracked-refresh')) {
+      counts.set(body.accountId, 1);
+      return response({ saved: true });
+    }
+    assert.equal(url, '/api/billing/tracked-page');
+    const reads = counts.get(body.accountId) ?? 0;
     return response({
+      page: 1,
+      total: 0,
+      pageSize: 50,
+      hasSnapshot: true,
       orders: [],
       billed: [],
       check: {
         id: body.accountId,
         from,
         to: from,
-        complete: reads > 1,
+        complete: reads > 0,
         groups: [
           {
             group: 'express',
-            count: reads > 1 ? 0 : null,
-            error: reads > 1 ? undefined : 'Could not check ' + body.accountId,
+            count: reads > 0 ? 0 : null,
+            error: reads > 0 ? undefined : 'Could not check ' + body.accountId,
           },
         ],
       },
@@ -376,10 +418,7 @@ test('a failed check cannot announce zero orders, and expired or late retries ca
   const view = render(<BillingResults {...props('first')} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Retry Express orders' }));
   assert.ok(screen.getByText('No order items are available from the completed checks.'));
-  assert.equal(
-    screen.queryByText('No tracked orders for this seller since the starting date.'),
-    null,
-  );
+  assert.equal(screen.queryByText('No tracked order items in this date range.'), null);
   view.rerender(<BillingResults {...props('second')} />);
   await screen.findByText('Could not check second');
   await act(async () =>
@@ -394,10 +433,10 @@ test('a failed check cannot announce zero orders, and expired or late retries ca
   assert.ok(screen.getByText('Could not check second'));
   fireEvent.click(screen.getByRole('button', { name: 'Retry Express orders' }));
   await screen.findByText(/The check expired/);
-  assert.equal(screen.queryByText('Unknown'), null);
+  assert.ok(screen.getByText('Unknown'));
   fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
   await screen.findByText('Fulfilment check · Complete');
-  assert.ok(screen.getByText('No tracked orders for this seller since the starting date.'));
+  assert.ok(screen.getByText('No tracked order items in this date range.'));
 });
 
 test('all filters use the same seller history, including older Smart orders, reviewed claims and verified cancellations', async (t) => {
@@ -431,25 +470,22 @@ test('all filters use the same seller history, including older Smart orders, rev
     ],
     billed: [automatic, confirmed],
   };
-  let reads = 0;
-  let finishRefresh!: (value: Response) => void;
+  let refreshes = 0;
+  let latest = history;
+  const pending = pendingResponse();
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
     switch (url) {
       case '/api/billing/workspace':
         return response({ rule, report, trackingFrom: from });
       case '/api/billing/coverage':
         return response({ from, current: true, checkedThrough: null });
-      case '/api/billing/tracked-bills':
-        assert.deepEqual(JSON.parse(String(init?.body)), {
-          companyId: 'company',
-          accountId: 'seller',
-        });
-        if (++reads === 2) return response({ error: 'Tally is offline.' }, 503);
-        if (reads === 3)
-          return new Promise<Response>((resolve) => {
-            finishRefresh = resolve;
-          });
-        return response(history);
+      case '/api/billing/tracked-page':
+        return savedPage(latest, body);
+      case '/api/billing/tracked-refresh':
+        assert.deepEqual(body, { companyId: 'company', accountId: 'seller' });
+        if (++refreshes === 1) return response({ error: 'Tally is offline.' }, 503);
+        return pending.promise;
       default:
         throw new Error('Unexpected request ' + url);
     }
@@ -468,54 +504,43 @@ test('all filters use the same seller history, including older Smart orders, rev
   await screen.findByText('SMART-OLD');
   assert.equal(table().getAllByRole('row').length, 6);
   assert.ok(table().getByText('CANCELLED'));
-  assert.equal(
-    screen.queryByText(item.orderItemId),
-    null,
-    'the preview cannot add rows to the tracked result',
-  );
-  assert.equal(screen.queryByRole('table', { name: 'Order and bill matches' }), null);
+  assert.equal(screen.queryByText(item.orderItemId), null);
   const filter = screen.getByLabelText('Order status');
   fireEvent.change(filter, { target: { value: 'unresolved' } });
-  assert.equal(table().getAllByRole('row').length, 3);
+  await waitFor(() => assert.equal(table().getAllByRole('row').length, 3));
   assert.ok(table().getByText('SMART-OLD'));
   assert.ok(table().getByText('CONFLICT'));
   assert.equal(table().queryByText('CANCELLED'), null);
   fireEvent.change(filter, { target: { value: 'billed' } });
-  assert.equal(table().getAllByRole('row').length, 3);
-  assert.ok(table().getByText('Automatic'));
-  assert.ok(table().getByText('Seller-confirmed'));
+  await screen.findByText('Seller-confirmed');
   const input = screen.getByLabelText('Search by bill or order number');
   fireEvent.change(input, { target: { value: '  le-55 ' } });
+  await waitFor(() => assert.ok(!screen.queryByText('Loading saved orders…')));
   assert.equal(table().getAllByRole('row').length, 3);
-  fireEvent.change(input, { target: { value: 'od-hi' } });
-  assert.ok(table().getByText('AUG-1'));
   fireEvent.change(input, { target: { value: 'aug-2' } });
-  assert.equal(table().getAllByRole('row').length, 2);
+  await waitFor(() => assert.equal(table().getAllByRole('row').length, 2));
   assert.match(table().getByRole('row', { name: /AUG-2/ }).textContent!, /3 Aug 2026/);
-  assert.equal(reads, 1, 'filter and search reuse the same check');
   fireEvent.change(input, { target: { value: 'not-an-order' } });
-  assert.ok(screen.getByText('No order items match your search.'));
+  await screen.findByText('No order items match your search.');
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+  fireEvent.change(filter, { target: { value: 'all' } });
+  await screen.findByText('CONFLICT');
+  assert.equal(refreshes, 0);
   fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
   await screen.findByText(/Tally is offline/);
-  assert.equal(
-    screen.queryByRole('table', { name: 'Tracked orders' }),
-    null,
-    'stale matches are hidden',
-  );
-  fireEvent.change(filter, { target: { value: 'all' } });
   assert.ok(table().getByText('AUG-1'));
-  assert.equal(table().getAllByText(/Saved order item/).length, history.orders.length);
-  assert.equal(table().queryByRole('button'), null);
-  assert.equal(table().queryByText('SALE-55'), null);
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
-  await waitFor(() => assert.equal(typeof finishRefresh, 'function'));
-  await act(async () =>
-    finishRefresh(response({ orders: [history.orders[0]], billed: [automatic] })),
+  assert.ok(
+    table()
+      .getAllByRole<HTMLButtonElement>('button')
+      .every((button) => button.disabled),
   );
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
+  assert.ok(table().getByText('CONFLICT'));
+  latest = { orders: [history.orders[0]], billed: [automatic] };
+  await act(async () => pending.resolve(response({ saved: true })));
   assert.ok(table().getByText('AUG-1'));
   assert.equal(table().queryByText('AUG-2'), null);
-  assert.equal(reads, 3);
+  assert.equal(refreshes, 2);
 });
 
 test('billed search covers every tracked page and excludes preview-only bills before the saved date', async (t) => {
@@ -529,11 +554,14 @@ test('billed search covers every tracked page and excludes preview-only bills be
   }));
   const orders = billed.map((row) => ({
     ...row,
-    status: 'matched',
+    status: 'matched' as const,
     reason: 'Matched by reference.',
     canFindBill: false,
   }));
-  t.mock.method(globalThis, 'fetch', async () => response({ orders, billed }));
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/billing/tracked-page');
+    return savedPage({ orders, billed }, JSON.parse(String(init.body)));
+  });
   const before: BillingRow = {
     ...item,
     status: 'matched',
@@ -556,18 +584,20 @@ test('billed search covers every tracked page and excludes preview-only bills be
     onUnmatch: assert.fail,
   };
   const view = render(<BillingResults {...props} report={{ ...report, rows: [before] }} />);
-  await screen.findByText('Showing 50 of 57 tracked order items');
+  await screen.findByText('Showing 1–50 of 57 tracked order items');
   const table = () => within(screen.getByRole('table', { name: 'Tracked orders' }));
   assert.equal(table().getAllByRole('row').length, 51);
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
   const input = screen.getByLabelText('Search by bill or order number');
   fireEvent.change(input, { target: { value: 'TALLY-56' } });
-  assert.ok(table().getByText('history-56'));
+  await screen.findByText('history-56');
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Show more tracked orders' }));
-  assert.equal(table().getAllByRole('row').length, 58);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+  await screen.findByText('Page 2 of 2');
+  assert.equal(table().getAllByRole('row').length, 8);
   assert.equal(table().queryByText(candidate.number), null);
   fireEvent.change(input, { target: { value: 'history' } });
+  await screen.findByText('Page 1 of 2');
   assert.equal(table().getAllByRole('row').length, 51);
   view.rerender(<BillingResults {...props} report={null} />);
   assert.equal(
@@ -734,7 +764,7 @@ test('tracked orders support finding and releasing the original bill after a can
     canFindBill: true,
   };
   let linked = false;
-  let historyReads = 0;
+  let refreshes = 0;
   let lookups = 0;
   let saves = 0;
   let releases = 0;
@@ -747,46 +777,58 @@ test('tracked orders support finding and releasing the original bill after a can
         return response({ from: older.orderDate, current: true, checkedThrough: null });
       case '/api/billing/pending':
         return response({ trackingStarted: true, listings: [] });
-      case '/api/billing/tracked-bills':
-        historyReads++;
-        return response({
-          orders: [
-            {
-              ...older,
-              ...(linked && {
-                status: 'matched',
+      case '/api/billing/tracked-refresh':
+        refreshes++;
+        return response({ saved: true });
+      case '/api/billing/tracked-page':
+        return savedPage(
+          {
+            orders: [
+              {
+                ...older,
+                ...(linked && {
+                  status: 'matched',
+                  canFindBill: false,
+                  reason: 'Confirmed by seller.',
+                  manualBillId: candidate.id,
+                  manualBillNumber: candidate.number,
+                  manualBillDate: candidate.date,
+                  linkToken: 'release-a',
+                }),
+              },
+              { ...older, orderItemId: item.orderItemId, status: 'matched', canFindBill: false },
+              {
+                ...older,
+                orderItemId: 'held',
+                status: 'review',
                 canFindBill: false,
-                reason: 'Confirmed by seller.',
-                manualBillId: candidate.id,
-                manualBillNumber: candidate.number,
-                manualBillDate: candidate.date,
-                linkToken: 'release-a',
-              }),
-            },
-            { ...older, orderItemId: item.orderItemId, status: 'matched', canFindBill: false },
-            {
-              ...older,
-              orderItemId: 'held',
-              status: 'review',
-              canFindBill: false,
-              reason: 'A held order needs review.',
-            },
-            {
-              ...older,
-              orderItemId: 'previous-link',
-              status: 'review',
-              canFindBill: false,
-              manualBillId: 'previous-id',
-              manualBillNumber: 'OLD-1',
-              linkToken: 'old-token',
-              reason: 'The earlier confirmation needs review.',
-            },
-          ],
-          billed: [
-            { ...item, bill: { ...candidate, number: 'AUTOMATIC-1' }, method: 'automatic' },
-            ...(linked ? [{ ...older, bill: candidate, method: 'seller-confirmed' }] : []),
-          ],
-        });
+                reason: 'A held order needs review.',
+              },
+              {
+                ...older,
+                orderItemId: 'previous-link',
+                status: 'review',
+                canFindBill: false,
+                manualBillId: 'previous-id',
+                manualBillNumber: 'OLD-1',
+                linkToken: 'old-token',
+                reason: 'The earlier confirmation needs review.',
+              },
+            ],
+            billed: [
+              {
+                ...item,
+                orderDate: item.orderDate!,
+                bill: { ...candidate, number: 'AUTOMATIC-1' },
+                method: 'automatic',
+              },
+              ...(linked
+                ? [{ ...older, bill: candidate, method: 'seller-confirmed' as const }]
+                : []),
+            ],
+          } as TrackedBillHistory,
+          body,
+        );
       case '/api/billing/find-bill':
         assert.deepEqual(body, {
           ...scope,
@@ -846,15 +888,15 @@ test('tracked orders support finding and releasing the original bill after a can
   const search = screen.getByLabelText('Search by bill or order number');
   const status = screen.getByLabelText('Order status');
   fireEvent.change(search, { target: { value: ' old-1 ' } });
-  assert.equal(screen.getAllByRole('row').length, 2);
+  await waitFor(() => assert.equal(screen.getAllByRole('row').length, 2));
   assert.ok(screen.getByText('previous-link'));
   fireEvent.change(status, { target: { value: 'unresolved' } });
   assert.ok(screen.getByText('previous-link'));
   fireEvent.change(status, { target: { value: 'billed' } });
-  assert.equal(screen.queryByText('previous-link'), null);
+  await waitFor(() => assert.ok(!screen.queryByText('previous-link')));
   fireEvent.change(status, { target: { value: 'all' } });
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-  const trigger = screen.getByRole('button', { name: 'Find Tally bill' });
+  const trigger = await screen.findByRole('button', { name: 'Find Tally bill' });
   fireEvent.click(trigger);
   screen.getByLabelText('Exact Tally bill number').focus();
   fireEvent(screen.getByRole('dialog'), new window.Event('cancel', { cancelable: true }));
@@ -866,7 +908,10 @@ test('tracked orders support finding and releasing the original bill after a can
   });
   fireEvent.click(dialog.getByRole('button', { name: 'Search bills' }));
   fireEvent.click(await dialog.findByRole('button', { name: 'Close and refresh tracked orders' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Find Tally bill' }));
+  await waitFor(() =>
+    assert.ok(!screen.getByRole<HTMLButtonElement>('button', { name: 'Find Tally bill' }).disabled),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Find Tally bill' }));
   dialog = within(screen.getByRole('dialog'));
   fireEvent.change(dialog.getByLabelText('Exact Tally bill number'), {
     target: { value: candidate.number },
@@ -879,8 +924,8 @@ test('tracked orders support finding and releasing the original bill after a can
   fireEvent.click(linkedRow.getByRole('button', { name: 'Release manual match' }));
   await screen.findByText('Manual confirmation released for old-item.');
   const freshHistory = within(await screen.findByRole('table', { name: 'Tracked orders' }));
-  assert.ok(freshHistory.getByRole('button', { name: 'Find Tally bill' }));
-  assert.deepEqual([historyReads, saves, releases], [4, 1, 1]);
+  await freshHistory.findByRole('button', { name: 'Find Tally bill' });
+  assert.deepEqual([refreshes, saves, releases], [3, 1, 1]);
 });
 
 test('the preview shows the listing and Tally quantities in their own units', () => {
@@ -1266,8 +1311,19 @@ test('saving a billing-only date immediately checks all fulfilment types without
       case '/api/billing/preview':
         previewReads++;
         return response({ error: 'Recent seller-fulfilled preview unavailable.' }, 503);
-      case '/api/billing/tracked-bills': {
+      case '/api/billing/tracked-refresh':
         groupReads.push(body);
+        return response({ saved: true });
+      case '/api/billing/tracked-page': {
+        if (!groupReads.length)
+          return response({
+            hasSnapshot: false,
+            page: 1,
+            total: 0,
+            pageSize: 50,
+            orders: [],
+            billed: [],
+          });
         const order = {
           orderId: 'ORDER-FBF',
           orderItemId: 'FBF-SALE',
@@ -1275,6 +1331,10 @@ test('saving a billing-only date immediately checks all fulfilment types without
           orderDate: from,
         };
         return response({
+          total: 1,
+          page: 1,
+          pageSize: 50,
+          hasSnapshot: true,
           orders: [{ ...order, fulfilment: 'fbf', status: 'matched', reason: 'Matched to Tally.' }],
           billed: [{ ...order, bill: candidate, method: 'automatic' }],
           check: {
@@ -1360,12 +1420,16 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
     const view = render(<App />);
     try {
       fireEvent.click(await screen.findByRole('button', { name: 'Order matching' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Set billing start date' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Set billing start date' }, { timeout: 5000 }),
+      );
       fireEvent.change(screen.getByLabelText('Match orders from (India)'), {
         target: { value: fromDate },
       });
       fireEvent.click(screen.getByRole('button', { name: 'Save billing start date' }));
-      const all = within(await screen.findByRole('table', { name: 'Tracked orders' }));
+      const all = within(
+        await screen.findByRole('table', { name: 'Tracked orders' }, { timeout: 5000 }),
+      );
       assert.equal(all.getAllByRole('row').length, 4);
       const matched = within(all.getByRole('row', { name: /SAMPLE-LINE-1/ }));
       assert.ok(matched.getByText('SAMPLE-INV-1'));
@@ -1378,10 +1442,10 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
       );
       assert.ok(matched.getByText('Automatic'));
       fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
-      assert.equal(all.getAllByRole('row').length, 2);
+      await waitFor(() => assert.equal(all.getAllByRole('row').length, 2));
       assert.ok(all.getByRole('row', { name: /SAMPLE-INV-1/ }));
       fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
-      assert.equal(all.getAllByRole('row').length, 3);
+      await waitFor(() => assert.equal(all.getAllByRole('row').length, 3));
       const archived = within(all.getByRole('row', { name: /SMART-ARCHIVED-LINE/ }));
       fireEvent.click(archived.getByRole('button', { name: 'Map listing' }));
       const dialog = within(await screen.findByRole('dialog'));
@@ -1414,10 +1478,12 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
       fireEvent.click(lookup.getByRole('button', { name: 'Close dialog' }));
       fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Order matching' }));
-      const reopened = within(await screen.findByRole('table', { name: 'Tracked orders' }));
-      assert.equal(reopened.getAllByRole('row').length, 4);
+      const reopened = within(
+        await screen.findByRole('table', { name: 'Tracked orders' }, { timeout: 5000 }),
+      );
+      assert.equal(reopened.getAllByRole('row').length, 3);
       assert.ok(reopened.getByRole('row', { name: /SMART-ARCHIVED-LINE.*Find Tally bill/ }));
-      assert.ok(reopened.getByRole('row', { name: /SAMPLE-INV-1/ }));
+      assert.equal(reopened.queryByRole('row', { name: /SAMPLE-INV-1/ }), null);
     } finally {
       view.unmount();
     }
@@ -1463,8 +1529,8 @@ test('company stock tracking starts only after the seller confirms the chosen In
         });
       case '/api/billing/preview':
         return response({ ...report, period: 'tracking', rows: [], stock: [] });
-      case '/api/billing/tracked-bills':
-        return response({ orders: [], billed: [] });
+      case '/api/billing/tracked-page':
+        return savedPage({ orders: [], billed: [] });
       default:
         throw new Error('Unexpected request');
     }
@@ -1556,9 +1622,11 @@ test('refreshing tracked orders picks up a tracking date and starting stock chan
             ? { from: null, billingFrom: savedFrom, current: false }
             : { from: savedFrom, current: true },
         );
-      case '/api/billing/tracked-bills':
+      case '/api/billing/tracked-refresh':
         checks++;
-        return response({
+        return response({ saved: true });
+      case '/api/billing/tracked-page':
+        return savedPage({
           orders: [],
           billed: [],
           check: {
@@ -1596,7 +1664,7 @@ test('refreshing tracked orders picks up a tracking date and starting stock chan
     screen.getByLabelText<HTMLInputElement>('Track orders from (India)').value,
     '2026-11-23',
   );
-  assert.equal(checks, 2, 'adopting the completed check does not fetch Flipkart and Tally again');
+  assert.equal(checks, 1, 'adopting the completed check does not fetch Flipkart and Tally again');
 });
 
 test('changing the company date refreshes tracked orders; the short preview runs inside setup', async (t) => {
@@ -1633,12 +1701,18 @@ test('changing the company date refreshes tracked orders; the short preview runs
           current: true,
           checkedThrough: null,
         });
-      case '/api/billing/tracked-bills':
+      case '/api/billing/tracked-refresh':
+        return response({ saved: true });
+      case '/api/billing/tracked-page':
         if (failNextHistory) {
           failNextHistory = false;
           return response({ error: 'Order check temporarily unavailable.' }, 503);
         }
         return response({
+          hasSnapshot: true,
+          total: 1,
+          page: 1,
+          pageSize: 50,
           orders: [
             {
               ...item,

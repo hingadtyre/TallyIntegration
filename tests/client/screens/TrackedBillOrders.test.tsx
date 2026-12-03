@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { StrictMode } from 'react';
+import type { TrackedOrderViews } from '../../../src/client/screens/useTrackedOrderPage.js';
+import { BillingResults } from '../../../src/client/screens/BillingResults.js';
 import { BillingScreen } from '../../../src/client/screens/BillingScreen.js';
 import { initialState } from '../../../src/server/seed.js';
-import { act, fireEvent, render, response, screen, within } from '../../support/client-dom.js';
+import {
+  act,
+  fireEvent,
+  render,
+  response,
+  screen,
+  waitFor,
+  within,
+  pendingResponse,
+} from '../../support/client-dom.js';
 
 const from = '2026-11-08T18:30:00.000Z';
 const rule = {
@@ -40,8 +52,12 @@ test('partial counts distinguish retained identities, verified statuses, reserve
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url.endsWith('/workspace')) return response({ trackingFrom: from, rule, report: null });
     if (url.endsWith('/coverage')) return response({ from, current: true });
-    assert.equal(url, '/api/billing/tracked-bills');
+    assert.equal(url, '/api/billing/tracked-page');
     return response({
+      page: 1,
+      pageSize: 50,
+      total: 2,
+      hasSnapshot: true,
       billed: [],
       orders: [
         {
@@ -63,12 +79,14 @@ test('partial counts distinguish retained identities, verified statuses, reserve
       ],
       check: {
         id: 'partial',
+        observedOrderCount: 1,
         complete: false,
         from,
         to: '2026-11-28T04:00:00Z',
         lastCompleteAt: verifiedAt,
         groups: [
           { group: 'standard', count: 1 },
+          { group: 'selfShip', count: 1 },
           { group: 'smart', count: null },
         ],
       },
@@ -100,7 +118,15 @@ test('a missing exact order lookup is seller scoped, read only and exposes the l
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.endsWith('/workspace')) return response({ trackingFrom: from, rule, report: null });
     if (url.endsWith('/coverage')) return response({ from, current: true });
-    if (url.endsWith('/tracked-bills')) return response({ billed: [], orders: [] });
+    if (url.endsWith('/tracked-page'))
+      return response({
+        hasSnapshot: true,
+        total: 0,
+        page: 1,
+        pageSize: 50,
+        billed: [],
+        orders: [],
+      });
     const body = JSON.parse(String(init.body));
     calls.push([url, body]);
     if (url.endsWith('/lookup-order')) {
@@ -130,14 +156,14 @@ test('a missing exact order lookup is seller scoped, read only and exposes the l
     return response({ shipmentCount: 3, checkedAt: from });
   });
   showOrders();
-  await screen.findByText('No tracked orders for this seller since the starting date.');
+  await screen.findByText('No tracked order items in this date range.');
   const search = screen.getByLabelText('Search by bill or order number');
   fireEvent.change(search, { target: { value: 'OD-old' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Check exact order on Flipkart' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check exact order on Flipkart' }));
   fireEvent.change(search, { target: { value: '  OD-verified  ' } });
   await act(async () => finish(response({ orderId: 'OD-old', checkedAt: from, items: [] })));
   assert.equal(screen.queryByRole('heading', { name: 'Flipkart order OD-old' }), null);
-  fireEvent.click(screen.getByRole('button', { name: 'Check exact order on Flipkart' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check exact order on Flipkart' }));
   await screen.findByRole('heading', { name: 'Flipkart order OD-verified' });
   assert.ok(screen.getByText('line-1'));
   assert.ok(screen.getByText(/Shipment SHP-7/));
@@ -169,8 +195,23 @@ test('receiving a whole returned item requires its full quantity confirmation an
       writes.push(JSON.parse(String(init.body)));
       return response({ saved: true });
     }
-    assert.equal(url, '/api/billing/tracked-bills');
+    if (url.endsWith('/tracked-refresh')) return response({ saved: true });
+    assert.equal(url, '/api/billing/tracked-page');
+    const { filter } = JSON.parse(String(init.body));
+    if (filter === 'unresolved' && writes.length)
+      return response({
+        hasSnapshot: true,
+        total: 0,
+        pageSize: 50,
+        page: 1,
+        orders: [],
+        billed: [],
+      });
     return response({
+      page: 1,
+      pageSize: 50,
+      total: 1,
+      hasSnapshot: true,
       billed: [],
       orders: [
         {
@@ -198,10 +239,11 @@ test('receiving a whole returned item requires its full quantity confirmation an
   accepted = true;
   fireEvent.click(button);
   await screen.findByText('Return check completed for return-1.');
-  await screen.findByText('Received back and sellable');
+  await screen.findByText('Received back and sellable', { selector: 'strong' });
   assert.equal(screen.queryByRole('button', { name: 'Received back and sellable' }), null);
   assert.equal(screen.queryByText('4 tyres reserved'), null);
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
+  await screen.findByText('No unresolved order items were found.');
   assert.equal(screen.queryByText('return-1'), null);
   assert.deepEqual(writes, [
     { ...scope, orderItemId: 'return-1', token: 'receipt-1', confirmed: true },
@@ -237,8 +279,12 @@ test('a partially billed split stays unresolved, finds either shipment bill, and
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.endsWith('/workspace')) return response({ trackingFrom: from, rule, report: null });
     if (url.endsWith('/coverage')) return response({ from, current: true });
-    if (url.endsWith('/tracked-bills'))
+    if (url.endsWith('/tracked-page'))
       return response({
+        page: 1,
+        pageSize: 50,
+        total: 1,
+        hasSnapshot: true,
         orders: [order],
         billed: [
           { ...order, bill: firstBill, method: 'seller-confirmed', shipmentId: 'shipment-A' },
@@ -261,6 +307,12 @@ test('a partially billed split stays unresolved, finds either shipment bill, and
     target: { value: 'unresolved' },
   });
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'BILL-A' } });
+  await waitFor(() =>
+    assert.equal(
+      table.getByRole<HTMLButtonElement>('button', { name: 'Find Tally bill' }).disabled,
+      false,
+    ),
+  );
   assert.ok(table.getByText('split-item'));
   fireEvent.click(table.getByRole('button', { name: 'Find Tally bill' }));
   const dialog = within(await screen.findByRole('dialog'));
@@ -273,4 +325,144 @@ test('a partially billed split stays unresolved, finds either shipment bill, and
   fireEvent.click(dialog.getByRole('button', { name: 'Search bills' }));
   await dialog.findByText(/No sales bill with this number/);
   assert.equal(selected, 'shipment-B');
+});
+
+test('reopening a saved seller restores the current page, order filters and position using local reads', async (t) => {
+  const views: TrackedOrderViews = new Map();
+  const queries: Record<string, unknown>[] = [];
+  const checkedAt = '2026-11-25T10:00:00.000Z';
+  let backgroundVersion = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/billing/tracked-page');
+    const query = JSON.parse(String(init.body));
+    queries.push(query);
+    const row = {
+      orderId: 'OD-' + query.page,
+      orderItemId: query.accountId + '-' + query.page + '-' + backgroundVersion,
+      orderDate: from,
+      sku: 'TYRE',
+      status: 'reserved',
+      reason: 'Awaiting bill.',
+      canFindBill: true,
+    };
+    return response({
+      orders: [row],
+      billed: [],
+      pageSize: 50,
+      total: 51,
+      page: query.page,
+      hasSnapshot: true,
+      check: {
+        id: 'check-' + backgroundVersion,
+        from,
+        to: checkedAt,
+        complete: true,
+        lastCompleteAt: checkedAt,
+        groups: [],
+      },
+    });
+  });
+  function open(accountId: string) {
+    return render(
+      <BillingResults
+        busy={false}
+        trackingFrom={from}
+        tracking={{
+          companyId: scope.companyId,
+          accountId,
+          revision: 0,
+          views,
+          onFind: assert.fail,
+          onRelease: assert.fail,
+        }}
+      />,
+    );
+  }
+  const first = open('seller-a');
+  await screen.findByText('seller-a-1-0');
+  assert.equal(
+    screen.getByLabelText<HTMLSelectElement>('Order dates (India)').selectedOptions[0].text,
+    'Last 30 days',
+  );
+  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
+  assert.ok(screen.getByRole('option', { name: 'All tracked dates' }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'OD-' } });
+  fireEvent.change(screen.getByLabelText('Order dates (India)'), { target: { value: 'custom' } });
+  fireEvent.change(screen.getByLabelText('From date (India)'), { target: { value: '2026-11-10' } });
+  fireEvent.change(screen.getByLabelText('Through date (India)'), {
+    target: { value: '2026-11-25' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply dates' }));
+  await waitFor(() =>
+    assert.equal(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Next page' }).disabled,
+      false,
+    ),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  await screen.findByText('seller-a-2-0');
+  document.documentElement.scrollTop = 250;
+  first.unmount();
+  document.documentElement.scrollTop = 0;
+  const other = open('seller-b');
+  await screen.findByText('seller-b-1-0');
+  assert.equal(screen.getByRole<HTMLInputElement>('searchbox').value, '');
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Order status').value, 'all');
+  other.unmount();
+  const restored = open('seller-a');
+  await screen.findByText('seller-a-2-0');
+  assert.equal(document.documentElement.scrollTop, 250);
+  assert.equal(screen.getByRole<HTMLInputElement>('searchbox').value, 'OD-');
+  assert.equal(screen.getByLabelText<HTMLInputElement>('From date (India)').value, '2026-11-10');
+  assert.deepEqual(queries.at(-1), {
+    companyId: scope.companyId,
+    accountId: 'seller-a',
+    filter: 'unresolved',
+    search: 'OD-',
+    fromDay: '2026-11-10',
+    toDay: '2026-11-25',
+    page: 2,
+  });
+  backgroundVersion++;
+  fireEvent(window, new window.Event('focus'));
+  await screen.findByText('seller-a-2-1');
+  assert.equal(screen.getByText(/Last complete check/).querySelector('time')?.dateTime, checkedAt);
+  restored.unmount();
+  document.documentElement.scrollTop = 0;
+});
+
+test('an empty first visit starts one source check in StrictMode and then reads the saved page', async (t) => {
+  const pending = pendingResponse();
+  let stored = false;
+  let checks = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/tracked-refresh')) {
+      checks++;
+      return pending.promise;
+    }
+    assert.equal(url, '/api/billing/tracked-page');
+    return response({
+      orders: [],
+      billed: [],
+      total: 0,
+      pageSize: 50,
+      page: 1,
+      hasSnapshot: stored,
+    });
+  });
+  render(
+    <StrictMode>
+      <BillingResults
+        busy={false}
+        tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
+      />
+    </StrictMode>,
+  );
+  await screen.findByText(/Checking Flipkart orders and Tally bills/);
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'new sale' } });
+  fireEvent(window, new window.Event('focus'));
+  stored = true;
+  await act(async () => pending.resolve(response({ saved: true })));
+  await screen.findByText('No order items match your search.');
+  assert.equal(checks, 1);
 });

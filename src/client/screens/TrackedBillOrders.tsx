@@ -1,13 +1,24 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import type {
   BilledOrderItem,
   ShipmentLinkTarget,
-  BillingFulfilment,
-  TrackedBillHistory,
   TrackedBillOrder,
 } from '../../shared/billing-contracts.js';
-import { errorMessage, RequestError, requestJson } from '../api.js';
+import {
+  useTrackedOrderPage,
+  type TrackedOrderView,
+  type TrackedOrderViews,
+} from './useTrackedOrderPage.js';
 import { CheckTime, Icon } from '../components.js';
+import { saleDay } from '../../domain/sale-day.js';
 import { formatIndiaDay } from '../format.js';
 import { BillingShipments } from './BillingShipments.js';
 import type { BillTarget } from './FindTallyBill.js';
@@ -17,8 +28,6 @@ import {
   fulfilmentLabels,
   indiaTimestamp,
 } from './MarketplaceOrderLookup.js';
-
-const pageSize = 50;
 
 const statusLabel: Record<TrackedBillOrder['status'], string> = {
   matched: 'Billed',
@@ -36,6 +45,7 @@ export interface TrackedBillScope {
   accountId: string;
   revision: number;
   lastCompleteAt?: string;
+  views?: TrackedOrderViews;
   headingRef?: Ref<HTMLHeadingElement>;
   onTrackingDateChanged?: (from: string) => void;
   onFind: (order: BillTarget, trigger: HTMLButtonElement) => void;
@@ -45,152 +55,7 @@ export interface TrackedBillScope {
   renderMapping?: (order: TrackedBillOrder, disabled: boolean) => ReactNode;
 }
 
-function useTrackedBillHistory(
-  { companyId, accountId, revision, lastCompleteAt }: TrackedBillScope,
-  trackingFrom?: string,
-) {
-  const initialFrom = useRef(trackingFrom);
-  const [reload, setReload] = useState(0);
-  const [result, setResult] = useState<{
-    key: string;
-    history?: TrackedBillHistory;
-    error?: string;
-    retrying?: BillingFulfilment;
-    retryError?: string;
-    fallbackFrom?: string;
-    scopeRejected?: boolean;
-  } | null>(null);
-  const retryRequest = useRef<AbortController | null>(null);
-  const lastRead = useRef<{ scope: string; history: TrackedBillHistory } | null>(null);
-  const sellerScope = JSON.stringify([companyId, accountId]);
-  const key = sellerScope + ':' + JSON.stringify([revision, reload]);
-  useEffect(() => {
-    const controller = new AbortController();
-    requestJson<TrackedBillHistory>(
-      '/billing/tracked-bills',
-      { companyId, accountId },
-      controller.signal,
-    )
-      .then((history) => {
-        if (!controller.signal.aborted) {
-          lastRead.current = { scope: sellerScope, history };
-          setResult({ key, history });
-        }
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
-        const temporary = !(cause instanceof RequestError) || cause.status >= 500;
-        const previous =
-          temporary && lastRead.current?.scope === sellerScope
-            ? lastRead.current.history
-            : undefined;
-        if (!previous) {
-          lastRead.current = null;
-          setResult({ key, error: errorMessage(cause), scopeRejected: !temporary });
-          return;
-        }
-        setResult({
-          key,
-          error: errorMessage(cause),
-          fallbackFrom: previous.check?.from ?? initialFrom.current,
-          history: {
-            orders: previous.orders.map((order) => ({
-              ...order,
-              status: 'review',
-              savedOnly: true,
-              reason: 'Bill check incomplete.',
-              canFindBill: false,
-              reserved: undefined,
-              unverifiedShipmentLinks: order.unverifiedShipmentLinks?.map((link) => ({
-                ...link,
-                linkToken: undefined,
-              })),
-              billedQuantity: undefined,
-              remainingBaseUnits: undefined,
-              shipments: order.shipments?.map((shipment) => ({
-                ...shipment,
-                bill: null,
-                method: undefined,
-                linkToken: undefined,
-              })),
-              returnReceipt: undefined,
-              mapping: undefined,
-              linkToken: undefined,
-            })),
-            billed: [],
-            check: previous.check && {
-              ...previous.check,
-              complete: false,
-              billingIssue: undefined,
-              groups: previous.check.groups.map(({ group }) => ({ group, count: null })),
-            },
-          },
-        });
-      });
-    return () => {
-      controller.abort();
-      retryRequest.current?.abort();
-      retryRequest.current = null;
-    };
-  }, [key, companyId, accountId, sellerScope]);
-  const current =
-    result?.key !== key
-      ? null
-      : result.error && result.history && result.fallbackFrom !== trackingFrom
-        ? { ...result, history: undefined }
-        : result;
-  async function retry(group: BillingFulfilment) {
-    const check = current?.history?.check;
-    if (
-      !check ||
-      retryRequest.current ||
-      !check.groups.some((g) => g.group === group && (g.count === null || g.error))
-    )
-      return;
-    const controller = new AbortController();
-    retryRequest.current = controller;
-    setResult({ key, history: current.history, retrying: group });
-    try {
-      const history = await requestJson<TrackedBillHistory>(
-        '/billing/tracked-bills',
-        { companyId, accountId, checkId: check.id, retryGroup: group },
-        controller.signal,
-      );
-      if (!controller.signal.aborted) {
-        lastRead.current = { scope: sellerScope, history };
-        setResult({ key, history });
-      }
-    } catch (cause) {
-      if (controller.signal.aborted) return;
-      if (cause instanceof RequestError && [401, 403, 404, 409, 410].includes(cause.status)) {
-        lastRead.current = null;
-        setResult({ key, error: errorMessage(cause), scopeRejected: true });
-      } else {
-        setResult({ key, history: current.history, retryError: errorMessage(cause) });
-      }
-    } finally {
-      if (retryRequest.current === controller) retryRequest.current = null;
-    }
-  }
-  const previous = result?.key.startsWith(sellerScope + ':') ? result : null;
-  const previousCheck = previous?.history?.check;
-  const displayedCheck =
-    current?.history?.check ?? (previousCheck?.from === trackingFrom ? previousCheck : undefined);
-  return {
-    current,
-    lastCompleteAt: previous?.scopeRejected
-      ? undefined
-      : displayedCheck
-        ? displayedCheck.lastCompleteAt
-        : lastCompleteAt,
-    retry,
-    refresh: () => setReload((value) => value + 1),
-  };
-}
-
-type OrderFilter = 'all' | 'unresolved' | 'billed';
-
-function emptyResultMessage(filter: OrderFilter, search: string, partial: boolean) {
+function emptyResultMessage(filter: TrackedOrderView['filter'], search: string, partial: boolean) {
   if (search)
     return partial
       ? 'No matches for this search in the completed checks.'
@@ -198,18 +63,9 @@ function emptyResultMessage(filter: OrderFilter, search: string, partial: boolea
   if (filter === 'all')
     return partial
       ? 'No order items are available from the completed checks.'
-      : 'No tracked orders for this seller since the starting date.';
+      : 'No tracked order items in this date range.';
   const suffix = partial ? ' in the completed checks.' : '.';
   return 'No ' + filter + ' order items were found' + suffix;
-}
-
-function matchesSearch(order: TrackedBillOrder, bill: BilledOrderItem | undefined, search: string) {
-  return [
-    order.orderId,
-    order.orderItemId,
-    bill?.bill.number ?? order.manualBillNumber,
-    ...(order.shipments ?? []).flatMap((s) => [s.shipmentId, s.bill?.number, s.manualBillNumber]),
-  ].some((value) => value?.toLowerCase().includes(search));
 }
 
 export function TrackedBillOrders({
@@ -221,46 +77,63 @@ export function TrackedBillOrders({
   trackingFrom?: string;
   busy: boolean;
 }) {
-  const { current, lastCompleteAt, retry, refresh } = useTrackedBillHistory(scope, trackingFrom);
-  const [filter, setFilter] = useState<OrderFilter>('all');
-  const [query, setQuery] = useState('');
-  const [limit, setLimit] = useState(pageSize);
-  const check = current?.history?.check;
+  const viewKey = JSON.stringify([scope.companyId, scope.accountId, trackingFrom]);
+  const { views } = scope;
+  const [initial] = useState(() => views?.get(viewKey));
+  const [view, setView] = useState<TrackedOrderView>(
+    initial?.view ?? { filter: 'all', search: '', page: 1 },
+  );
+  const [custom, setCustom] = useState(!!view.fromDay);
+  const today = saleDay(new Date().toISOString());
+  const [start, setStart] = useState(
+    view.fromDay ?? (trackingFrom ? saleDay(trackingFrom) : today),
+  );
+  const [end, setEnd] = useState(view.toDay ?? today);
+  const { saved, loading, error, checking, refresh } = useTrackedOrderPage(
+    scope.companyId,
+    scope.accountId,
+    scope.revision,
+    view,
+  );
+  const { filter, search: query } = view;
+  const search = query.trim();
+  const check = saved?.check;
+  const lastCompleteAt = error?.rejected
+    ? undefined
+    : (check?.lastCompleteAt ?? scope.lastCompleteAt);
   const missingCounts = check?.groups.some((group) => group.count === null);
-  const verifiedSubtotal = current?.history?.orders.filter((order) => !order.savedOnly).length;
+  const verifiedSubtotal = check?.observedOrderCount;
   const checkedFrom = check?.from;
   const displayedFrom = checkedFrom ?? trackingFrom;
   const { onTrackingDateChanged } = scope;
   useEffect(() => {
     if (checkedFrom && checkedFrom !== trackingFrom) onTrackingDateChanged?.(checkedFrom);
   }, [checkedFrom, trackingFrom, onTrackingDateChanged]);
-  const locked = busy || !!current?.retrying;
-  const orders = current?.history?.orders;
-  const billed = current?.history?.billed;
+  const restoreTop = useRef(initial?.scrollTop);
+  useLayoutEffect(() => {
+    if (!saved || loading || restoreTop.current === undefined) return;
+    document.documentElement.scrollTop = restoreTop.current;
+    restoreTop.current = undefined;
+  }, [saved, loading]);
+  useLayoutEffect(() => {
+    return () => {
+      views?.set(viewKey, {
+        view,
+        scrollTop: restoreTop.current ?? document.documentElement.scrollTop,
+      });
+    };
+  }, [views, viewKey, view]);
+  const locked = busy || !!checking;
+  const visibleOrders = saved?.orders;
   const matches = useMemo(
-    () => new Map(billed?.filter((row) => !row.shipmentId).map((row) => [row.orderItemId, row])),
-    [billed],
-  );
-  const search = query.trim().toLowerCase();
-  const visibleOrders = useMemo(
     () =>
-      orders?.filter((order) => {
-        const fullyBilled = !!matches.get(order.orderItemId) || order.status === 'matched';
-        if (filter === 'billed' && !fullyBilled) return false;
-        if (
-          filter === 'unresolved' &&
-          (fullyBilled || ['cancelled', 'received', 'accounted'].includes(order.status))
-        )
-          return false;
-        return !search || matchesSearch(order, matches.get(order.orderItemId), search);
-      }),
-    [orders, matches, search, filter],
+      new Map(saved?.billed.filter((row) => !row.shipmentId).map((row) => [row.orderItemId, row])),
+    [saved],
   );
   const savedCount = visibleOrders?.filter((order) => order.savedOnly).length ?? 0;
-
-  function changeQuery(value: string) {
-    setQuery(value);
-    setLimit(pageSize);
+  const totalPages = saved && Math.ceil(saved.total / saved.pageSize);
+  function changeView(change: Partial<TrackedOrderView>) {
+    setView((previous) => ({ ...previous, page: 1, ...change }));
   }
 
   return (
@@ -270,7 +143,11 @@ export function TrackedBillOrders({
           Tracked orders
         </h2>
         <div className="tracked-orders-refresh">
-          <button className="button secondary" disabled={locked || !current} onClick={refresh}>
+          <button
+            className="button secondary"
+            disabled={locked || (!saved && loading)}
+            onClick={() => void refresh()}
+          >
             <Icon name="refresh" />
             Refresh tracked orders
           </button>
@@ -280,13 +157,13 @@ export function TrackedBillOrders({
               action="Last complete check"
               at={lastCompleteAt}
               format={indiaTimestamp}
-              failed={!!(current?.error || current?.retryError) || check?.complete === false}
+              failed={!!error || check?.complete === false}
             />
           </span>
         </div>
         <div className="tracked-orders-period">
           {displayedFrom && scope.renderDateEditor ? (
-            scope.renderDateEditor(displayedFrom, !!current?.retrying)
+            scope.renderDateEditor(displayedFrom, !!checking)
           ) : (
             <p>
               {displayedFrom
@@ -306,7 +183,7 @@ export function TrackedBillOrders({
                   ? 'Fulfilment check · Incomplete'
                   : 'Order counts complete · Bill checks incomplete'}
             </strong>
-            {!current?.error && (
+            {!error && (
               <>
                 {' '}
                 · Orders placed {formatIndiaDay(check.from)} through {indiaTimestamp(check.to)}
@@ -315,7 +192,7 @@ export function TrackedBillOrders({
           </p>
           {check.billingIssue && <p role="alert">{check.billingIssue}</p>}
           {missingCounts &&
-            (check.groups.some(({ count }) => count !== null) ? (
+            (verifiedSubtotal !== undefined && check.groups.some(({ count }) => count !== null) ? (
               <p>
                 {verifiedSubtotal} order {verifiedSubtotal === 1 ? 'item' : 'items'} across the
                 verified fulfilment types for this seller. The current total is unknown.
@@ -324,20 +201,20 @@ export function TrackedBillOrders({
               <p>The current order total for this seller is unknown.</p>
             ))}
           <dl aria-label="Order item counts by fulfilment type">
-            {check.groups.map(({ group, count, error }) => (
+            {check.groups.map(({ group, count, error: groupError }) => (
               <div key={group}>
                 <dt>{fulfilmentLabels[group]}</dt>
                 <dd>{count ?? 'Unknown'}</dd>
-                {!current?.error && (count === null || error) && (
+                {!error && (count === null || groupError) && (
                   <dd>
-                    {error && <small>{error}</small>}
+                    {groupError && <small>{groupError}</small>}
                     <button
                       type="button"
                       className="text-button"
-                      disabled={locked}
-                      onClick={() => void retry(group)}
+                      disabled={locked || loading}
+                      onClick={() => void refresh(group, check.id)}
                     >
-                      {current?.retrying === group
+                      {checking === group
                         ? 'Checking ' + fulfilmentLabels[group] + ' orders…'
                         : 'Retry ' +
                           fulfilmentLabels[group] +
@@ -348,7 +225,6 @@ export function TrackedBillOrders({
               </div>
             ))}
           </dl>
-          {current?.retryError && <p role="alert">{current.retryError}</p>}
         </div>
       )}
       <div className="billing-filters">
@@ -356,10 +232,9 @@ export function TrackedBillOrders({
           <span>Order status</span>
           <select
             value={filter}
-            onChange={(event) => {
-              setFilter(event.target.value as OrderFilter);
-              setLimit(pageSize);
-            }}
+            onChange={(event) =>
+              changeView({ filter: event.target.value as TrackedOrderView['filter'] })
+            }
           >
             <option value="all">All</option>
             <option value="unresolved">Unresolved</option>
@@ -367,33 +242,89 @@ export function TrackedBillOrders({
           </select>
         </label>
         <label className="field">
+          <span>Order dates (India)</span>
+          <select
+            value={custom ? 'custom' : 'default'}
+            onChange={(event) => {
+              setCustom(event.target.value === 'custom');
+              if (event.target.value === 'default')
+                changeView({ fromDay: undefined, toDay: undefined });
+            }}
+          >
+            <option value="default">
+              {search || filter === 'unresolved' ? 'All tracked dates' : 'Last 30 days'}
+            </option>
+            <option value="custom">Custom range</option>
+          </select>
+        </label>
+        {custom && (
+          <>
+            <label className="field">
+              <span>From date (India)</span>
+              <input
+                type="date"
+                value={start}
+                max={end || today}
+                onChange={(event) => setStart(event.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>Through date (India)</span>
+              <input
+                type="date"
+                value={end}
+                min={start}
+                max={today}
+                onChange={(event) => setEnd(event.target.value)}
+              />
+            </label>
+            <button
+              className="button secondary"
+              disabled={
+                !start ||
+                !end ||
+                start > end ||
+                end > today ||
+                (view.fromDay === start && view.toDay === end)
+              }
+              onClick={() => changeView({ fromDay: start, toDay: end })}
+            >
+              Apply dates
+            </button>
+          </>
+        )}
+        <label className="field">
           <span>Search by bill or order number</span>
           <input
             type="search"
             value={query}
-            onChange={(event) => changeQuery(event.target.value)}
+            onChange={(event) => changeView({ search: event.target.value })}
             placeholder="Bill number, order ID or order item ID"
           />
         </label>
         {query && (
-          <button className="text-button" onClick={() => changeQuery('')}>
+          <button className="text-button" onClick={() => changeView({ search: '' })}>
             Clear search
           </button>
         )}
       </div>
-      {!current && <p role="status">Checking tracked orders…</p>}
-      {current?.error && <p role="alert">{current.error}</p>}
-      {current?.error && !check && <p>Current fulfilment counts are unknown.</p>}
-      {visibleOrders &&
+      {checking === 'all' && <p role="status">Checking Flipkart orders and Tally bills…</p>}
+      {loading && <p role="status">Loading saved orders…</p>}
+      {error && <p role="alert">{error.message}</p>}
+      {error && !check && <p>Current fulfilment counts are unknown.</p>}
+      {saved?.hasSnapshot &&
+        visibleOrders &&
         (visibleOrders.length ? (
           <>
             <p>
-              Showing {visibleOrders.length > limit && `${limit} of `}
-              {visibleOrders.length} tracked order {visibleOrders.length === 1 ? 'item' : 'items'}
-              {(check?.complete === false || savedCount > 0 || current?.error) && (
+              Showing{' '}
+              {saved.total > saved.pageSize &&
+                `${(saved.page - 1) * saved.pageSize + 1}–${(saved.page - 1) * saved.pageSize + visibleOrders.length} of `}
+              {saved.total} tracked order {saved.total === 1 ? 'item' : 'items'}
+              {(check?.complete === false || savedCount > 0) && (
                 <>
                   {' '}
-                  in this view · {visibleOrders.length - savedCount} observed in this check ·{' '}
+                  on this page · {visibleOrders.length - savedCount} observed in this check ·{' '}
                   {savedCount} saved from earlier checks
                 </>
               )}
@@ -409,32 +340,43 @@ export function TrackedBillOrders({
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleOrders.slice(0, limit).map((order) => (
+                  {visibleOrders.map((order) => (
                     <TrackedOrderRow
                       key={order.orderItemId}
                       order={order}
                       match={matches.get(order.orderItemId)}
                       scope={scope}
-                      locked={locked}
+                      locked={locked || loading || !!error}
                     />
                   ))}
                 </tbody>
               </table>
             </div>
-            {visibleOrders.length > limit && (
-              <div className="billing-filters">
+            {totalPages !== undefined && totalPages > 1 && (
+              <nav className="billing-filters" aria-label="Tracked order pages">
                 <button
                   className="button secondary"
-                  onClick={() => setLimit((value) => value + pageSize)}
+                  disabled={loading || saved.page <= 1}
+                  onClick={() => changeView({ page: saved.page - 1 })}
                 >
-                  Show more tracked orders
+                  Previous page
                 </button>
-              </div>
+                <span>
+                  Page {saved.page} of {totalPages}
+                </span>
+                <button
+                  className="button secondary"
+                  disabled={loading || saved.page >= totalPages}
+                  onClick={() => changeView({ page: saved.page + 1 })}
+                >
+                  Next page
+                </button>
+              </nav>
             )}
           </>
         ) : (
           <p role="status">
-            {current?.error && !search
+            {error && !search
               ? 'No saved order items in this view.'
               : emptyResultMessage(
                   filter,
@@ -443,16 +385,14 @@ export function TrackedBillOrders({
                 )}
           </p>
         ))}
-      {search &&
-        current &&
-        !orders?.some((order) => matchesSearch(order, matches.get(order.orderItemId), search)) && (
-          <ExactOrderLookup
-            key={JSON.stringify([query.trim(), scope.revision, check?.id])}
-            companyId={scope.companyId}
-            accountId={scope.accountId}
-            orderId={query.trim()}
-          />
-        )}
+      {search && !loading && !checking && !error && saved?.hasSnapshot && !saved.total && (
+        <ExactOrderLookup
+          key={JSON.stringify([query.trim(), scope.revision, check?.id])}
+          companyId={scope.companyId}
+          accountId={scope.accountId}
+          orderId={query.trim()}
+        />
+      )}
     </section>
   );
 }
