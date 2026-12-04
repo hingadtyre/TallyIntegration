@@ -8,7 +8,7 @@ import {
   FlipkartBillingClient,
   type FlipkartBillingOrder,
 } from '../../src/adapters/flipkart-billing.js';
-import type { TallySalesBill } from '../../src/adapters/tally.js';
+import type { TallySalesBill, TallyStockItem } from '../../src/adapters/tally.js';
 import type {
   FlipkartConnectionStatus,
   InventoryRefreshResult,
@@ -391,6 +391,7 @@ async function mappedInventory(
     packSize?: number;
     tyreFloor?: boolean;
     physical?: number;
+    additionalStock?: TallyStockItem[];
     orderReader?: BillingSources['orders'];
     onLedgerRead?: () => void;
   } = {},
@@ -402,7 +403,10 @@ async function mappedInventory(
   }
   const readStock = async () => {
     if (tallyOutage) throw new Error('Tally fixture stock unavailable');
-    return [{ externalId: 'item', name: 'Tyres', unit: 'pieces', physical }];
+    return [
+      { externalId: 'item', name: 'Tyres', unit: 'pieces', physical },
+      ...(options.additionalStock ?? []),
+    ];
   };
   const orders: FlipkartBillingOrder[] = [];
   const ordersBySeller = new Map([['seller-a', orders]]);
@@ -452,7 +456,7 @@ async function mappedInventory(
   const service = inventory();
   const first = await service.refresh();
   const listing = first.listings.find((entry) => entry.location === 'warehouse-a')!;
-  const item = first.items[0];
+  const item = first.items.find((row) => row.externalId === 'item')!;
   service.mapping({
     itemId: item.id,
     listingId: listing.id,
@@ -1060,7 +1064,7 @@ test('Inventory and Marketplaces report the same automatic stock state as setup 
   s.f.store.saveStockCoverage({ ...coverage, from: lastCheck, checkedThrough: lastCheck });
   assert.match(status(), /gap in order coverage.*Change tracking date/);
   s.f.store.saveStockCoverage({ ...coverage, signature: 'previous-stock-setup' });
-  assert.match(status(), /setup changed.*Change tracking date/);
+  assert.match(status(), /setup changed.*Review changed setup/);
   s.f.store.saveStockCoverage(coverage);
   s.f.store.updateMarketplace((market) => {
     market.listings.find((entry) => entry.id === s.remote.id)!.locations[0].quantity = null;
@@ -1714,7 +1718,7 @@ function recordMappedSale(s: Awaited<ReturnType<typeof mappedInventory>>, quanti
   });
 }
 
-test('Calculate keeps a billing-only pickup out of its stock-supplying siblingâ€™s reservations', async (t) => {
+test('a billing-only pickup starts counting its tracked orders and syncing from the same form', async (t) => {
   const orders: FlipkartBillingOrder[] = [];
   const s = await mappedInventory(t, 'manual', {
     physical: 6,
@@ -1792,6 +1796,175 @@ test('Calculate keeps a billing-only pickup out of its stock-supplying siblingâ€
     false,
   );
   assert.deepEqual(s.f.writes, []);
+
+  const trackedFrom = s.f.store.readStockCoverage(companyId)!.from;
+  s.remote.locations[1].quantity = 1;
+  await s.f.service.refresh(s.account.id);
+  delete sale.postDispatchWithoutCourierReturn;
+  delete sale.eligibilityUnverified;
+  delete sale.stockDisposition;
+  await s.f.service.checkStockOrders(companyId, {});
+  s.service.automation(companyId, true);
+  const running = s.inventory({
+    now: Date.now,
+    schedule: () => () => {},
+  });
+  running.start();
+  try {
+    await running.idle();
+    const before = running.snapshot().listings.find((row) => row.id === pickup.id)!;
+    assert.equal(before.paused, true);
+    const linked = await running.mapAndCalculate({
+      listingId: pickup.id,
+      listingVersion: before.version,
+      itemId: s.item.id,
+      expectedUnit: s.item.unit,
+      confirmPackEvidence: true,
+      confirmTrackedOrderPack: true,
+      expectedStockTrackingFrom: trackedFrom,
+      packSize: 1,
+      packSource: 'manual',
+      tyreFloor: false,
+      sourceScope: 'company',
+      keepPaused: false,
+    });
+    assert.equal(linked.listings.find((row) => row.id === pickup.id)!.paused, false);
+    await running.idle();
+    assert.equal(s.f.store.readStockCoverage(companyId)!.from, trackedFrom);
+    assert.deepEqual(
+      s.remote.locations.map((loc) => loc.quantity),
+      [3, 3],
+    );
+  } finally {
+    running.stop();
+    await running.idle();
+  }
+});
+
+test('the stock worker publishes an unrelated item during an order outage and retries the first stock source when Flipkart recovers', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const orders: FlipkartBillingOrder[] = [];
+  let offline = false;
+  const readOrders = async () => {
+    if (offline) throw new Error('Order search unavailable');
+    return structuredClone(orders);
+  };
+  const s = await mappedInventory(t, 'manual', {
+    physical: 8,
+    packSize: 1,
+    tyreFloor: false,
+    additionalStock: [
+      { externalId: 'other-tyres', name: 'Other tyres', unit: 'pieces', physical: 6 },
+    ],
+    orderReader: {
+      readOrders,
+      readStockOrders: readOrders,
+      readFulfilmentOrders: async (_token, _from, _to, group) =>
+        group === 'standard' ? readOrders() : [],
+    },
+  });
+  const { companyId } = s.item;
+  const state = s.service.snapshot();
+  const other = state.items.find((row) => row.externalId === 'other-tyres')!;
+  const pickup = state.listings.find((row) => row.location === 'warehouse-b')!;
+  const sale: FlipkartBillingOrder = {
+    orderId: 'order-b',
+    orderItemId: 'sale-b',
+    stockShipmentId: 'shipment-b',
+    listingId: s.remote.id,
+    sku: pickup.sku,
+    locationId: pickup.location,
+    orderDate: new Date().toISOString(),
+    quantity: 1,
+    invoiceNumber: null,
+    marketplaceStatus: 'SHIPPED',
+    postDispatchWithoutCourierReturn: true,
+    stockDispatchObserved: true,
+    eligibilityUnverified: true,
+    stockDisposition: 'uncertain',
+  };
+  orders.push(sale);
+  const scope = { companyId, accountId: s.account.id };
+  await s.f.service.billingCommand('/api/billing/tracked-refresh', scope);
+  const pack = {
+    listingId: pickup.id,
+    itemId: other.id,
+    expectedUnit: other.unit,
+    confirmPackEvidence: true,
+    packSource: 'manual',
+    packSize: 1,
+    tyreFloor: false,
+  };
+  await s.service.mapAndCalculate({
+    ...pack,
+    listingVersion: pickup.version,
+    sourceScope: null,
+    keepPaused: true,
+    orderSource: {
+      ...scope,
+      orderItemId: sale.orderItemId,
+      listingId: sale.listingId,
+      locationId: pickup.location,
+    },
+  });
+  delete sale.eligibilityUnverified;
+  delete sale.stockDisposition;
+  delete sale.postDispatchWithoutCourierReturn;
+  s.remote.locations[1].quantity = 9;
+  await s.f.service.refresh(s.account.id);
+  s.service.automation(companyId, true);
+  const running = s.inventory();
+  const advance = async (seconds: number) => {
+    // Let each due worker finish and schedule its next check on the simulated clock.
+    for (let remaining = seconds; remaining > 0; remaining -= 15) {
+      t.mock.timers.tick(Math.min(remaining, 15) * 1000);
+      await running.idle();
+    }
+  };
+  const remoteStock = () => s.remote.locations.map((row) => row.quantity);
+  running.start();
+  try {
+    await running.idle();
+    await advance(state.settings.tallySeconds);
+    assert.deepEqual(remoteStock(), [8, 9]);
+    const start = s.f.store.readStockCoverage(companyId)!.from;
+    offline = true;
+    const saved = await running.mapAndCalculate({
+      ...pack,
+      listingVersion: running.snapshot().listings.find((row) => row.id === pickup.id)!.version,
+      sourceScope: 'company',
+      keepPaused: false,
+      confirmTrackedOrderPack: true,
+      expectedStockTrackingFrom: start,
+    });
+    await running.idle();
+    assert.equal(saved.listings.find((row) => row.id === pickup.id)?.paused, false);
+    const before = s.f.writes.length;
+    s.setPhysical(7);
+    await advance(state.settings.tallySeconds);
+    assert.deepEqual(remoteStock(), [7, 9]);
+    assert.deepEqual(
+      s.f.writes.slice(before).map((write) => write.quantity),
+      [7],
+    );
+    const waiting = running.snapshot().listings.find((row) => row.id === pickup.id)!;
+    assert.ok(
+      waiting.orderProposalPending || waiting.orderSyncPending || waiting.syncPendingItemVersion,
+    );
+
+    offline = false;
+    await advance(state.settings.marketplaceSeconds + state.settings.tallySeconds);
+    assert.deepEqual(remoteStock(), [7, 5]);
+    assert.deepEqual(
+      s.f.writes.slice(before).map((write) => write.quantity),
+      [7, 5],
+    );
+    assert.equal(running.snapshot().inventoryReservations?.[companyId].items[other.id]?.units, 1);
+    assert.equal(s.f.store.readStockCoverage(companyId)!.from, start);
+  } finally {
+    running.stop();
+    await running.idle();
+  }
 });
 
 test('Calculate and reviewed Publish use the last successful Tally balance while Tally is offline', async (t) => {
@@ -2433,10 +2606,28 @@ test('scheduled polling drains sales while Calculate only prepares the reviewed 
     quantity: 1,
     orderDate: new Date().toISOString(),
   };
+  const red = {
+    ...sale,
+    orderItemId: 'red-sale',
+    orderId: 'red-order',
+    sku: 'Red',
+    listingId: 'unmapped-red',
+  };
+  s.orders.push(red);
+  await s.f.service.checkStockOrders(s.item.companyId, {});
+  s.orders[0] = { ...red, quantity: 2 };
   s.orders.push(sale);
   // Simulate discovery before the publishing worker starts.
   await s.f.service.checkStockOrders(s.item.companyId, {});
   assert.ok(s.service.snapshot().listings.find((l) => l.id === s.listing.id)!.orderSyncPending);
+  const recorded = s.f.store
+    .readStockCoverage(s.item.companyId)!
+    .orders.find((e) => e.order.orderItemId === red.orderItemId)!.order;
+  assert.equal(
+    recorded.stockIdentityConflict,
+    true,
+    'the unrelated unmapped conflict is active during publication',
+  );
   const callbacks = new Map<number, () => void>();
   const running = s.inventory({
     now: Date.now,

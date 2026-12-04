@@ -4,6 +4,16 @@
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
 
+## First stock source for a billing-only pickup
+
+For supervised acceptance, use a billing-only pickup with a known Standard or Self-ship order from the existing tracking period. Confirm the actual Tally item and units per sale, keep the pickup paused, and verify the shared item's available stock before and after billing. At an authorized pickup that joins company sync, compare the resulting quantity with Flipkart after the next eligible update. Confirm an unrelated item can still sync. [Customer setup](customer-setup.md#start-using-company-stock-at-a-billing-only-pickup)
+
+## Order conflict recovery on 4 December 2026
+
+The Windows pilot passed formatting, lint, 870 automated tests and the production build. All 25 extracted-package checks passed for `Stockbridge-Pilot-0.1.0-2026-12-04T12-19-18-811Z-859aac64-dirty-win-x64.zip`, including upgrade, backup, restore and restart. Its SHA-256 is `bf1aa0f9f7e397e4c90150d3f5d83e611d9b89ba8dcc4b74df5ef85514fdef6b`. The local receipt is `releases/verify-pilot-fk1nAf/verification.json`.
+
+A scheduled-sync test kept an unmapped order in conflict while a different pickup published quantities of 6, 5 and 4 to a simulated Flipkart seller. Other tests exercised later mapping, a partial read of a verified split, seller review of an existing conflict and review of changed setup with the original date. Upgrade tests preserved equivalent confirmed stock setups and saved billing pages for sellers using one or two Tally companies. Customer acceptance remains open for the seller’s saved order, Tally books and actual published quantities. [Customer guide](customer-setup.md) · [Stock and order review decision](adr/0013-review-orders-without-moving-tracking-date.md)
+
 ## Stock publication, returns and seller navigation on 4 December 2026
 
 Local marketplace and Tally fixtures cover a direct stock edit that already matches Flipkart, accepting the verified quantity after a completed or unsent direct edit on an unmapped pickup, and returning a split order after one shipment was billed. The split-return checks cover repeat confirmation, restart and Tally reversing the billed shipment before or after receipt. An identified order missing only courier-return status can be mapped for billing while its stock updates stay paused. [Recovery decision](adr/0012-recover-direct-unmapped-stock.md) · [Customer setup](customer-setup.md)

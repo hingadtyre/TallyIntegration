@@ -21,6 +21,7 @@ import { CheckTime, Icon } from '../components.js';
 import { saleDay } from '../../domain/sale-day.js';
 import { formatIndiaDay } from '../format.js';
 import { BillingShipments } from './BillingShipments.js';
+import { ReviewOrderConflict } from './ReviewOrderConflict.js';
 import type { BillTarget } from './FindTallyBill.js';
 import {
   BillingOrderStatus,
@@ -83,6 +84,7 @@ export function TrackedBillOrders({
   const [view, setView] = useState<TrackedOrderView>(
     initial?.view ?? { filter: 'all', search: '', page: 1 },
   );
+  const [reviewedOrder, setReviewedOrder] = useState('');
   const [custom, setCustom] = useState(!!view.fromDay);
   const today = saleDay(new Date().toISOString());
   const [start, setStart] = useState(
@@ -309,6 +311,7 @@ export function TrackedBillOrders({
         )}
       </div>
       {checking === 'all' && <p role="status">Checking Flipkart orders and Tally bills…</p>}
+      {reviewedOrder && <p role="status">Review saved for order item {reviewedOrder}.</p>}
       {loading && <p role="status">Loading saved orders…</p>}
       {error && <p role="alert">{error.message}</p>}
       {error && !check && <p>Current fulfilment counts are unknown.</p>}
@@ -342,11 +345,15 @@ export function TrackedBillOrders({
                 <tbody>
                   {visibleOrders.map((order) => (
                     <TrackedOrderRow
-                      key={order.orderItemId}
+                      key={JSON.stringify([viewKey, scope.revision, order.orderItemId])}
                       order={order}
                       match={matches.get(order.orderItemId)}
                       scope={scope}
                       locked={locked || loading || !!error}
+                      onReviewSaved={() => {
+                        setReviewedOrder(order.orderItemId);
+                        void refresh();
+                      }}
                     />
                   ))}
                 </tbody>
@@ -402,11 +409,13 @@ function TrackedOrderRow({
   match,
   scope,
   locked,
+  onReviewSaved,
 }: {
   order: TrackedBillOrder;
   match: BilledOrderItem | undefined;
   scope: TrackedBillScope;
   locked: boolean;
+  onReviewSaved: () => void;
 }) {
   return (
     <tr>
@@ -460,6 +469,15 @@ function TrackedOrderRow({
         )}
       </td>
       <td data-label="Action">
+        {order.canReviewConflict && (
+          <ReviewOrderConflict
+            companyId={scope.companyId}
+            accountId={scope.accountId}
+            orderItemId={order.orderItemId}
+            disabled={locked}
+            onSaved={onReviewSaved}
+          />
+        )}
         {order.returnReceipt && scope.onReceive && (
           <button
             className="text-button"

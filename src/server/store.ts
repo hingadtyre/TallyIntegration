@@ -2,7 +2,12 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { ReservationInputs, Snapshot, VerifiedItemReservations } from '../shared/contracts.js';
+import {
+  billingOnlyMapping,
+  type ReservationInputs,
+  type Snapshot,
+  type VerifiedItemReservations,
+} from '../shared/contracts.js';
 import type {
   BillingFulfilment,
   BillingPreviewPeriod,
@@ -13,6 +18,7 @@ import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
 import {
   isVerifiedCancellation,
   isVerifiedSale,
+  type StockCoverageOrder,
   type StockSyncCoverage,
 } from '../shared/stock-coverage.js';
 import { backupDatabase } from './storage/backup.js';
@@ -36,13 +42,17 @@ import {
   readReservationInputs,
   writeReservationInputs,
   writeInventoryReservationCheck,
+  retainUnchangedReservationItems,
   type InventoryReservationScope,
   type InventoryReservationSaveOptions,
 } from './storage/inventory-reservations.js';
 export type { InventoryReservationScope } from './storage/inventory-reservations.js';
 import { CURRENT_SCHEMA_VERSION } from './storage/schema.js';
-import { readStockCoverage, writeStockCoverage } from './storage/stock-coverage.js';
-import { mappedSaleItem, stockConfiguration } from './stock-configuration.js';
+import { checkedOrder, readStockCoverage, writeStockCoverage } from './storage/stock-coverage.js';
+import { recordActivity } from './activity.js';
+import { InputError } from './validation.js';
+import { conflictStockItems, mappedSaleItem, stockConfiguration } from './stock-configuration.js';
+import { affectedStockItems, bindHistoricalStockOrders } from './stock-availability.js';
 import { invalidateReservationDrafts } from './proposals.js';
 import { installDemoWorkspace } from './demo-workspace.js';
 
@@ -166,8 +176,10 @@ export class Store {
   ): void {
     this.updateMarketplace((market, state) => {
       const listing = state.listings.find((row) => row.id === listingId);
-      if (!listing || (listing.itemId && listing.location)) return change(market, state, []);
+      if (!listing || (listing.itemId && listing.location && !billingOnlyMapping(listing)))
+        return change(market, state, []);
       const previous = { ...listing };
+      const wasBillingOnly = billingOnlyMapping(previous);
       const billing = readBilling(this.database);
       const baselines: { coverage: StockSyncCoverage; current: boolean }[] = [];
       for (const rule of billing.rules.filter((r) => r.accountId === listing.accountId)) {
@@ -181,30 +193,65 @@ export class Store {
           });
       }
       change(market, state, baselines);
-      if (
-        !listing.itemId ||
-        (previous.itemId &&
-          (previous.itemId !== listing.itemId ||
-            previous.packSize !== listing.packSize ||
-            previous.packSource !== listing.packSource ||
-            previous.sourceScope !== listing.sourceScope))
+      if (!listing.itemId || billingOnlyMapping(listing)) return;
+      if (wasBillingOnly) {
+        if (
+          !listing.verified ||
+          listing.sourceScope !== 'company' ||
+          previous.itemId !== listing.itemId ||
+          previous.location !== listing.location ||
+          previous.skuMappingId !== listing.skuMappingId
+        )
+          return;
+      } else if (
+        previous.itemId &&
+        (previous.itemId !== listing.itemId ||
+          previous.packSize !== listing.packSize ||
+          previous.packSource !== listing.packSource ||
+          previous.sourceScope !== listing.sourceScope)
       )
         return;
       for (const { coverage, current } of baselines) {
         const ctx = stockConfiguration(state, market, billing, coverage.companyId);
-        let newlyBound = false;
+        if (
+          ctx.items.get(listing.itemId)?.companyId !== coverage.companyId ||
+          coverage.signature === ctx.signature
+        )
+          continue;
+        let archivedOrderIds: Set<string> | undefined;
+        if (current && listing.location && listing.verified) {
+          const history = readBillingOrders(
+            this.database,
+            coverage.companyId,
+            listing.accountId,
+            coverage.from,
+            new Date().toISOString(),
+          );
+          archivedOrderIds = bindHistoricalStockOrders(coverage, ctx, listing.accountId, history, [
+            listing,
+          ]);
+        }
         const orders = coverage.orders.filter(
           ({ accountId, order }) =>
             accountId === listing.accountId &&
-            order.sku === listing.sku &&
-            order.locationId === listing.location &&
-            mappedSaleItem(ctx, accountId, order) === listing.itemId,
+            (archivedOrderIds?.has(order.orderItemId) ||
+              (order.sku === listing.sku &&
+                order.locationId === listing.location &&
+                mappedSaleItem(ctx, accountId, order) === listing.itemId) ||
+              (order.stockIdentityConflict &&
+                conflictStockItems(ctx, accountId, order, [listing])?.includes(listing.itemId!))),
         );
-        const inCompany = ctx.items.get(listing.itemId)?.companyId === coverage.companyId;
-        if (inCompany && orders.length) {
-          invalidateReservationDrafts(state, new Set([listing.itemId]));
-          if (orders.some(({ order }) => !isVerifiedCancellation(order)))
-            listing.orderProposalPending = true;
+        const changedItems = new Set([listing.itemId]);
+        for (const { accountId, order } of orders) {
+          if (order.stockIdentityConflict)
+            for (const itemId of affectedStockItems(ctx, accountId, order))
+              changedItems.add(itemId);
+        }
+        const pending =
+          wasBillingOnly || orders.some(({ order }) => !isVerifiedCancellation(order));
+        if (wasBillingOnly || orders.length) {
+          invalidateReservationDrafts(state, changedItems);
+          if (pending) listing.orderProposalPending = true;
         }
         // A waiting order can request a local calculation, but only a current
         // baseline can extend its mapping evidence or authorize order-based sync.
@@ -212,17 +259,23 @@ export class Store {
         coverage.signature = ctx.signature;
         for (const { order: o } of orders) {
           o.firstSeenUnmapped = true;
-          if (!isVerifiedSale(o)) continue;
-          o.stockSyncQueued = true;
-          newlyBound = true;
+          if (isVerifiedSale(o)) o.stockSyncQueued = true;
         }
-        if (newlyBound && ctx.company.automation && inCompany) {
+        if (pending && ctx.company.automation) {
           const token = randomUUID();
           for (const sibling of state.listings)
-            if (sibling.itemId === listing.itemId && sibling.verified && !sibling.paused)
+            if (
+              sibling.itemId &&
+              changedItems.has(sibling.itemId) &&
+              sibling.verified &&
+              !billingOnlyMapping(sibling) &&
+              !sibling.paused
+            )
               sibling.orderSyncPending = token;
         }
-        writeStockCoverage(this.database, coverage);
+        retainUnchangedReservationItems(this.database, coverage.companyId, changedItems, () =>
+          writeStockCoverage(this.database, coverage),
+        );
       }
     });
   }
@@ -477,5 +530,82 @@ export class Store {
 
   close(): void {
     this.database.close();
+  }
+
+  /** A reviewed correction must reach both journals before another refresh can use either. */
+  resolveOrderConflict(
+    companyId: string,
+    accountId: string,
+    orderItemId: string,
+    expected: {
+      stock?: StockCoverageOrder;
+      billing: { group: BillingFulfilment; order: StockCoverageOrder }[];
+    },
+    correct: (saved: StockCoverageOrder) => StockCoverageOrder,
+    affected: string[],
+    message: string,
+  ): void {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const coverage = readStockCoverage(this.database, companyId);
+      const stock = coverage?.orders.find(
+        (row) => row.accountId === accountId && row.order.orderItemId === orderItemId,
+      );
+      const billing = readBillingOrders(
+        this.database,
+        companyId,
+        accountId,
+        '0001-01-01',
+        '9999-12-31',
+        orderItemId,
+      );
+      if (JSON.stringify({ stock: stock?.order, billing }) !== JSON.stringify(expected))
+        throw new InputError('The saved order changed. Review it again.', 409);
+      if (stock && coverage) {
+        stock.order = correct(stock.order);
+        writeStockCoverage(this.database, coverage);
+      }
+      const update = this.database.prepare(
+        'UPDATE billing_orders SET evidence = ? WHERE company_id = ? AND account_id = ? AND fulfilment = ? AND order_item_id = ?',
+      );
+      for (const row of billing)
+        update.run(
+          JSON.stringify(checkedOrder(correct(row.order), 'billing')),
+          companyId,
+          accountId,
+          row.group,
+          orderItemId,
+        );
+      const state = readSnapshot(this.database);
+      const items = new Set(affected);
+      invalidateReservationDrafts(state, items);
+      const scope = readInventoryReservationScope(this.database, companyId);
+      if (scope)
+        writeReservationInputs(
+          this.database,
+          companyId,
+          scope,
+          {},
+          Object.fromEntries(affected.map((id) => [id, [accountId]])),
+          new Date().toISOString(),
+        );
+      const sync = state.companies.find((c) => c.id === companyId)?.automation;
+      const token = randomUUID();
+      for (const listing of state.listings)
+        if (
+          sync &&
+          listing.verified &&
+          !listing.paused &&
+          listing.itemId &&
+          items.has(listing.itemId)
+        )
+          listing.orderSyncPending = token;
+      recordActivity(state, 'Review order conflict', message, { companyId });
+      writeSnapshot(this.database, state);
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
   }
 }

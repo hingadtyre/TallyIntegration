@@ -125,6 +125,15 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           complete sets are available. You can use either option on its own or both together.
         </p>
         <p>
+          To use company stock at a billing-only pickup, choose Set up stock sync on its Inventory
+          row. Confirm the Tally item and units per sale used for earlier orders at that pickup.
+          Choose whether to join company stock sync or keep the listing paused, then choose Save and
+          recheck stock. With current starting stock, Stockbridge rechecks eligible saved Standard
+          and Self-ship orders from the original date and retries pending checks automatically.
+          Unbilled units count against the shared item even if the pickup stays paused. If a bill
+          disagrees, review the affected item. Other items can continue syncing.
+        </p>
+        <p>
           The arrow beside a mapped SKU in Inventory opens its public Flipkart product page in a new
           tab. After upgrading, choose Refresh listings in Marketplaces to pick up product links.
         </p>
@@ -189,6 +198,13 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           company. With starting stock confirmed, review any earlier reservations before saving.
         </p>
         <p>
+          If an established stock source or billing rule changes, choose Review changed setup. Check
+          the sellers, sales ledgers, pickup locations, Tally stock items and units per sale. If
+          they apply to the retained orders, choose Keep date and recheck stock to preserve the
+          tracking period. Stockbridge rechecks orders, bills and balances before eligible listings
+          sync.
+        </p>
+        <p>
           Tracked orders opens the saved results for the selected seller. The Marketplace orders
           timer checks orders and bills while Stockbridge is running, even with stock sync off. All
           and Billed open on the last 30 days. Unresolved and number searches include older tracked
@@ -204,6 +220,13 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           choose Check exact order on Flipkart. Read the item, shipment and pickup details. You can
           check how many shipments await handover at that location. Use Refresh tracked orders to
           check bills and reservations.
+        </p>
+        <p>
+          If a saved order conflicts with Flipkart’s current shipments, choose Review order
+          conflict. Compare the shipment quantities, pickups and affected Tally items with your
+          records before choosing Confirm order review. An incompatible earlier deduction or return
+          remains under review for the affected stock. An unmapped sale stays available to map
+          later.
         </p>
         <p>
           Choose Map listing beside an unmapped sale to confirm the Tally item and its Set of at the

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 24;
+export const CURRENT_SCHEMA_VERSION = 25;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -25,7 +25,8 @@ export function createSchema(
     | 21
     | 22
     | 23
-    | 24 = CURRENT_SCHEMA_VERSION,
+    | 24
+    | 25 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -266,12 +267,6 @@ export function createInventoryReservationHistory(database: DatabaseSync): void 
         DELETE FROM inventory_reservation_checks WHERE company_id = NEW.company_id;
         DELETE FROM inventory_reservation_items WHERE company_id = NEW.company_id;
       END;
-    CREATE TRIGGER change_reservation_scope_on_baseline
-      AFTER UPDATE OF from_at, signature ON stock_coverage
-      WHEN OLD.from_at <> NEW.from_at OR OLD.signature <> NEW.signature BEGIN
-        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
-          WHERE company_id = NEW.company_id;
-      END;
     CREATE TRIGGER change_reservation_scope_on_tally_address
       AFTER UPDATE OF tally_url ON settings WHEN OLD.tally_url <> NEW.tally_url BEGIN
         UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
@@ -302,6 +297,18 @@ export function createInventoryReservationHistory(database: DatabaseSync): void 
       AFTER DELETE ON billing_rules BEGIN
         UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
           WHERE company_id = OLD.company_id;
+      END;
+  `);
+  createReservationBaselineTrigger(database);
+}
+
+export function createReservationBaselineTrigger(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TRIGGER change_reservation_scope_on_baseline
+      AFTER UPDATE OF from_at, signature ON stock_coverage
+      WHEN OLD.from_at <> NEW.from_at OR OLD.signature <> NEW.signature BEGIN
+        UPDATE stock_coverage SET reservation_generation = reservation_generation + 1
+          WHERE company_id = NEW.company_id;
       END;
   `);
 }

@@ -12,6 +12,35 @@ export function checkedOrder(
   scope: 'stock' | 'billing' = 'stock',
 ): StockCoverageOrder {
   const order = value as Partial<StockCoverageOrder> | null;
+  const destinations = order?.stockConflictDestinations;
+  if (destinations !== undefined) {
+    if (
+      order?.stockIdentityConflict !== true ||
+      !Array.isArray(destinations) ||
+      !destinations.length ||
+      destinations.some(
+        (d) =>
+          !d ||
+          typeof d.listingId !== 'string' ||
+          !d.listingId.trim() ||
+          typeof d.sku !== 'string' ||
+          !d.sku.trim() ||
+          typeof d.locationId !== 'string',
+      ) ||
+      !destinations.some(
+        (d) =>
+          d.listingId === order.listingId &&
+          d.sku === order.sku &&
+          d.locationId === order.locationId,
+      ) ||
+      new Set(destinations.map((d) => JSON.stringify([d.listingId, d.sku, d.locationId]))).size !==
+        destinations.length
+    )
+      throw new InvalidStoredState(
+        'stock coverage',
+        'invalid destinations for the conflicting order',
+      );
+  }
   const token = (field: unknown) => typeof field === 'string' && /^[0-9a-f]{64}$/u.test(field);
   const validProof = (proof: BillDeduction) =>
     proof &&

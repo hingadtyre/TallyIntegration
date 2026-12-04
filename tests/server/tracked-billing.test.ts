@@ -22,6 +22,7 @@ import {
   type BillingWorkspace,
   type MarketplaceOrderLookup,
   type OrderReference,
+  type OrderConflictReview,
   type TrackedBillHistory,
   type TrackedBillPage,
 } from '../../src/shared/billing-contracts.js';
@@ -222,6 +223,260 @@ function fixture(
   };
 }
 
+for (const protectedReturn of [false, true]) {
+  test(`reviewing an old unmapped split conflict keeps the date and both journals (prior return: ${protectedReturn})`, async (t) => {
+    const f = fixture(t, false);
+    const one = {
+      ...f.sale('split-history'),
+      stockShipmentId: 'box-a',
+      marketplaceStatus: 'APPROVED',
+    };
+    const split = summarizeShipments(
+      { ...one, quantity: 2 },
+      ['box-a', 'box-b'].map((shipmentId) => ({
+        shipmentId,
+        quantity: 1,
+        marketplaceStatus: 'APPROVED',
+        marketplaceHold: false,
+        invoiceNumber: null,
+      })),
+    );
+    f.orders.set('standard', [split]);
+    let exactListingId: string | undefined = one.listingId;
+    let exactFulfilment: BillingFulfilment = 'standard';
+    let exactHold: boolean | undefined = false;
+    f.sources.orders.readExactOrder = async () => ({
+      orderId: one.orderId,
+      checkedAt: new Date().toISOString(),
+      items: split.shipments!.map((part) => ({
+        ...one,
+        listingId: exactListingId,
+        fulfilment: exactFulfilment,
+        shipmentId: part.shipmentId,
+        marketplaceHold: part.shipmentId === 'box-a' ? exactHold : false,
+        marketplaceStatus: 'APPROVED',
+        quantity: part.quantity,
+      })),
+    });
+    const original = {
+      ...one,
+      stockIdentityConflict: true as const,
+      stockDisposition: 'uncertain' as const,
+      eligibilityUnverified: true as const,
+      ...(protectedReturn && {
+        stockDispatchObserved: true as const,
+        stockReturnObserved: true as const,
+      }),
+    };
+    const coverage = f.store.readStockCoverage(f.companyId)!;
+    coverage.orders.push({ accountId: f.accountId, order: original });
+    f.store.saveStockCoverage(coverage);
+    f.store.saveBillingOrderObservations(f.companyId, f.accountId, [
+      { group: 'standard', order: original },
+    ]);
+    assert.equal((await f.history()).orders[0].canReviewConflict, true);
+    const review = () =>
+      f.command('review-order-conflict', {
+        orderItemId: one.orderItemId,
+      }) as Promise<OrderConflictReview>;
+    const confirm = (reviewToken: string) =>
+      f.command('review-order-conflict', {
+        orderItemId: one.orderItemId,
+        reviewToken,
+        confirmed: true,
+      });
+    if (!protectedReturn) {
+      exactListingId = undefined;
+      await assert.rejects(review(), /did not verify the listing/);
+      exactListingId = 'different-listing-same-sku';
+      await assert.rejects(review(), /disagree/);
+      exactListingId = one.listingId;
+      exactHold = true;
+      await assert.rejects(review(), /disagree/);
+      const held = summarizeShipments(
+        split,
+        split.shipments!.map((part) => ({
+          ...part,
+          marketplaceHold: part.shipmentId === 'box-a',
+        })),
+      );
+      f.orders.set('standard', [held]);
+      assert.equal((await review()).shipments[0].marketplaceHold, true);
+      exactHold = undefined;
+      await assert.rejects(review(), /disagree/);
+      exactHold = false;
+      f.orders.set('standard', [split]);
+      exactFulfilment = 'fbf';
+      await assert.rejects(review(), /disagree/);
+      f.orders.set('fbf', [split]);
+      await assert.rejects(review(), /different fulfilment/);
+      f.orders.set('standard', []);
+      assert.equal(
+        (await review()).retainsHold,
+        true,
+        'warehouse fulfilment cannot replace a historic stock reservation',
+      );
+      f.orders.set('fbf', []);
+      f.orders.set('standard', [split]);
+      exactFulfilment = 'standard';
+    }
+    const before = await review();
+    assert.deepEqual(before.stockItems, []);
+    assert.equal(before.retainsHold, protectedReturn);
+    assert.equal(before.shipments.length, 2);
+    assert.equal(
+      f.store.readStockCoverage(f.companyId)!.orders[0].order.stockIdentityConflict,
+      true,
+    );
+    f.errors.add('standard');
+    await assert.rejects(confirm(before.reviewToken), /complete order and bill/);
+    f.errors.clear();
+    f.bills.push(f.voucher('NEW', 'reference'));
+    await assert.rejects(confirm(before.reviewToken), /order or setup changed/);
+    const approved = await review();
+    await confirm(approved.reviewToken);
+    f.reopenLookup();
+    const current = f.store.readStockCoverage(f.companyId)!;
+    assert.equal(current.from, coverage.from);
+    assert.equal(current.orders.length, 1);
+    const archived = f.store.readBillingOrders(
+      f.companyId,
+      f.accountId,
+      coverage.from,
+      new Date().toISOString(),
+    );
+    for (const saved of [current.orders[0].order, archived[0].order]) {
+      if (protectedReturn) {
+        assert.equal(saved.stockReturnObserved, true);
+        assert.equal(saved.stockIdentityConflict, true);
+        assert.equal(saved.stockConflictDestinations?.[0].sku, one.sku);
+      } else {
+        assert.equal(saved.stockIdentityConflict, undefined);
+        assert.equal(saved.quantity, 2);
+        assert.equal(saved.shipments?.length, 2);
+      }
+    }
+    await assert.rejects(confirm(approved.reviewToken));
+    assert.equal((await f.history()).orders[0].canReviewConflict, protectedReturn || undefined);
+    assert.equal(
+      f.store.read().activity.filter((event) => event.operation === 'Review order conflict').length,
+      1,
+    );
+  });
+}
+
+for (const marketplaceStatus of ['SHIPPED', 'RETURNED']) {
+  test(`a cancellation cannot release stock after a disputed listing was ${marketplaceStatus}`, async (t) => {
+    const f = fixture(t);
+    const original = {
+      ...f.sale('conflicting-sale'),
+      stockShipmentId: 'box',
+      marketplaceStatus: 'APPROVED',
+      marketplaceHold: false,
+    };
+    f.orders.set('standard', [original]);
+    await f.history();
+    f.orders.set('standard', [
+      {
+        ...original,
+        listingId: 'other-listing',
+        sku: 'OTHER-SKU',
+        marketplaceStatus,
+        stockDispatchObserved: true,
+        ...(marketplaceStatus === 'RETURNED' && {
+          stockReturnObserved: true,
+          stockReturnVerified: true,
+          stockDisposition: 'uncertain',
+          eligibilityUnverified: true,
+        }),
+      },
+    ]);
+    await f.history();
+    const cancelled = {
+      ...original,
+      marketplaceStatus: 'CANCELLED',
+      stockDisposition: 'cancelled' as const,
+    };
+    f.orders.set('standard', [cancelled]);
+    f.sources.orders.readExactOrder = async () => ({
+      orderId: original.orderId,
+      checkedAt: new Date().toISOString(),
+      items: [{ ...cancelled, fulfilment: 'standard', shipmentId: 'box' }],
+    });
+    f.reopenLookup();
+    const input = { orderItemId: original.orderItemId };
+    const review = (await f.command('review-order-conflict', input)) as OrderConflictReview;
+    assert.equal(review.retainsHold, true);
+    assert.deepEqual(review.stockItems, ['Tyre']);
+    await f.command('review-order-conflict', {
+      ...input,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    });
+    assert.equal((await f.history()).orders[0].canReviewConflict, true);
+  });
+}
+
+test('a legacy dispatched status must still match the current shipment before the conflict can clear', async (t) => {
+  const f = fixture(t);
+  const original = { ...f.sale('legacy-dispatch'), stockShipmentId: 'box', marketplaceHold: false };
+  f.store.saveBillingOrderObservations(f.companyId, f.accountId, [
+    {
+      group: 'standard',
+      order: {
+        ...original,
+        marketplaceStatus: 'SHIPPED',
+        stockIdentityConflict: true,
+        stockDisposition: 'uncertain',
+        eligibilityUnverified: true,
+      },
+    },
+  ]);
+  for (const dispatched of [false, true]) {
+    const fresh = {
+      ...original,
+      marketplaceStatus: dispatched ? 'SHIPPED' : 'CANCELLED',
+      ...(dispatched
+        ? { stockDispatchObserved: true as const }
+        : { stockDisposition: 'cancelled' as const }),
+    };
+    f.orders.set('standard', [fresh]);
+    f.sources.orders.readExactOrder = async () => ({
+      orderId: original.orderId,
+      checkedAt: new Date().toISOString(),
+      items: [{ ...fresh, fulfilment: 'standard', shipmentId: 'box' }],
+    });
+    const review = (await f.command('review-order-conflict', {
+      orderItemId: original.orderItemId,
+    })) as OrderConflictReview;
+    assert.equal(review.retainsHold, !dispatched);
+  }
+  const returned = {
+    ...original,
+    marketplaceStatus: 'RETURNED',
+    stockReturnObserved: true as const,
+    stockDispatchObserved: true as const,
+    stockReturnVerified: true as const,
+    stockDisposition: 'uncertain' as const,
+    eligibilityUnverified: true as const,
+  };
+  f.orders.set('standard', [returned]);
+  await f.history();
+  f.sources.orders.readExactOrder = async () => ({
+    orderId: original.orderId,
+    checkedAt: new Date().toISOString(),
+    items: [{ ...returned, fulfilment: 'standard', shipmentId: 'box' }],
+  });
+  const review = (await f.command('review-order-conflict', {
+    orderItemId: original.orderItemId,
+  })) as OrderConflictReview;
+  assert.equal(
+    review.retainsHold,
+    false,
+    'the recorded shipment can progress to a verified return',
+  );
+});
+
 test('first-time billing preview checks a proposed exact rule across fulfilment types without saving tracking or a rule', async (t) => {
   const f = fixture(t, true, 'initial setup');
   const order: FlipkartBillingOrder = {
@@ -357,11 +612,14 @@ test('a warehouse order can be mapped and billed while stock updates wait for th
   assert.equal(corrected.paused, true);
   assert.equal((await f.history()).billed[0].bill.number, 'SALE-77');
   assert.equal(f.stockStatus().current, true);
+  const startingDate = f.stockStatus().from;
   const promoted = f.service
     .mapping({
       listingId: listing.id,
       itemId: 'tyre',
       confirmPackEvidence: true,
+      confirmTrackedOrderPack: true,
+      expectedStockTrackingFrom: startingDate,
       packSize: 2,
       expectedUnit: 'ea',
       packSource: 'manual',
@@ -372,8 +630,9 @@ test('a warehouse order can be mapped and billed while stock updates wait for th
     .listings.find((row) => row.id === listing.id)!;
   assert.equal(promoted.sourceScope, 'company');
   assert.equal(promoted.paused, true);
-  assert.equal(f.stockStatus().current, false);
-  assert.match(f.stockStatus().issue ?? '', /Change tracking date/);
+  assert.equal(f.stockStatus().current, true);
+  assert.equal(f.stockStatus().from, startingDate);
+  assert.equal(promoted.orderProposalPending, true);
   assert.deepEqual(f.store.readStockCoverage(f.companyId)?.orders, []);
 });
 
@@ -1450,7 +1709,7 @@ test('the short setup preview preserves a previously verified bill after cancell
 });
 
 for (const reference of ['orderItemId', 'invoiceNumber'] as const) {
-  test(`a first ${reference} match in narration checks the other seller’s invoice when courier-return status is missing`, async (t) => {
+  test(`a first ${reference} match in narration checks the other sellerâ€™s invoice when courier-return status is missing`, async (t) => {
     const f = fixture(t);
     const peer = marketplaceData('peer', 'other-seller');
     f.store.updateMarketplace((market, state) => {

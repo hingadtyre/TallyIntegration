@@ -128,6 +128,42 @@ export function readReservationInputs(
   return items;
 }
 
+/** Preserve independent reservation checks when a listing first supplies stock. Keep other
+ * items' observations and invalidation timestamps across the generation change.
+ * The new generation still rejects writes from an in-flight older check. */
+export function retainUnchangedReservationItems(
+  database: DatabaseSync,
+  companyId: string,
+  changedItemIds: Set<string>,
+  updateCoverage: () => void,
+) {
+  const otherItems = ' WHERE company_id = ? AND item_id NOT IN (SELECT value FROM json_each(?))';
+  const changed = JSON.stringify([...changedItemIds]);
+  const inputs = database
+    .prepare(
+      'SELECT company_id, item_id, account_id, checked_at, invalidated, unit, units, orders FROM reservation_inputs' +
+        otherItems,
+    )
+    .all(companyId, changed);
+  const observations = database
+    .prepare(
+      'SELECT company_id, item_id, attempted_at, issue, verified_at, observation FROM inventory_reservation_items' +
+        otherItems,
+    )
+    .all(companyId, changed);
+  updateCoverage();
+  const saveInput = database.prepare(`
+    INSERT INTO reservation_inputs(company_id,item_id,account_id,checked_at,invalidated,unit,units,orders)
+    VALUES ($company_id,$item_id,$account_id,$checked_at,$invalidated,$unit,$units,$orders)
+  `);
+  for (const input of inputs) saveInput.run(input);
+  const saveObservation = database.prepare(`
+    INSERT INTO inventory_reservation_items(company_id,item_id,attempted_at,issue,verified_at,observation)
+    VALUES ($company_id,$item_id,$attempted_at,$issue,$verified_at,$observation)
+  `);
+  for (const observation of observations) saveObservation.run(observation);
+}
+
 function sameScope(
   current: InventoryReservationScope | undefined,
   expected: InventoryReservationScope,

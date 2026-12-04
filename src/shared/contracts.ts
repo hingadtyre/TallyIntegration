@@ -272,6 +272,9 @@ export interface MappingInput {
   keepPaused?: boolean;
   expectedUnit?: string;
   confirmPackEvidence: boolean;
+  /** The confirmed stock item and Set of supplied this pickup's previously tracked orders. */
+  confirmTrackedOrderPack?: boolean;
+  expectedStockTrackingFrom?: string | null;
   packSource?: 'packages' | 'manual';
   packSize?: number;
   listingVersion?: number;

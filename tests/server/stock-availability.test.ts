@@ -17,6 +17,7 @@ import { BillLookupService } from '../../src/server/bill-lookup.js';
 import type { BillLookup, TrackedBillHistory } from '../../src/shared/billing-contracts.js';
 import { saleDay } from '../../src/server/billing-matcher.js';
 import {
+  mergeOrders,
   reconcileOrders,
   StockAvailabilityService,
   stockIdentityToken,
@@ -185,6 +186,8 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
     itemId,
     confirm,
     coverage,
+    reviewSetup: (setupVersion = coverage().setupVersion, confirmed = true) =>
+      service.reviewChangedSetup({ ...scope, setupVersion, confirmed }),
     billCommand: (action: string, input: Record<string, unknown> = {}, seller = 'seller-0') =>
       lookup.command('/api/billing/' + action, { companyId, ...input }, seller),
     available: (batch?: object, target = itemId) => service.forItem(companyId, target, batch),
@@ -1984,13 +1987,110 @@ for (const cleanFirst of [false, true]) {
       s.f.store.update((state) => {
         state.listings[0].itemId = wheelId;
       });
-      await assert.rejects(s.available({}, wheelId), /Order matching, choose Change tracking date/);
+      await assert.rejects(s.available({}, wheelId), /Order matching, choose Review changed setup/);
     } else {
       s.orders.set('seller-0', [{ ...cancelled, quantity: 2 }]);
-      await assert.rejects(s.available({}, wheelId), /recorded order changed/);
+      await assert.rejects(s.available(), /recorded order changed/);
+      assert.equal((await s.available({}, wheelId)).available, 8);
     }
   });
 }
+
+test('an unmapped conflict follows its possible destinations across restarts and a later first mapping', async (t) => {
+  const s = setup(t, [1, 1]);
+  const original = s.orders.get('seller-0')![0];
+  const wheelId = 'spare-wheel';
+  const red = { ...original, sku: 'RED', listingId: 'red-listing' };
+  const blue = { ...original, sku: 'BLUE', listingId: 'blue-listing' };
+  s.f.store.updateMarketplace((market, state) => {
+    state.items.push({
+      ...state.items[0],
+      id: wheelId,
+      externalId: 'wheel',
+      name: 'Wheel',
+      physical: 8,
+    });
+    const source = market.listings[0];
+    for (const { sku, listingId } of [red, blue])
+      market.listings.push({ ...source, sku, id: listingId, productId: listingId + '-product' });
+    state.listings.push({
+      ...state.listings[0],
+      id: 'pending-blue',
+      sku: blue.sku,
+      itemId: null,
+      paused: true,
+    });
+  });
+  s.otherStock.push({ externalId: 'wheel', name: 'Wheel', unit: 'ea', physical: 8 });
+  s.orders.set('seller-0', [red]);
+  const from = s.confirm().from;
+  assert.equal((await s.available()).reservedUnits, 1, 'the other seller has one mapped sale');
+  s.orders.set('seller-0', [blue]);
+  assert.equal((await s.available()).reservedUnits, 1);
+  const record = () =>
+    s.f.store.readStockCoverage(s.companyId)!.orders.find((e) => e.accountId === 'seller-0')!.order;
+  assert.deepEqual(
+    record().stockConflictDestinations?.map((entry) => entry.sku),
+    ['RED', 'BLUE'],
+  );
+  assert.equal((await s.review())[0].result.status, 'review');
+  s.orders.set('seller-0', []);
+  s.restoreService();
+  assert.equal((await s.available({}, wheelId)).available, 8);
+  const listing = s.f.store.read().listings.find((row) => row.id === 'pending-blue')!;
+  s.f.service.mapping({
+    listingId: listing.id,
+    listingVersion: listing.version,
+    itemId: wheelId,
+    packSize: 1,
+    packSource: 'manual',
+    sourceScope: 'company',
+    confirmPackEvidence: true,
+    tyreFloor: false,
+  });
+  assert.equal(s.coverage().from, from);
+  assert.equal(s.coverage().current, true);
+  assert.ok(s.f.store.read().listings.find((row) => row.id === listing.id)?.orderProposalPending);
+  await assert.rejects(s.available({}, wheelId), /recorded order changed/);
+  assert.equal((await s.available()).reservedUnits, 1);
+
+  // Billing may have seen the alternate identity even when stock reads omit the item.
+  s.f.store.saveBillingOrders(s.companyId, 'seller-0', 'standard', [original]);
+  await assert.rejects(s.available(), /recorded order changed/);
+  await assert.rejects(s.available({}, wheelId), /recorded order changed/);
+
+  // Another observation can widen the potential pool even after the conflict was recorded.
+  s.orders.set('seller-0', [original]);
+  await assert.rejects(s.available(), /recorded order changed/);
+  assert.deepEqual(
+    record().stockConflictDestinations?.map((entry) => entry.sku),
+    ['RED', 'BLUE', original.sku],
+  );
+  await assert.rejects(s.available({}, wheelId), /recorded order changed/);
+});
+
+test('an older unresolved identity conflict cannot be scoped from its surviving version alone', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const red = { ...s.orders.get('seller-0')![0], sku: 'RED', listingId: 'red-listing' };
+  const coverage = s.f.store.readStockCoverage(s.companyId)!;
+  coverage.orders.push({
+    accountId: 'seller-0',
+    order: {
+      ...red,
+      stockIdentityConflict: true,
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    },
+  });
+  s.f.store.saveStockCoverage(coverage);
+  s.orders.set('seller-0', [red]);
+  await assert.rejects(s.available(), /recorded order changed/);
+  assert.equal(
+    s.f.store.readStockCoverage(s.companyId)!.orders[0].order.stockConflictDestinations,
+    undefined,
+  );
+});
 
 test('an uncertain order holds its known units while ambiguous billing and mappings require reconciliation', async (t) => {
   const s = setup(t);
@@ -2143,6 +2243,100 @@ test('a newly verified split keeps each shipment’s latest status and independe
       ['second', 'APPROVED', null],
     ],
   );
+});
+
+test('rediscovering one child of a verified split keeps sibling reservations, bills and status times', async (t) => {
+  const s = setup(t);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].field = 'number';
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  const sale = s.orders.get('seller-0')![0];
+  const firstCheck = new Date(Date.now() - 60000).toISOString();
+  const children = ['A', 'B', 'C'].map((shipmentId) => ({
+    shipmentId,
+    invoiceNumber: 'invoice-' + shipmentId,
+    quantity: 1,
+    marketplaceStatus: 'PACKED',
+    statusVerifiedAt: firstCheck,
+  }));
+  const full = summarizeShipments({ ...sale, quantity: 3 }, children);
+  s.orders.set('seller-0', [full]);
+  s.bills.set('seller-0', [{ ...s.bill(0, 'v-B'), number: 'invoice-B', reference: '' }]);
+  s.confirm();
+  assert.equal((await s.inventoryBalance()).units, 2);
+  const saved = () => s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  const proofs = saved().verifiedShipmentDeductions;
+  assert.deepEqual(
+    proofs?.map((p) => p.shipmentId),
+    ['B'],
+  );
+  await s.track();
+  s.restoreService();
+
+  const observed = {
+    ...sale,
+    ...children[0],
+    stockShipmentId: 'A',
+    marketplaceStatus: 'SHIPPED',
+    stockDispatchObserved: true as const,
+    statusVerifiedAt: new Date().toISOString(),
+  };
+  s.orders.set('seller-0', [observed]);
+  await s.track();
+  assert.equal((await s.inventoryBalance()).units, 2);
+  assert.equal((await s.available()).reservedUnits, 2);
+  const current = saved();
+  assert.equal(current.stockIdentityConflict, undefined);
+  assert.equal(current.quantity, 3);
+  assert.deepEqual(current.verifiedShipmentDeductions, proofs);
+  assert.equal(current.shipments?.[0].marketplaceStatus, 'SHIPPED');
+  assert.deepEqual(current.shipments?.slice(1), children.slice(1));
+  s.restoreService();
+  assert.equal((await s.available()).reservedUnits, 2);
+
+  // A second multi-shipment result has its own verified item total. A lower
+  // total is a real contradiction even when its two IDs are both familiar.
+  s.orders.set('seller-0', [summarizeShipments({ ...sale, quantity: 2 }, children.slice(0, 2))]);
+  await assert.rejects(s.available());
+  assert.equal(saved().stockIdentityConflict, true);
+});
+
+test('a saved bill keeps its original shipment coverage when reconciling different journals', (t) => {
+  const s = setup(t);
+  s.confirm();
+  const accountId = 'seller-0';
+  const sale = s.orders.get(accountId)![0];
+  const billed = { billId: 'bill', stockToken: 'a'.repeat(64) };
+  const single: StockCoverageOrder = { ...sale, stockShipmentId: 'A', billingDeduction: billed };
+  const split: StockCoverageOrder = {
+    ...summarizeShipments(
+      { ...sale, quantity: 2 },
+      ['A', 'B'].map((shipmentId) => ({
+        shipmentId,
+        quantity: 1,
+        invoiceNumber: null,
+      })),
+    ),
+    billingShipmentDeductions: [{ ...billed, shipmentId: 'B' }],
+  };
+  const coverage = s.f.store.readStockCoverage(s.companyId)!;
+  const ctx = stockConfiguration(
+    s.f.store.read(),
+    s.f.store.readMarketplace(),
+    s.f.store.readBilling(),
+    s.companyId,
+  );
+  const merge = (prior: StockCoverageOrder, observed: StockCoverageOrder) =>
+    mergeOrders({ ...coverage, orders: [{ accountId, order: prior }] }, accountId, [observed], ctx)
+      .orders[0].order;
+  const retainedSplit = merge(split, single);
+  assert.equal(retainedSplit.billingDeduction, undefined);
+  assert.deepEqual(retainedSplit.billingShipmentDeductions, split.billingShipmentDeductions);
+  const retainedConflict = merge({ ...single, stockIdentityConflict: true }, split);
+  assert.equal(retainedConflict.stockIdentityConflict, true);
+  assert.deepEqual(retainedConflict.billingDeduction, billed);
+  assert.equal(retainedConflict.billingShipmentDeductions, undefined);
 });
 
 test('split shipment bills release only the covered base units across stock refreshes and restart', async (t) => {
@@ -2437,6 +2631,139 @@ test('a later cancellation cannot free previously dispatched stock; a long gap r
   await assert.rejects(s.available(), /gap in order coverage/);
 });
 
+test('changing a different company’s mapped pack for the same seller keeps this company’s stock active', async (t) => {
+  const s = setup(t);
+  s.f.store.updateMarketplace((market, state) => {
+    state.companies.push({ ...state.companies[0], id: 'tally:other', name: 'Other books' });
+    state.items.push({
+      ...state.items[0],
+      id: 'other-stock',
+      companyId: 'tally:other',
+      externalId: 'other-tyre',
+    });
+    market.listings.push({ ...market.listings[0], id: 'other-listing', sku: 'OTHER' });
+    state.listings.push({
+      ...state.listings[0],
+      id: 'other-mapping',
+      itemId: 'other-stock',
+      sku: 'OTHER',
+    });
+  });
+  s.confirm();
+  assert.equal((await s.available()).reservedUnits, 1);
+  const previous = s.f.store.readStockCoverage(s.companyId)!;
+  const mapping = s.f.store.read().listings.find((row) => row.id === 'other-mapping')!;
+  s.f.service.mapping({
+    listingId: mapping.id,
+    listingVersion: mapping.version,
+    itemId: mapping.itemId,
+    packSize: 3,
+    packSource: 'manual',
+    sourceScope: 'company',
+    confirmPackEvidence: true,
+    tyreFloor: false,
+  });
+  s.restoreService();
+  assert.deepEqual(s.f.store.readStockCoverage(s.companyId), previous);
+  assert.equal(s.coverage().current, true);
+  assert.equal((await s.available()).available, 5);
+});
+
+test('reviewing a changed setup keeps its date and sales, rechecks providers and replaces old reservation inputs', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  await s.scan();
+  const prior = s.f.store.readStockCoverage(s.companyId)!;
+  const stale = s.coverage().setupVersion;
+  s.f.store.update((state) => {
+    state.listings[0].packSize = 2;
+  });
+  const status = s.coverage();
+  assert.equal(status.setupReview?.orderCount, 1);
+  assert.equal(status.setupReview?.mappings[0].pack, 2);
+  await assert.rejects(s.reviewSetup(stale), /latest setup/);
+  await assert.rejects(s.reviewSetup(status.setupVersion, false), /Confirm/);
+  s.orders.set('seller-0', []); // Shorter fresh search still retains the saved sale.
+  s.source.unavailable = 'seller-0';
+  await assert.rejects(s.reviewSetup());
+  s.source.unavailable = '';
+  s.source.unavailableLedger = 'seller-0';
+  await assert.rejects(s.reviewSetup());
+  s.source.unavailableLedger = '';
+  s.source.stockRead = () => {
+    throw new Error('No Tally');
+  };
+  await assert.rejects(s.reviewSetup());
+  assert.deepEqual(s.f.store.readStockCoverage(s.companyId), prior);
+  s.source.stockRead = () => 6;
+  const reviewed = await s.reviewSetup();
+  assert.equal(reviewed.current, true);
+  assert.equal(reviewed.from, prior.from);
+  assert.deepEqual(s.f.store.readStockCoverage(s.companyId)!.orders, prior.orders);
+  assert.equal(s.f.store.read().listings[0].syncPendingItemVersion, 1);
+  s.restoreService();
+  s.source.unavailable = 'seller-0';
+  await assert.rejects(s.available(), /no successful reservation check/);
+  s.source.unavailable = '';
+  assert.equal((await s.available()).reservedUnits, 2);
+});
+
+test('a changed pack rechecks the old billed quantity before releasing the retained sale', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const voucher = s.bill();
+  s.bills.set('seller-0', [voucher]);
+  assert.equal((await s.available()).reservedUnits, 0);
+  const receipt = () => s.f.store.readStockCoverage(s.companyId)!.orders[0].order.verifiedDeduction;
+  const original = receipt();
+  assert.ok(original);
+  s.f.store.update((state) => {
+    state.listings[0].packSize = 2;
+  });
+  await s.reviewSetup();
+  assert.deepEqual(receipt(), original);
+  await assert.rejects(s.available(), /quantity|review/i);
+  voucher.lines[0].quantity = 2;
+  assert.equal((await s.available()).reservedUnits, 0);
+  assert.equal(receipt()?.billId, original.billId);
+  assert.notEqual(receipt()?.stockToken, original.stockToken);
+});
+
+test('accepting a changed setup preserves an existing conflicting stock order', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  await s.available();
+  s.orders.get('seller-0')![0].quantity = 3;
+  await assert.rejects(s.available(), /recorded order changed/i);
+  s.f.store.update((state) => {
+    state.listings[0].packSize = 2;
+  });
+  const original = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  assert.equal(original.stockIdentityConflict, true);
+  await s.reviewSetup();
+  s.restoreService();
+  const saved = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  assert.equal(saved.stockIdentityConflict, true);
+  assert.equal(saved.quantity, original.quantity);
+  await assert.rejects(s.available(), /recorded order changed/i);
+});
+
+test('reviewing a changed setup can retain an older tracking date only with continuous order coverage', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  await s.scan();
+  const saved = s.f.store.readStockCoverage(s.companyId)!;
+  const old = new Date(Date.parse(saved.from) - 45 * 86_400_000).toISOString();
+  s.f.store.saveStockCoverage({ ...saved, from: old });
+  s.f.store.update((state) => {
+    state.listings[0].packSize = 2;
+  });
+  assert.equal((await s.reviewSetup()).from, old);
+  s.f.store.saveStockCoverage({ ...saved, from: old, checkedThrough: old });
+  assert.equal(s.coverage().setupReview, undefined);
+  await assert.rejects(s.reviewSetup(), /latest setup/);
+});
+
 test('reconfirming the current date preserves the last check, recorded sales and fresh proposals', async (t) => {
   const s = setup(t);
   s.confirm();
@@ -2471,7 +2798,7 @@ test('source balance, changed conversions, baseline dates and changed order iden
     state.listings[0].packSize = 2;
   });
   assert.throws(check.verify, /changed/);
-  await assert.rejects(s.available(), /Order matching, choose Change tracking date/);
+  await assert.rejects(s.available(), /Order matching, choose Review changed setup/);
   assert.throws(() => s.confirm(), /after those sales/);
   s.f.store.update((state) => {
     state.listings[0].packSize = 1;
@@ -2481,6 +2808,251 @@ test('source balance, changed conversions, baseline dates and changed order iden
   s.orders.set('seller-0', []);
   s.restoreService();
   await assert.rejects(s.available(), /recorded order changed/);
+});
+
+function billingPromotion(t: TestContext) {
+  const s = setup(t, [2]);
+  const [sale] = s.orders.get('seller-0')!;
+  const otherId = 'other-item';
+  s.f.store.updateMarketplace((market, state) => {
+    const listing = state.listings[0];
+    const remote = market.listings[0];
+    for (const [sku, itemId] of [
+      ['SHARED', s.itemId],
+      ['OTHER', otherId],
+    ]) {
+      market.listings.push({ ...remote, sku, id: sku });
+      state.listings.push({ ...listing, sku, id: sku, itemId, packSize: 1 });
+    }
+    state.items.push({ ...state.items[0], id: otherId, externalId: 'wheel' });
+    Object.assign(listing, {
+      sourceScope: null,
+      skuMappingId: sale.listingId,
+      packConfirmedAt: sale.orderDate,
+      paused: true,
+      packageAvailable: true,
+      packageCount: 2,
+    });
+  });
+  s.otherStock.push({ externalId: 'wheel', name: 'Wheel', unit: 'ea', physical: 6 });
+  s.orders.set('seller-0', []);
+  s.confirm();
+  const promote = (options: Record<string, unknown> = {}) =>
+    s.f.service.mapping({
+      listingId: 'map-0',
+      listingVersion: 1,
+      itemId: s.itemId,
+      packSize: 2,
+      packSource: 'packages',
+      expectedUnit: 'ea',
+      sourceScope: 'company',
+      confirmPackEvidence: true,
+      confirmTrackedOrderPack: true,
+      expectedStockTrackingFrom: s.coverage().from,
+      tyreFloor: false,
+      ...options,
+    });
+  return { ...s, sale, otherId, promote };
+}
+
+test('a first stock source accounts for earlier seller-fulfilled orders and preserves unrelated saved checks through an outage', async (t) => {
+  const s = billingPromotion(t);
+  const { sale, otherId } = s;
+  const from = s.coverage().from;
+  assert.equal((await s.available()).reservedUnits, 0);
+  const old = await s.available({}, otherId);
+  await s.inventoryBalance();
+  const display = s.f.store.readInventoryReservations()[s.companyId].items[otherId];
+  assert.ok(display);
+  const unaffected = s.f.store.readReservationInputs(s.companyId)[otherId];
+  const oldScope = s.f.store.readInventoryReservationScope(s.companyId)!;
+  s.f.store.saveBillingOrderObservations(s.companyId, 'seller-0', [
+    { group: 'standard', order: sale },
+    { group: 'selfShip', order: { ...sale, orderId: 'paid', orderItemId: 'paid' } },
+    {
+      group: 'standard',
+      order: {
+        ...sale,
+        orderId: 'cancelled',
+        orderItemId: 'cancelled',
+        stockDisposition: 'cancelled',
+      },
+    },
+    { group: 'fbf', order: { ...sale, orderId: 'warehouse', orderItemId: 'warehouse' } },
+    { group: 'express', order: { ...sale, orderId: 'express', orderItemId: 'express' } },
+    { group: 'smart', order: { ...sale, orderId: 'smart', orderItemId: 'smart' } },
+    {
+      group: 'selfShip',
+      order: { ...sale, orderId: 'other-pickup', orderItemId: 'other-pickup', locationId: 'other' },
+    },
+    {
+      group: 'standard',
+      order: {
+        ...sale,
+        orderId: 'older',
+        orderItemId: 'older',
+        orderDate: new Date(Date.parse(from!) - 1).toISOString(),
+      },
+    },
+  ]);
+  s.bills.set('seller-0', [{ ...s.bill(), reference: 'paid' }]);
+  s.promote();
+  assert.throws(old.verify, /changed/);
+  assert.equal(s.coverage().current, true);
+  assert.equal(s.coverage().from, from);
+  const coverage = s.f.store.readStockCoverage(s.companyId)!;
+  assert.deepEqual(coverage.orders.map((row) => row.order.orderItemId).sort(), [
+    'cancelled',
+    'line',
+    'paid',
+  ]);
+  const listings = s.f.store.read().listings;
+  assert.equal(listings.find((row) => row.id === 'map-0')?.orderProposalPending, true);
+  assert.ok(listings.find((row) => row.id === 'SHARED')?.orderSyncPending);
+  assert.ok(!listings.find((row) => row.id === 'OTHER')?.orderSyncPending);
+  s.f.store.saveReservationInputs(s.companyId, oldScope, {
+    [s.itemId]: { 'seller-0': { checkedAt: sale.orderDate, unit: 'ea', units: 0 } },
+  });
+  assert.equal(s.f.store.readReservationInputs(s.companyId)[s.itemId], undefined);
+  assert.deepEqual(s.f.store.readReservationInputs(s.companyId)[otherId], unaffected);
+  assert.deepEqual(s.f.store.readInventoryReservations()[s.companyId].items[otherId], display);
+  assert.equal(s.f.store.readInventoryReservations()[s.companyId].items[s.itemId], undefined);
+  s.source.unavailable = 'seller-0';
+  s.restoreService();
+  await assert.rejects(s.available(), /no successful reservation check/);
+  assert.equal((await s.available({}, otherId)).available, 6);
+  s.source.unavailable = '';
+  assert.equal((await s.available()).reservedUnits, 2);
+  s.orders.set('seller-0', [sale]);
+  assert.equal((await s.available()).reservedUnits, 2);
+});
+
+test('a changed historical pack is limited to its item only after explicit confirmation', async (t) => {
+  const s = billingPromotion(t);
+  s.orders.set('seller-0', [s.sale]);
+  s.bills.set('seller-0', [s.bill()]);
+  await s.track();
+  assert.equal((await s.available()).reservedUnits, 0);
+  const from = s.coverage().from;
+  const previous = s.f.store.read().listings;
+  assert.throws(
+    () =>
+      s.promote({
+        packSource: 'manual',
+        packSize: 3,
+        confirmTrackedOrderPack: undefined,
+        keepPaused: false,
+      }),
+    /reopen|confirm/i,
+  );
+  assert.throws(
+    () => s.promote({ expectedStockTrackingFrom: null, keepPaused: false }),
+    /reopen|date|changed/i,
+  );
+  assert.deepEqual(s.f.store.read().listings, previous);
+  assert.equal(s.coverage().current, true);
+  s.promote({ packSource: 'manual', packSize: 3, keepPaused: true });
+  assert.equal(s.coverage().from, from);
+  assert.equal(s.coverage().current, true);
+  await assert.rejects(s.available(), /quantity|quantities|units/i);
+  assert.equal((await s.available({}, s.otherId)).available, 6);
+  s.bills.set('seller-0', [
+    { ...s.bill(), lines: [{ itemExternalId: 'tyre', unit: 'ea', quantity: 3 }] },
+  ]);
+  assert.equal((await s.available()).reservedUnits, 0);
+});
+
+test('another company tracking the same seller keeps its orders, reservations and setup', async (t) => {
+  const s = billingPromotion(t);
+  const elsewhere = 'tally:elsewhere';
+  s.f.store.update((state) => {
+    state.companies.push({ ...state.companies[0], id: elsewhere, name: 'Elsewhere' });
+  });
+  s.f.store.updateBilling((data) => {
+    data.rules.push({ ...data.rules[0], companyId: elsewhere });
+  });
+  const stock = s.f.store.readStockCoverage(s.companyId)!;
+  const otherCoverage = {
+    ...stock,
+    companyId: elsewhere,
+    signature: stockConfiguration(
+      s.f.store.read(),
+      s.f.store.readMarketplace(),
+      s.f.store.readBilling(),
+      elsewhere,
+    ).signature,
+    orders: [{ accountId: 'seller-0', order: { ...s.sale, quantity: 6 } }],
+  };
+  s.f.store.saveStockCoverage(otherCoverage);
+  s.f.store.saveBillingOrders(elsewhere, 'seller-0', 'standard', [s.sale]);
+  const scope = s.f.store.readInventoryReservationScope(elsewhere);
+  s.promote({ keepPaused: true });
+  assert.deepEqual(s.f.store.readInventoryReservationScope(elsewhere), scope);
+  assert.deepEqual(s.f.store.readStockCoverage(elsewhere), otherCoverage);
+  assert.deepEqual(s.f.store.readStockCoverage(s.companyId)!.orders, []);
+  assert.equal((await s.available()).reservedUnits, 0);
+});
+
+test('a first stock source waits for a pending setup review and counts archived seller-fulfilled sales when approved', async (t) => {
+  const s = billingPromotion(t);
+  const old = s.f.store.readStockCoverage(s.companyId)!;
+  s.f.store.saveBillingOrderObservations(s.companyId, 'seller-0', [
+    { group: 'standard', order: s.sale },
+    { group: 'fbf', order: { ...s.sale, orderId: 'warehouse', orderItemId: 'warehouse' } },
+  ]);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].field = 'number';
+  });
+  assert.equal(s.coverage().current, false);
+  s.promote({ confirmTrackedOrderPack: true, keepPaused: true });
+  assert.equal(s.coverage().current, false);
+  assert.deepEqual(s.f.store.readStockCoverage(s.companyId), old);
+  s.restoreService();
+  const reviewed = await s.reviewSetup();
+  assert.equal(reviewed.from, old.from);
+  assert.equal(reviewed.current, true);
+  assert.deepEqual(
+    s.f.store.readStockCoverage(s.companyId)!.orders.map(({ order }) => order.orderItemId),
+    [s.sale.orderItemId],
+  );
+  assert.equal((await s.available()).reservedUnits, 2);
+  assert.equal((await s.available({}, s.otherId)).reservedUnits, 0);
+});
+
+test('a later verified split in billing protects both shipments on first stock confirmation after the stock feed omits the sale', async (t) => {
+  const s = billingPromotion(t);
+  const first = { ...s.sale, stockShipmentId: 'first' };
+  s.orders.set('seller-0', [first]);
+  assert.equal((await s.available()).reservedUnits, 0);
+  const split = summarizeShipments({ ...s.sale, quantity: 2 }, [
+    { shipmentId: 'first', quantity: 1, invoiceNumber: null },
+    { shipmentId: 'second', quantity: 1, invoiceNumber: null },
+  ]);
+  s.f.store.saveBillingOrders(s.companyId, 'seller-0', 'standard', [split]);
+  s.orders.set('seller-0', []);
+  s.promote({ keepPaused: true });
+  s.restoreService();
+  assert.equal(s.f.store.readStockCoverage(s.companyId)!.orders[0].order.shipments?.length, 2);
+  assert.equal((await s.available()).reservedUnits, 4);
+});
+
+test('conflicting fulfilment holds both recorded destinations when an existing stock receipt gains its first source', async (t) => {
+  const s = billingPromotion(t);
+  s.orders.set('seller-0', [s.sale]);
+  assert.equal((await s.available()).reservedUnits, 0);
+  const before = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  s.f.store.saveBillingOrders(s.companyId, 'seller-0', 'fbf', [
+    { ...s.sale, sku: 'OTHER', listingId: 'OTHER' },
+  ]);
+  s.promote({ confirmTrackedOrderPack: true, keepPaused: true });
+  const after = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  assert.equal(after.firstStockObservedAt, before.firstStockObservedAt);
+  assert.deepEqual(
+    after.stockConflictDestinations?.map((d) => d.sku).sort(),
+    ['OTHER', s.sale.sku].sort(),
+  );
+  await assert.rejects(s.available(), /recorded order changed/);
+  await assert.rejects(s.available({}, s.otherId), /recorded order changed/);
 });
 
 test('an unmapped order is retained, then reserved across sibling listings and matched once after late mapping', async (t) => {
@@ -2569,7 +3141,7 @@ test('an unmapped order is retained, then reserved across sibling listings and m
   s.f.store.update((state) => {
     state.listings.find((l) => l.id === row.id)!.packSize = 3;
   });
-  await assert.rejects(s.available(), /Order matching, choose Change tracking date/);
+  await assert.rejects(s.available(), /Order matching, choose Review changed setup/);
 });
 
 test('a paused first mapping retries its initial proposal after restart with sync off', async (t) => {
@@ -2710,11 +3282,11 @@ test('a stale tracking baseline holds the initial order proposal even below one 
     sourceScope: 'company',
     tyreFloor: false,
   });
-  await assert.rejects(s.scan(), /Change tracking date/);
+  await assert.rejects(s.scan(), /Review changed setup/);
   const state = s.f.store.read();
   assert.equal(state.proposals.length, 0);
   assert.equal(state.listings[0].orderProposalPending, true);
-  assert.match(state.listings[0].proposalIssue!, /Change tracking date/);
+  assert.match(state.listings[0].proposalIssue!, /Review changed setup/);
   assert.equal(s.f.store.readStockCoverage(s.companyId)?.signature, 'previous-stock-setup');
 });
 
@@ -2900,7 +3472,7 @@ test('a verified cancellation alone needs no mapping and remains in the journal 
       },
     ],
   });
-  // A later contradiction on the original sale remains a stock reconciliation issue.
+  // Keep the sale in review without holding a different mapped stock item.
   s.orders.set('seller-0', [{ ...clean, quantity: 2 }]);
   await s.scan();
   const journal = s.f.store.readStockCoverage(s.companyId)!;
@@ -2908,5 +3480,8 @@ test('a verified cancellation alone needs no mapping and remains in the journal 
     journal.orders.find((e) => e.order.orderItemId === clean.orderItemId)?.order
       .stockIdentityConflict,
   );
-  await assert.rejects(s.available(), /recorded order changed/);
+  const conflict = (await s.review()).find((row) => row.order.orderItemId === clean.orderItemId)!;
+  assert.equal(conflict.result.status, 'review');
+  assert.match(conflict.result.reason, /does not reserve stock/);
+  assert.equal((await s.available()).reservedUnits, 0);
 });

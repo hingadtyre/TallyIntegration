@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { AutomationPreview } from '../../shared/automation.js';
+import { billingOnlyMapping } from '../../shared/contracts.js';
 import type {
   CalculationRow,
   InventoryDraftAction,
@@ -84,7 +85,11 @@ export function InventoryScreen({
     preview: AutomationPreview;
     trial: boolean;
   } | null>(null);
-  const [mapping, setMapping] = useState<{ item: StockItem; listingId?: string } | null>(null);
+  const [mapping, setMapping] = useState<{
+    item: StockItem;
+    listingId?: string;
+    setupStock?: boolean;
+  } | null>(null);
   const [removeListing, setRemoveListing] = useState<Listing | null>(null);
   const [historyListing, setHistoryListing] = useState<Listing | null>(null);
   const [lastCalculation, setLastCalculation] = useState<{
@@ -211,6 +216,12 @@ export function InventoryScreen({
   const selectedPausedIds = companyListings
     .filter((listing) => listing.paused && selectedIds.has(listing.id))
     .map((listing) => listing.id);
+  const selectedBillingMapping =
+    selected.length === 1
+      ? companyListings.find(
+          (listing) => selectedIds.has(listing.id) && billingOnlyMapping(listing),
+        )
+      : undefined;
   const lowStock = companyItems.filter(isLowStock).length;
   const expandableItemIds = groups
     .filter(({ listings }) => listings.length > 0)
@@ -693,10 +704,22 @@ export function InventoryScreen({
             <button
               className="button secondary compact"
               disabled={!!busy || !selectedPausedIds.length || dirtyListings.length > 0}
-              title="Prepare calculated stock for the selected paused listings. Publish to resume Tally sync."
-              onClick={() => void calculate(selectedPausedIds, 'resume')}
+              title={
+                selectedBillingMapping
+                  ? undefined
+                  : 'Prepare calculated stock for the selected paused listings. Publish to resume Tally sync.'
+              }
+              onClick={() => {
+                if (selectedBillingMapping) {
+                  const item = companyItems.find(
+                    (entry) => entry.id === selectedBillingMapping.itemId,
+                  );
+                  if (item)
+                    setMapping({ item, listingId: selectedBillingMapping.id, setupStock: true });
+                } else void calculate(selectedPausedIds, 'resume');
+              }}
             >
-              Resume sync
+              {selectedBillingMapping ? 'Set up stock sync' : 'Resume sync'}
             </button>
             <button
               className="button secondary compact"
@@ -812,7 +835,9 @@ export function InventoryScreen({
                     onToggleCollapse={() => setItemsExpanded([item.id], collapsed.has(item.id))}
                     onSelect={toggleSelection}
                     onMap={() => setMapping({ item })}
-                    onEditPack={(listing) => setMapping({ item, listingId: listing.id })}
+                    onEditPack={(listing, setupStock) =>
+                      setMapping({ item, listingId: listing.id, setupStock })
+                    }
                     onSave={async (listing, amount, baseline) => {
                       const result = await mutate(
                         '/proposals',
@@ -875,6 +900,7 @@ export function InventoryScreen({
         <MappingDialog
           item={state.items.find((item) => item.id === mapping.item.id) ?? mapping.item}
           editListingId={mapping.listingId}
+          setupStock={mapping.setupStock}
           state={state}
           accountId={accountId}
           busy={!!busy}
@@ -886,11 +912,13 @@ export function InventoryScreen({
               'Saving mapping',
               'Mapping and Set of saved.',
             );
-            if (
-              saved.ok &&
-              lastCalculation &&
-              calculation?.some((row) => row.listingId === input.listingId && row.fix === 'pack')
-            ) {
+            if (!saved.ok || !lastCalculation) return saved;
+            let replacement: CalculationRow[] = [];
+            if (!input.confirmTrackedOrderPack) {
+              if (
+                !calculation?.some((row) => row.listingId === input.listingId && row.fix === 'pack')
+              )
+                return saved;
               const listing = saved.value.listings.find((row) => row.id === input.listingId);
               const checked = await workspace.calculate(
                 companyId,
@@ -898,18 +926,20 @@ export function InventoryScreen({
                 lastCalculation.action,
                 listing?.version,
               );
-              if (checked.ok)
-                setLastCalculation((previous) =>
-                  previous?.scope === scopeKey
-                    ? {
-                        ...previous,
-                        rows: previous.rows.flatMap((row) =>
-                          row.listingId === input.listingId ? checked.value : [row],
-                        ),
-                      }
-                    : previous,
-                );
+              if (!checked.ok) return saved;
+              replacement = checked.value;
             }
+            // A first stock source applies the seller's new sync choice and rechecks stock itself.
+            setLastCalculation((previous) =>
+              previous?.scope === scopeKey
+                ? {
+                    ...previous,
+                    rows: previous.rows.flatMap((row) =>
+                      row.listingId === input.listingId ? replacement : [row],
+                    ),
+                  }
+                : previous,
+            );
             return saved;
           }}
         />

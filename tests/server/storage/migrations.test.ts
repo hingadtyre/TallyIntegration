@@ -9,10 +9,18 @@ import { inspectPilotBackup } from '../../../src/server/restore.js';
 import { InvalidStoredState } from '../../../src/server/storage/validation.js';
 import { createSchema, CURRENT_SCHEMA_VERSION } from '../../../src/server/storage/schema.js';
 import { readSnapshot, writeSnapshot } from '../../../src/server/storage/records.js';
+import { readMarketplace } from '../../../src/server/storage/marketplace-records.js';
+import { readBilling } from '../../../src/server/storage/billing-records.js';
+import {
+  stockConfiguration,
+  trackedBillCheckSignature,
+} from '../../../src/server/stock-configuration.js';
+import { saveTrackedBillHistory } from '../../../src/server/storage/tracked-bill-history.js';
 import { writeStockCoverage } from '../../../src/server/storage/stock-coverage.js';
 import {
   writeInventoryReservationCheck,
   readInventoryReservationScope,
+  writeReservationInputs,
 } from '../../../src/server/storage/inventory-reservations.js';
 import { queryFile, storageFixture as fixture } from '../../support/server-fixture.js';
 
@@ -68,6 +76,125 @@ function createLegacy(file: string, value: unknown): void {
   } finally {
     database.close();
   }
+}
+
+for (const sharedSeller of [false, true]) {
+  test(`schema 24 retains verified reservations, cutoffs and tracked pages when a seller uses ${sharedSeller ? 'two companies' : 'one company'}`, (t) => {
+    const f = fixture(t);
+    const state = legacyState(f.directory);
+    const [company, other] = state.companies;
+    const seller = state.accounts[0].id;
+    if (!sharedSeller) {
+      state.accounts.push({ ...state.accounts[0], id: 'other-seller' });
+      for (const listing of state.listings)
+        if (state.items.find((item) => item.id === listing.itemId)?.companyId === other.id)
+          listing.accountId = 'other-seller';
+    }
+    const from = '2026-11-03T18:30:00.000Z';
+    const checkedAt = '2026-11-20T08:00:00.000Z';
+    const order = {
+      orderItemId: 'sale',
+      orderId: 'order',
+      listingId: 'listing',
+      sku: 'SKU',
+      locationId: 'shop',
+      orderDate: checkedAt,
+      quantity: 1,
+      invoiceNumber: null,
+    };
+    const item = state.items.find((item) => item.companyId === company.id)!;
+    const input = { checkedAt, unit: item.unit, units: 2, orders: { sale: 2 } };
+    let generation: number;
+    let oldSignature: string;
+    queryFile(f.file, (db) => {
+      createSchema(db, 24);
+      db.exec('PRAGMA user_version = 24');
+      writeSnapshot(db, state);
+      db.prepare('INSERT INTO billing_rules VALUES (?, ?, ?, ?, ?, ?)').run(
+        company.id,
+        seller,
+        'ledger',
+        'Sales',
+        'manual',
+        'orderItemId',
+      );
+      const ctx = stockConfiguration(
+        readSnapshot(db),
+        readMarketplace(db),
+        readBilling(db),
+        company.id,
+        'legacy-shared-seller',
+      );
+      oldSignature = ctx.signature;
+      writeStockCoverage(db, {
+        companyId: company.id,
+        from,
+        signature: ctx.signature,
+        checkedThrough: checkedAt,
+        orders: [{ accountId: seller, order }],
+      });
+      writeStockCoverage(db, {
+        companyId: other.id,
+        from,
+        signature: 'unverified-previous-setup',
+        checkedThrough: checkedAt,
+        orders: [],
+      });
+      const scope = readInventoryReservationScope(db, company.id)!;
+      generation = scope.generation;
+      writeReservationInputs(db, company.id, scope, { [item.id]: { [seller]: input } });
+      const check = {
+        id: 'saved-check',
+        from,
+        to: checkedAt,
+        lastCompleteAt: checkedAt,
+        complete: true,
+        groups: [],
+      };
+      const signature = trackedBillCheckSignature(ctx, from);
+      saveTrackedBillHistory(db, company.id, seller, signature, {
+        check,
+        orders: [{ ...order, status: 'unmatched', canFindBill: true, reason: 'No bill' }],
+        billed: [],
+      });
+      db.prepare('INSERT INTO billing_check_receipts VALUES (?, ?, ?, ?)').run(
+        company.id,
+        seller,
+        signature,
+        checkedAt,
+      );
+    });
+    const upgraded = f.open();
+    const current = stockConfiguration(
+      upgraded.read(),
+      upgraded.readMarketplace(),
+      upgraded.readBilling(),
+      company.id,
+    );
+    assert.notEqual(current.signature, oldSignature!);
+    assert.deepEqual(upgraded.readStockCoverage(company.id), {
+      companyId: company.id,
+      from,
+      signature: current.signature,
+      checkedThrough: checkedAt,
+      orders: [{ accountId: seller, order }],
+    });
+    assert.equal(upgraded.readInventoryReservationScope(company.id)?.generation, generation!);
+    assert.deepEqual(upgraded.readReservationInputs(company.id)[item.id][seller], input);
+    assert.equal(upgraded.readStockCoverage(other.id)?.signature, 'unverified-previous-setup');
+    const newCheck = trackedBillCheckSignature(current, from);
+    const page = upgraded.readTrackedBillPage(company.id, seller, newCheck, { search: 'sale' });
+    assert.equal(page.check?.lastCompleteAt, checkedAt);
+    assert.equal(page.orders[0]?.orderItemId, 'sale');
+    assert.equal(upgraded.readLastBillingCheck(company.id, seller, newCheck), checkedAt);
+    assert.equal(inspectPilotBackup(upgraded.migrationBackupPath!, 'demo').schemaVersion, 24);
+    // A real change after the upgrade must still invalidate the saved reservation inputs.
+    upgraded.saveStockCoverage({
+      ...upgraded.readStockCoverage(company.id)!,
+      signature: 'different-setup',
+    });
+    assert.equal(upgraded.readReservationInputs(company.id)[item.id], undefined);
+  });
 }
 
 test('schema 23 retains its billing setup, raw observations and completion time and requires a new matched snapshot', (t) => {

@@ -71,6 +71,62 @@ test('a company can set and change its billing start date independently, then re
   assert.deepEqual(starts, ['2026-11-21T18:30:00.000Z', '2026-11-24T18:30:00.000Z']);
 });
 
+test('reviewing changed stock and billing setup keeps the existing date and requires confirmation of the retained sales', async (t) => {
+  const from = '2026-09-01T18:30:00.000Z';
+  const starts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/billing/coverage')
+      return response({
+        from,
+        setupVersion: 'reviewed',
+        current: false,
+        checkedThrough: null,
+        setupReview: {
+          orderCount: 2,
+          sellers: [
+            {
+              name: 'Retail',
+              sellerId: 'seller-1',
+              rule: { ledgerName: 'Sales', field: 'narration', reference: 'invoiceNumber' },
+            },
+          ],
+          mappings: [
+            { seller: 'Retail', sku: 'Red', pickup: 'Shop', item: 'Tyre', pack: 2, unit: 'ea' },
+          ],
+        },
+      });
+    assert.equal(url, '/api/billing/coverage/review');
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      companyId: 'company',
+      accountId: 'seller',
+      setupVersion: 'reviewed',
+      confirmed: true,
+    });
+    return response({ from, setupVersion: 'saved', current: true, checkedThrough: from });
+  });
+  render(
+    <StockCoverageSetup
+      companyId="company"
+      accountId="seller"
+      trackedFrom={from}
+      onStart={(date) => starts.push(date)}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Review changed setup' }));
+  assert.ok(screen.getByText(/2 order items in the stock history/));
+  assert.ok(screen.getByText(/Retail.*Sales.*Narration.*Invoice number/));
+  assert.ok(screen.getByText(/Red.*Shop.*Tyre.*2 ea/));
+  assert.equal(screen.queryByLabelText('Track orders from (India)'), null);
+  const keep = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Keep date and recheck stock',
+  });
+  assert.ok(keep.disabled);
+  fireEvent.click(screen.getByRole('checkbox', { name: /retained sales/ }));
+  fireEvent.click(keep);
+  await screen.findByRole('button', { name: 'Change tracking date' });
+  assert.deepEqual(starts, [from]);
+});
+
 test('a stale starting-stock form reloads the newer company setup and requires a fresh confirmation', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-25T20:00:00Z') });
   let reads = 0;

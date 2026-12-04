@@ -1,5 +1,5 @@
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
-import type { BillingMarketplaceStatus } from './billing-contracts.js';
+import type { BillingMarketplaceStatus, BillingRule } from './billing-contracts.js';
 
 export const startTrackingMessage =
   'In Order matching, choose Set starting stock to confirm when Stockbridge should start tracking marketplace orders for this company.';
@@ -14,8 +14,12 @@ export interface ShipmentDeduction extends BillDeduction {
   shipmentId: string;
 }
 
+export type StockOrderDestination = Pick<FlipkartBillingOrder, 'listingId' | 'sku' | 'locationId'>;
+
 /** Receipt of the first verified sale and its durable shared-stock checks. */
 export type StockCoverageOrder = FlipkartBillingOrder & {
+  /** Every observed destination of a conflict. Older conflicts have no complete list. */
+  stockConflictDestinations?: StockOrderDestination[];
   /** First stock-feed check that observed this ID, when recorded by this workspace. */
   firstStockObservedAt?: string;
   stockSyncQueued?: true;
@@ -140,4 +144,16 @@ export interface StockCoverageStatus {
   checkedThrough: string | null;
   issue?: string;
   reviewNote?: string;
+  setupReview?: {
+    orderCount: number;
+    sellers: { name: string; sellerId: string | null; rule?: BillingRule }[];
+    mappings: {
+      seller: string;
+      sku: string;
+      pickup: string;
+      item: string;
+      unit: string;
+      pack: number | null;
+    }[];
+  };
 }

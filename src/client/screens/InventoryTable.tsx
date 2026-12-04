@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { billingOnlyMapping } from '../../shared/contracts.js';
 import type {
   DraftEditBaseline,
   VerifiedItemReservations,
@@ -75,7 +76,7 @@ export function ItemRows({
   onToggleCollapse: () => void;
   onSelect: (id: string) => void;
   onMap: () => void;
-  onEditPack: (listing: Listing) => void;
+  onEditPack: (listing: Listing, setupStock?: boolean) => void;
   onSave: (
     listing: Listing,
     quantity: number,
@@ -261,7 +262,18 @@ export function ItemRows({
                   {policyLabel(listing)}
                 </span>
               )}
-              {listing.paused ? (
+              {billingOnlyMapping(listing) ? (
+                <>
+                  <small>Billing only</small>
+                  <button
+                    className="automation-button"
+                    disabled={busy || dirtyListings.includes(listing.id)}
+                    onClick={() => onEditPack(listing, true)}
+                  >
+                    Set up stock sync
+                  </button>
+                </>
+              ) : listing.paused ? (
                 <ResumeSyncButton
                   sku={listing.sku}
                   location={listing.location}

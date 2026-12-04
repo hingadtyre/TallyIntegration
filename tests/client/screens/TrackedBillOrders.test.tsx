@@ -112,6 +112,156 @@ test('partial counts distinguish retained identities, verified statuses, reserve
   assert.ok(screen.getByText('Unknown'));
 });
 
+test('an order conflict review shows both stock sources and confirmations apply only to the reviewed evidence', async (t) => {
+  const item = {
+    orderId: 'order',
+    orderItemId: 'line',
+    sku: 'Red',
+    orderDate: from,
+    status: 'review',
+    reason: 'This order has conflicting records.',
+    canFindBill: false,
+  };
+  const reviews: unknown[] = [];
+  let token = 0;
+  let refreshed = false;
+  let saved = false;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/workspace')) return response({ trackingFrom: from, rule, report: null });
+    if (url.endsWith('/coverage')) return response({ from, current: true });
+    if (url.endsWith('/tracked-refresh')) {
+      refreshed = saved;
+      return response({ saved: true });
+    }
+    if (url.endsWith('/tracked-page'))
+      return response({
+        hasSnapshot: true,
+        total: 1,
+        pageSize: 50,
+        page: 1,
+        billed: [],
+        orders: [{ ...item, canReviewConflict: !refreshed }],
+      });
+    assert.equal(url, '/api/billing/review-order-conflict');
+    const body = JSON.parse(String(init.body));
+    reviews.push(body);
+    if (body.confirmed) {
+      if (token === 1)
+        return response({ error: 'Shipment quantities changed. Review again.' }, 409);
+      saved = true;
+      return response({ saved: true });
+    }
+    token++;
+    return response({
+      reviewToken: String(token),
+      sku: 'Red',
+      location: 'Shop',
+      quantity: 2,
+      shipments: [
+        { shipmentId: 'S1', quantity: 1, status: 'SHIPPED' },
+        { shipmentId: 'S2', quantity: 1, status: 'READY_TO_DISPATCH', marketplaceHold: true },
+      ],
+      savedDestinations: [{ sku: 'Old red', location: 'Old shop', listingId: 'old-listing' }],
+      stockItems: ['Red tyre', 'Old tyre'],
+      retainsHold: token > 1,
+    });
+  });
+  showOrders();
+  fireEvent.click(await screen.findByRole('button', { name: 'Review order conflict' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Review order conflict' }));
+  assert.ok(await dialog.findByText('Old red · Old shop'));
+  assert.ok(dialog.getByText('Listing ID old-listing'));
+  assert.ok(dialog.getByText('Red · Shop · 2 listing units'));
+  assert.ok(dialog.getByText('Shipment S2 · Quantity 1 · On hold · Ready to dispatch'));
+  assert.ok(dialog.getByText('Old tyre'));
+  assert.ok(dialog.getByText(/recheck the order’s reservation and bill matches/));
+  const command = { ...scope, orderItemId: 'line' };
+  assert.deepEqual(reviews, [command]);
+  const confirm = () =>
+    dialog.getByRole<HTMLButtonElement>('button', { name: 'Confirm order review' });
+  assert.equal(confirm().disabled, true);
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(confirm());
+  await dialog.findByRole('alert');
+  assert.equal(dialog.queryByRole('checkbox'), null);
+  fireEvent.click(dialog.getByRole('button', { name: 'Check order again' }));
+  await dialog.findByRole('checkbox');
+  assert.ok(dialog.getByText(/stock hold will apply only to the affected items/));
+  assert.equal(confirm().disabled, true);
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(confirm());
+  await screen.findByText('Review saved for order item line.');
+  await waitFor(() =>
+    assert.equal(!!screen.queryByRole('button', { name: 'Review order conflict' }), false),
+  );
+  assert.deepEqual(reviews, [
+    command,
+    { ...command, reviewToken: '1', confirmed: true },
+    command,
+    { ...command, reviewToken: '2', confirmed: true },
+  ]);
+  assert.equal(refreshed, true);
+});
+
+test('changing seller discards a pending conflict review even for an identical order-item ID', async (t) => {
+  const pending = pendingResponse();
+  const reads: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    if (url.endsWith('/tracked-page'))
+      return response({
+        hasSnapshot: true,
+        total: 1,
+        pageSize: 50,
+        page: 1,
+        billed: [],
+        orders: [
+          {
+            orderId: 'order',
+            orderItemId: 'line',
+            orderDate: from,
+            sku: body.accountId,
+            status: 'review',
+            canReviewConflict: true,
+            canFindBill: false,
+            reason: 'Needs review.',
+          },
+        ],
+      });
+    assert.equal(url, '/api/billing/review-order-conflict');
+    reads.push(body.accountId);
+    return pending.promise;
+  });
+  const orders = (accountId: string) => (
+    <BillingResults
+      busy={false}
+      tracking={{ ...scope, accountId, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
+    />
+  );
+  const view = render(orders('seller-a'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Review order conflict' }));
+  await screen.findByRole('dialog');
+  view.rerender(orders('seller-b'));
+  await screen.findByText(/seller-b · /);
+  await act(async () =>
+    pending.resolve(
+      response({
+        reviewToken: 'old',
+        sku: 'old review',
+        quantity: 2,
+        location: 'A',
+        shipments: [],
+        stockItems: [],
+        retainsHold: false,
+        savedDestinations: [],
+      }),
+    ),
+  );
+  assert.equal(screen.queryByRole('dialog'), null);
+  assert.equal(screen.queryByText(/old review/), null);
+  assert.deepEqual(reads, ['seller-a']);
+});
+
 test('a missing exact order lookup is seller scoped, read only and exposes the location shipment count on request', async (t) => {
   const calls: unknown[] = [];
   let finish!: (r: Response) => void;

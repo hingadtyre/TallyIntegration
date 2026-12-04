@@ -20,7 +20,6 @@ import {
 } from '../shared/stock-coverage.js';
 import {
   canMatchWithoutCourierReturn,
-  fingerprint,
   isInspectedBillLink,
   saleDay,
   shipmentOrder,
@@ -38,18 +37,13 @@ import {
   type CompanyBillEvidence,
   type StockAvailabilityService,
 } from './stock-availability.js';
-import { stockConfiguration } from './stock-configuration.js';
+import { stockConfiguration, trackedBillCheckSignature } from './stock-configuration.js';
 import type { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
 import type { Store } from './store.js';
 import { InputError, requireText } from './validation.js';
 
 type Check = NonNullable<TrackedBillHistory['check']>;
-export function trackedBillCheckSignature(
-  ctx: ReturnType<typeof stockConfiguration>,
-  trackingFrom?: string,
-) {
-  return fingerprint([ctx.signature, ctx.reviewState, trackingFrom]);
-}
+export { trackedBillCheckSignature } from './stock-configuration.js';
 type Access = (
   id: string,
 ) => Promise<{ token: string | null; verify: () => void; revision?: number }>;
@@ -105,7 +99,11 @@ export class TrackedBillingService {
     private readonly availability?: StockAvailabilityService,
   ) {}
 
-  invalidate(accountId: string) {
+  invalidate(accountId: string, changedCompanyId?: string) {
+    if (changedCompanyId) {
+      const key = JSON.stringify([changedCompanyId, accountId]);
+      this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
+    }
     for (const [key, session] of this.sessions)
       if (session.results.some((row) => row.accountId === accountId)) this.sessions.delete(key);
   }
@@ -137,6 +135,7 @@ export class TrackedBillingService {
           .map(
             ({
               orderItemId,
+              listingId,
               sku,
               quantity,
               orderDate,
@@ -146,6 +145,7 @@ export class TrackedBillingService {
               stockShipmentId,
             }) => ({
               orderItemId,
+              listingId,
               sku,
               quantity,
               orderDate,
@@ -210,7 +210,7 @@ export class TrackedBillingService {
   async check(
     scope: BillingScope,
     input: Record<string, unknown> = {},
-    inspection?: { previewFrom?: string; previewRule?: BillingRule },
+    inspection?: { previewFrom?: string; previewRule?: BillingRule; conflictOrderItemId?: string },
     batch?: ScheduledOrderReadBatch,
   ) {
     const { companyId, accountId } = scope;
@@ -612,6 +612,15 @@ export class TrackedBillingService {
       ...(billingIssue && { billingIssue }),
     };
     const checked = {
+      ...(inspection?.conflictOrderItemId && {
+        conflictObservations: reads
+          .filter((row) => !row.error && row.accountId === accountId)
+          .flatMap((row) =>
+            row.orders
+              .filter((o) => o.orderItemId === inspection.conflictOrderItemId)
+              .map((order) => ({ order, group: row.group })),
+          ),
+      }),
       check,
       evidence,
       groupsByOrder,

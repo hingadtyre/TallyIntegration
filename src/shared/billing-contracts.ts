@@ -10,6 +10,7 @@ export interface MarketplaceOrderLookup {
   items: {
     orderItemId: string;
     shipmentId?: string;
+    listingId?: string;
     sku: string;
     orderDate: string;
     quantity: number;
@@ -184,6 +185,7 @@ export interface PendingOrderResult extends SplitBillingProgress {
 }
 
 export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBillingProgress {
+  canReviewConflict?: boolean;
   orderItemId: string;
   shipmentId?: string;
   quantity?: number;
@@ -202,6 +204,17 @@ export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBilling
   manualBillNumber?: string;
   manualBillDate?: string;
   linkToken?: string;
+}
+
+export interface OrderConflictReview {
+  reviewToken: string;
+  sku: string;
+  location: string;
+  quantity: number;
+  shipments: { shipmentId: string; quantity: number; status: string; marketplaceHold?: true }[];
+  savedDestinations: { sku: string; location: string; listingId?: string }[];
+  stockItems: string[];
+  retainsHold: boolean;
 }
 
 export interface BilledOrderItem {

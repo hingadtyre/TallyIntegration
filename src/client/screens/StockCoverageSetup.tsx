@@ -4,6 +4,7 @@ import type { StockCoverageStatus } from '../../shared/stock-coverage.js';
 import { errorMessage, RequestError, requestJson } from '../api.js';
 import { Icon } from '../components.js';
 import { formatIndiaDay } from '../format.js';
+import { fieldLabels, referenceLabels } from './BillingSetup.js';
 
 const indiaDay = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Kolkata',
@@ -32,7 +33,7 @@ export function StockCoverageSetup({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [status, setStatus] = useState<StockCoverageStatus | null>(null);
-  const [editing, setEditing] = useState<'billing' | 'stock' | null>(null);
+  const [editing, setEditing] = useState<'billing' | 'stock' | 'review' | null>(null);
   const [fromDate, setFromDate] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -40,6 +41,7 @@ export function StockCoverageSetup({
   const [retry, setRetry] = useState(0);
   const billingButton = useRef<HTMLButtonElement>(null);
   const stockButton = useRef<HTMLButtonElement>(null);
+  const reviewButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     requestJson<StockCoverageStatus>(
@@ -67,7 +69,7 @@ export function StockCoverageSetup({
     return () => onDirtyChange?.(false);
   }, [dirty, onDirtyChange]);
   const validDate = fromDate >= earliest && fromDate <= latest;
-  function edit(mode: 'billing' | 'stock') {
+  function edit(mode: 'billing' | 'stock' | 'review') {
     setFromDate(savedDate);
     setConfirmed(false);
     setError('');
@@ -77,10 +79,10 @@ export function StockCoverageSetup({
     if (
       !status ||
       !editing ||
-      (editing === 'stock' && !confirmed) ||
+      (editing !== 'billing' && !confirmed) ||
       saving ||
       disabled ||
-      !validDate
+      (editing !== 'review' && !validDate)
     )
       return;
     setSaving(true);
@@ -88,13 +90,17 @@ export function StockCoverageSetup({
     setError('');
     try {
       const result = await requestJson<StockCoverageStatus>(
-        editing === 'stock' ? '/billing/coverage/start' : '/billing/tracking/start',
+        editing === 'review'
+          ? '/billing/coverage/review'
+          : editing === 'stock'
+            ? '/billing/coverage/start'
+            : '/billing/tracking/start',
         {
           companyId,
           accountId,
-          fromDate,
+          ...(editing !== 'review' && { fromDate }),
           setupVersion: status.setupVersion,
-          ...(editing === 'stock' && { confirmed: true }),
+          ...(editing !== 'billing' && { confirmed: true }),
         },
       );
       const from = result.billingFrom ?? result.from;
@@ -181,6 +187,16 @@ export function StockCoverageSetup({
           )}
           {!editing ? (
             <div className="billing-actions">
+              {status.setupReview && (
+                <button
+                  className="button secondary"
+                  ref={reviewButton}
+                  disabled={disabled}
+                  onClick={() => edit('review')}
+                >
+                  Review changed setup
+                </button>
+              )}
               {!trackedFrom && !status.from && (
                 <button
                   ref={billingButton}
@@ -202,6 +218,86 @@ export function StockCoverageSetup({
                 </button>
               )}
             </div>
+          ) : editing === 'review' && status.setupReview ? (
+            <form
+              className="billing-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void save();
+              }}
+            >
+              <p>
+                Keep tracking from {formatIndiaDay(savedDate)} (India) for{' '}
+                {companyName ?? 'this Tally company'}. Keep all tracked orders and recheck stock for
+                the {status.setupReview.orderCount} order items in the stock history.
+              </p>
+              <h3>Current billing setup</h3>
+              <ul>
+                {status.setupReview.sellers.map((seller, i) => (
+                  <li key={i}>
+                    {seller.name}
+                    {seller.sellerId && ` (${seller.sellerId})`} ·{' '}
+                    {seller.rule
+                      ? [
+                          seller.rule.ledgerName,
+                          fieldLabels[seller.rule.field],
+                          ...(seller.rule.field === 'manual'
+                            ? []
+                            : [referenceLabels[seller.rule.reference]]),
+                        ].join(' · ')
+                      : 'Set up bill matching for this seller.'}
+                  </li>
+                ))}
+              </ul>
+              <details>
+                <summary>Current stock mappings ({status.setupReview.mappings.length})</summary>
+                <ul>
+                  {status.setupReview.mappings.map((row, i) => (
+                    <li key={i}>
+                      {row.seller} · {row.sku} · {row.pickup} · {row.item} ·{' '}
+                      {row.pack ?? 'Unconfirmed'} {row.unit} per sale
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  disabled={saving || disabled}
+                  onChange={(event) => setConfirmed(event.target.checked)}
+                />{' '}
+                I checked the retained sales. Their sellers, Tally stock sources, units per sale and
+                billing rules match this setup.
+              </label>
+              <p>
+                Stockbridge checks Flipkart orders, Tally bills and balances again. Eligible
+                listings follow their existing sync settings.
+              </p>
+              <div className="billing-actions">
+                <button
+                  className="button primary"
+                  type="submit"
+                  disabled={saving || disabled || !confirmed}
+                >
+                  {saving ? 'Checking orders and stock…' : 'Keep date and recheck stock'}
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={saving}
+                  onClick={() => {
+                    flushSync(() => {
+                      setEditing(null);
+                      setError('');
+                    });
+                    reviewButton.current?.focus();
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
           ) : (
             <form
               className="billing-form"

@@ -975,7 +975,8 @@ export class InventoryService {
     }
   }
 
-  private saveMapping(input: Record<string, unknown>): void {
+  private saveMapping(input: Record<string, unknown>): string | undefined {
+    let newStockSourceCompany: string | undefined;
     this.store.updateMapping(input.listingId, (market, state, baselines) => {
       const listing = state.listings.find((row) => row.id === input.listingId);
       const item = state.items.find((row) => row.id === input.itemId);
@@ -988,6 +989,24 @@ export class InventoryService {
       const editing = listing.itemId !== null;
       const editingBillingMapping = editing && billingOnlyMapping(listing) && !input.orderSource;
       const billingOnly = input.sourceScope === null;
+      const startingStockUse = editingBillingMapping && input.sourceScope === 'company';
+      if (
+        startingStockUse &&
+        (input.confirmTrackedOrderPack !== true || input.expectedUnit !== item.unit)
+      )
+        throw new InputError(
+          'Reopen the listing mapping and confirm the stock source and Set of for earlier orders at this pickup.',
+          409,
+        );
+      if (
+        startingStockUse &&
+        input.expectedStockTrackingFrom !==
+          (this.store.readInventoryReservationScope(item.companyId)?.from ?? null)
+      )
+        throw new InputError(
+          'The tracking date changed. Reopen the listing mapping to confirm the orders to recheck.',
+          409,
+        );
       if (
         input.tyreAdvertise100 !== undefined &&
         (typeof input.tyreAdvertise100 !== 'boolean' ||
@@ -1005,9 +1024,9 @@ export class InventoryService {
       if (
         input.keepPaused !== undefined &&
         (typeof input.keepPaused !== 'boolean' ||
-          (editing && listing.location && !(editingBillingMapping && billingOnly)))
+          (editing && listing.location && !editingBillingMapping))
       )
-        throw new InputError('Choose the pause setting when adding a new listing mapping.');
+        throw new InputError('Choose the pause setting when confirming a new stock source.');
       if (input.orderSource !== undefined) {
         const location = listing.location || input.pickupLocation;
         const remoteId = verifyOrderMapping(
@@ -1083,8 +1102,11 @@ export class InventoryService {
           },
           true,
         );
+        if (startingStockUse) newStockSourceCompany = item.companyId;
       }
-      if (input.keepPaused === true) listing.paused = true;
+      if (startingStockUse && typeof input.keepPaused === 'boolean') {
+        listing.paused = input.keepPaused;
+      } else if (input.keepPaused === true) listing.paused = true;
       let pickupChanged = false;
       if (!listing.location || input.pickupLocation !== undefined) {
         const remote = market.listings.find(
@@ -1210,22 +1232,33 @@ export class InventoryService {
         { companyId: item.companyId, listingId: listing.id },
       );
     });
+    return newStockSourceCompany;
+  }
+
+  private wakeAfterMapping(companyId?: string) {
+    this.draftPolling.wake();
+    if (companyId && this.unsubscribeOrders) {
+      this.pendingOrderWakes.set(companyId, undefined);
+      this.wakeForOrders();
+    }
   }
 
   mapping(input: Record<string, unknown>): Snapshot {
-    this.saveMapping(input);
-    this.draftPolling.wake();
+    this.wakeAfterMapping(this.saveMapping(input));
     return this.snapshot();
   }
 
   async mapAndCalculate(input: Record<string, unknown>): Promise<Snapshot> {
-    this.saveMapping(input);
+    const newStockSourceCompany = this.saveMapping(input);
     const state = this.store.read();
     const listing = state.listings.find((row) => row.id === input.listingId);
     const item = state.items.find((row) => row.id === listing?.itemId);
-    if (listing?.orderProposalPending && item)
-      await this.refreshListingDrafts(state, item.companyId, [listing], this.draftClock());
-    this.draftPolling.wake();
+    try {
+      if (listing?.orderProposalPending && item)
+        await this.refreshListingDrafts(state, item.companyId, [listing], this.draftClock());
+    } finally {
+      this.wakeAfterMapping(newStockSourceCompany);
+    }
     return this.snapshot();
   }
 

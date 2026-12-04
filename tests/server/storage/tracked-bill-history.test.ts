@@ -74,6 +74,38 @@ test('scheduled checks see only the latest matching setup and its actual complet
   assert.deepEqual(read('changed'), retry);
 });
 
+test('opening a saved pre-upgrade conflict offers order review without refreshing its check', (t) => {
+  const f = setup(t);
+  const oldReason =
+    'A recorded order changed its identity, quantity or dispatch history. Settle the sale and confirm a new starting date.';
+  const conflict: TrackedBillOrder = {
+    ...item('old-conflict'),
+    status: 'review',
+    reason: oldReason,
+    canFindBill: false,
+  };
+  const otherReview: TrackedBillOrder = {
+    ...item('bill-review'),
+    status: 'review',
+    reason: 'Two orders claim this voucher.',
+  };
+  f.save({ check, orders: [conflict, otherReview], billed: [] });
+  const page = f.fixture
+    .open()
+    .readTrackedBillPage(f.company, f.seller, 'setup', { filter: 'unresolved' });
+  assert.deepEqual(page.check, check);
+  assert.equal(page.total, 2);
+  assert.deepEqual(
+    page.orders.find((row) => row.orderItemId === otherReview.orderItemId),
+    otherReview,
+  );
+  const converted = page.orders.find((row) => row.orderItemId === conflict.orderItemId);
+  assert.ok(converted?.canReviewConflict);
+  assert.match(converted.reason, /Review the current shipments/);
+  assert.doesNotMatch(converted.reason, /starting date/);
+  assert.equal(converted.canFindBill, false);
+});
+
 test('saved order pages sort ties, deduplicate order items and match bills to only the returned page', (t) => {
   const f = setup(t);
   const orders = Array.from({ length: 106 }, (_, n) => ({

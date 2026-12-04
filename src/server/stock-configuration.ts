@@ -1,5 +1,6 @@
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
-import { billingOnlyMapping, type Snapshot } from '../shared/contracts.js';
+import { billingOnlyMapping, type Listing, type Snapshot } from '../shared/contracts.js';
+import type { StockCoverageOrder } from '../shared/stock-coverage.js';
 import type { BillingData } from './storage/billing-records.js';
 import type { MarketplaceData } from './storage/marketplace-records.js';
 import { fingerprint } from './billing-matcher.js';
@@ -11,6 +12,7 @@ export function stockConfiguration(
   market: MarketplaceData,
   billing: BillingData,
   companyId: string,
+  signatureScope: 'company' | 'legacy-shared-seller' = 'company',
 ) {
   const company = requireCompany(state, companyId);
   const items = new Map(state.items.map((item) => [item.id, item]));
@@ -56,9 +58,12 @@ export function stockConfiguration(
       l.verified,
       remote.map((r) => JSON.stringify([r.id, r.productId, r.sellerId])).sort(),
     ]);
-    (billingOnlyMapping(l) ? billingOnlyKeys : mappingKeys).push(key);
+    if (billingOnlyMapping(l)) billingOnlyKeys.push(key);
+    else if (item?.companyId === company.id || signatureScope === 'legacy-shared-seller')
+      mappingKeys.push(key);
   }
   const signature = fingerprint([
+    ...(signatureScope === 'company' ? ['company-stock-v2'] : []),
     company.id,
     state.settings.tallyUrl,
     accounts.map((id) => [id, market.accounts.find((a) => a.id === id)?.sellerId]),
@@ -88,6 +93,13 @@ export function stockConfiguration(
     signature,
     reviewState,
   };
+}
+
+export function trackedBillCheckSignature(
+  ctx: Pick<ReturnType<typeof stockConfiguration>, 'signature' | 'reviewState'>,
+  trackingFrom?: string,
+) {
+  return fingerprint([ctx.signature, ctx.reviewState, trackingFrom]);
 }
 
 export function mappedSaleListing(
@@ -127,4 +139,36 @@ export function mappedSaleItem(
   purpose: 'stock' | 'billing' = 'stock',
 ) {
   return mappedSaleListing(ctx, accountId, order, purpose)?.itemId ?? null;
+}
+
+/** Re-evaluate the seller's observed destinations against today's stock mappings. */
+export function conflictStockItems(
+  ctx: ReturnType<typeof stockConfiguration>,
+  accountId: string,
+  order: StockCoverageOrder,
+  bindings: Listing[] = ctx.bindings,
+): string[] | null {
+  if (!order.stockConflictDestinations) return null;
+  const items = new Set<string>();
+  for (const destination of order.stockConflictDestinations) {
+    const catalogueSku = ctx.market.listings.find(
+      (listing) => listing.accountId === accountId && listing.id === destination.listingId,
+    )?.sku;
+    for (const binding of bindings) {
+      if (
+        binding.accountId === accountId &&
+        binding.itemId &&
+        ctx.items.get(binding.itemId)?.companyId === ctx.company.id &&
+        !billingOnlyMapping(binding) &&
+        (!destination.locationId ||
+          !binding.location ||
+          binding.location === destination.locationId) &&
+        (binding.skuMappingId === destination.listingId ||
+          binding.sku === destination.sku ||
+          binding.sku === catalogueSku)
+      )
+        items.add(binding.itemId);
+    }
+  }
+  return [...items];
 }

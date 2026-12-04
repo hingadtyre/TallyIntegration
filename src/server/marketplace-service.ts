@@ -967,6 +967,10 @@ export class MarketplaceService {
         if (this.trackedRefreshes.get(key) === entry) this.trackedRefreshes.delete(key);
       }
     }
+    if (path === '/api/billing/coverage/review')
+      return this.serial('stock-evidence:' + requireText(input.companyId, 'Tally company'), () =>
+        this.availability.reviewChangedSetup(input),
+      );
     if (path === '/api/billing/confirm-return') {
       return this.serial('stock-evidence:' + requireText(input.companyId, 'Tally company'), () =>
         this.availability.confirmSellableReturn(input, account.id, this.trackedBilling),
@@ -987,6 +991,7 @@ export class MarketplaceService {
       [
         '/api/billing/tracked-bills',
         '/api/billing/lookup-order',
+        '/api/billing/review-order-conflict',
         '/api/billing/pickup-count',
         '/api/billing/find-bill',
         '/api/billing/link-bill',

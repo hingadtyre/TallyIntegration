@@ -53,7 +53,7 @@ The association identifying which Tally stock item supplies a marketplace listin
 _Avoid_: Creating a Tally product, creating a marketplace listing
 
 **Billing-only mapping**:
-The seller’s association of a marketplace listing and pickup location with the Tally stock item and pack size to look for on a sales bill. The seller can separately confirm the stock source before using the listing for stock updates.
+The seller’s association of a marketplace listing and pickup location with the Tally stock item and pack size to look for on a sales bill. It becomes a stock mapping when the seller confirms the stock source and units per sale that applied to earlier orders at that pickup.
 
 **Pack size**:
 The number of base units of the mapped Tally stock item consumed by one sold listing unit. For a pair of tyres stocked individually, the pack size is two. The seller calls this **Set of** in Inventory.
@@ -125,6 +125,9 @@ Evidence that a Flipkart order item was billed through the selected Tally compan
 
 **Unbilled stock reservation**:
 The units of a **Tally stock item** committed to a verified order while its stock deduction is outstanding. Releasing the reservation removes that commitment from shared availability and leaves the recorded Tally balance untouched.
+
+**Order conflict**:
+Conflicting observations about the same seller’s order item, such as different listing identities, shipment quantities or dispatch histories. Its stock impact depends on which Tally stock items can supply the listings and pickups involved.
 
 **Stock recovery review**:
 A seller’s review of a stock update whose requested quantity could not be confirmed. After the earlier request is known to have finished or never been sent, the seller can approve a fresh calculation for a mapped destination or accept the observed stock for an eligible direct, unmapped edit.

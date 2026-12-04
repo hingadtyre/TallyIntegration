@@ -10,7 +10,12 @@ import {
   pendingResponse,
   act,
 } from '../support/client-dom.js';
-import type { FlipkartConnectionStatus, Review, Snapshot } from '../../src/shared/contracts.js';
+import type {
+  FlipkartConnectionStatus,
+  MappingInput,
+  Review,
+  Snapshot,
+} from '../../src/shared/contracts.js';
 import type {
   MarketplaceAccount,
   MarketplaceListingView,
@@ -107,6 +112,94 @@ test('Inventory orders mapped listings by the displayed Set of, then SKU and pic
     ],
   );
 });
+
+for (const scenario of [
+  { entry: 'row', companySync: true, keepPaused: false },
+  { entry: 'toolbar', companySync: false, keepPaused: false },
+  { entry: 'edit', companySync: true, keepPaused: true },
+]) {
+  test(`Inventory confirms stock use for a billing-only listing from its ${scenario.entry} in one save`, async (t) => {
+    const state = initialState('demo', 'unused');
+    const listing = state.listings[0];
+    const item = state.items.find((row) => row.id === listing.itemId)!;
+    const company = state.companies.find((row) => row.id === item.companyId)!;
+    company.automation = scenario.companySync;
+    company.stockTrackingFrom =
+      scenario.entry === 'toolbar' ? undefined : '2026-11-24T18:30:00.000Z';
+    Object.assign(listing, {
+      sourceScope: null,
+      paused: true,
+      packSize: 2,
+      packSource: 'manual',
+      skuMappingId: 'billing-listing',
+      packConfirmedAt: '2026-12-02T08:00:00Z',
+    });
+    const saves: MappingInput[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/api/state') return response(state);
+      assert.equal(url, '/api/mappings');
+      const input: MappingInput = JSON.parse(String(init?.body));
+      saves.push(input);
+      listing.sourceScope = 'company';
+      listing.paused = input.keepPaused === true;
+      return response(state);
+    });
+    render(<App />);
+    const select = await screen.findByRole('checkbox', { name: 'Select ' + listing.sku });
+    const row = within(select.closest('tr')!);
+    assert.ok(row.getByText('Billing only'));
+    if (scenario.entry === 'edit') {
+      fireEvent.click(row.getByRole('button', { name: /Edit Set of/ }));
+      assert.ok(screen.queryByRole('button', { name: 'Save Set of' }));
+      fireEvent.click(screen.getByLabelText('Use company stock to supply this pickup location'));
+    } else if (scenario.entry === 'toolbar') {
+      fireEvent.click(select);
+      const toolbar = screen
+        .getAllByRole('button', { name: 'Set up stock sync' })
+        .find((button) => !button.closest('tr'))!;
+      fireEvent.click(toolbar);
+    } else fireEvent.click(row.getByRole('button', { name: 'Set up stock sync' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const participation = dialog.getByRole('radio', {
+      name: scenario.companySync
+        ? 'Join company stock sync after checks pass'
+        : 'Join company stock sync when it is turned on',
+    });
+    assert.ok((participation as HTMLInputElement).checked);
+    assert.ok(
+      dialog.getByText(
+        company.stockTrackingFrom
+          ? /keeps the tracking date of 25 Nov 2026.*2 Tally units/
+          : /Once starting stock is confirmed.*2 Tally units/,
+      ),
+    );
+    if (scenario.keepPaused)
+      fireEvent.click(dialog.getByRole('radio', { name: 'Keep this listing paused' }));
+    if (scenario.entry === 'edit') {
+      fireEvent.change(dialog.getByLabelText('Tally units per sale'), { target: { value: '3' } });
+      assert.ok(dialog.getByText(/checks earlier bills against the new Set of/));
+    }
+    const save = dialog.getByRole<HTMLButtonElement>('button', { name: 'Save and recheck stock' });
+    assert.ok(save.disabled);
+    fireEvent.click(
+      dialog.getByLabelText(
+        /This stock source and Set of apply to eligible orders from the tracking date/,
+      ),
+    );
+    fireEvent.click(save);
+    await waitFor(() =>
+      assert.ok(!screen.queryByRole('dialog'), 'The stock setup should close after one save.'),
+    );
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].listingId, listing.id);
+    assert.equal(saves[0].sourceScope, 'company');
+    assert.equal(saves[0].packSize, scenario.entry === 'edit' ? 3 : 2);
+    assert.equal(saves[0].keepPaused, scenario.keepPaused);
+    assert.equal(saves[0].confirmPackEvidence, true);
+    assert.equal(saves[0].confirmTrackedOrderPack, true);
+    assert.equal(saves[0].expectedStockTrackingFrom, company.stockTrackingFrom ?? null);
+  });
+}
 
 for (const mode of ['live', 'demo'] as const) {
   test(`Inventory shows a product link only for a live listing with a supplied URL (${mode})`, async (t) => {
@@ -2422,6 +2515,44 @@ test('mixed stock reviews the difference, an unknown observation and an explicit
     screen.getByRole('checkbox', { name: 'Select ' + manual.sku }).closest('tr')!,
   );
   assert.ok(manualRow.getByRole('button', { name: /Resume sync/ }));
+});
+
+test('confirming a first stock source keeps the pickup paused after a blocked bulk resume', async (t) => {
+  await using workspace = await openStockInventory(t, [3, 3], (state) => {
+    const [first, second] = state.listings;
+    first.paused = true;
+    // The same listing reports one package at both pickups. The billing mapping saved two.
+    Object.assign(second, {
+      sku: first.sku,
+      location: 'Second pickup',
+      paused: true,
+      packSource: 'packages',
+      sourceScope: null,
+      skuMappingId: 'sample-' + first.id,
+      packConfirmedAt: new Date().toISOString(),
+    });
+  });
+  const [other, pickup] = workspace.listings;
+  fireEvent.click(await screen.findByLabelText('Select all filtered listings'));
+  fireEvent.click(screen.getByRole('button', { name: 'Resume sync' }));
+  await screen.findByText(/1 draft ready.*1 listing needs Set of confirmation/);
+  fireEvent.click(screen.getByRole('button', { name: 'Set up stock sync' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Set up stock sync' }));
+  assert.ok(dialog.getByText(/Reported package count changed from 2 to 1/));
+  fireEvent.click(dialog.getByRole('radio', { name: 'Keep this listing paused' }));
+  fireEvent.click(dialog.getByRole('checkbox', { name: /I confirm the item and Set of/ }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save and recheck stock' }));
+  await waitFor(() => assert.ok(!screen.queryByRole('dialog'), 'Stock setup should close.'));
+  const state = workspace.store.read();
+  const saved = state.listings.find((row) => row.id === pickup.id)!;
+  assert.equal(saved.sourceScope, 'company');
+  assert.equal(saved.packSize, 1);
+  assert.equal(saved.paused, true);
+  assert.deepEqual(
+    state.proposals.filter((row) => row.resumeOnPublish).map((row) => row.listingId),
+    [other.id],
+  );
+  assert.ok(screen.queryByText('1 draft ready'));
 });
 
 test('Calculate skips paused drafts, bulk Resume sync uses selected pauses, and only Publish resumes', async (t) => {

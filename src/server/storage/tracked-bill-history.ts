@@ -11,6 +11,8 @@ import type {
 
 const pageSize = 50;
 const scope = 'company_id = ? AND account_id = ?';
+const previousOrderConflictReason =
+  'A recorded order changed its identity, quantity or dispatch history. Settle the sale and confirm a new starting date.';
 
 function searchText(order: TrackedBillOrder, bills: BilledOrderItem[]): string {
   const terms = [
@@ -207,7 +209,13 @@ export function readTrackedBillPage(
         )
         .iterate(...params, pageSize, (result.page - 1) * pageSize);
       for (const row of rows) {
-        result.orders.push(JSON.parse(String(row.order_result)));
+        const order: TrackedBillOrder = JSON.parse(String(row.order_result));
+        // Older saved pages only identified this conflict by its specific review reason.
+        if (order.status === 'review' && order.reason === previousOrderConflictReason) {
+          order.canReviewConflict = true;
+          order.reason = 'Review the current shipments and affected Tally stock for this order.';
+        }
+        result.orders.push(order);
         result.billed.push(...JSON.parse(String(row.bills)));
       }
     }

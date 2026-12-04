@@ -34,6 +34,7 @@ import type { BillingData, BillingLink } from './storage/billing-records.js';
 import type { Snapshot } from '../shared/contracts.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany, requireText } from './validation.js';
+import { reviewOrderConflict } from './order-conflict-review.js';
 
 const conflict = (message: string) => new InputError(message, 409);
 
@@ -212,6 +213,7 @@ function trackedOrders(
       (!shipments || shipments.some((s) => !s.bill && !s.manualBillId));
     history.orders.push({
       ...identity,
+      ...(order.stockIdentityConflict && { canReviewConflict: true }),
       ...(order.stockShipmentId && { shipmentId: order.stockShipmentId }),
       ...(unverifiedShipmentLinks.length && { unverifiedShipmentLinks }),
       ...(shipments && {
@@ -403,6 +405,10 @@ function inspectBill(
 
 export class BillLookupService {
   private readonly reviews = new Map<string, Review>();
+  private readonly conflictReviews = new Map<
+    string,
+    { token: string; version: string; expires: number }
+  >();
   constructor(
     private readonly store: Store,
     private readonly availability: StockAvailabilityService,
@@ -456,6 +462,39 @@ export class BillLookupService {
     const { id: companyId } = requireCompany(state, input.companyId);
     const scope = { companyId, accountId };
     const key = JSON.stringify([companyId, accountId]);
+    if (path === '/api/billing/review-order-conflict') {
+      const orderItemId = requireText(input.orderItemId, 'Order item');
+      if (!this.tracked) throw conflict('Tracked order checks are unavailable.');
+      const preview = input.reviewToken === undefined && input.confirmed === undefined;
+      const currentReview = () => {
+        const saved = this.conflictReviews.get(key);
+        if (
+          !saved ||
+          input.confirmed !== true ||
+          saved.token !== input.reviewToken ||
+          Date.now() >= saved.expires
+        )
+          throw conflict('This review expired or changed. Review the order conflict again.');
+        return saved;
+      };
+      if (!preview) currentReview();
+      const review = await reviewOrderConflict(this.store, this.tracked, scope, orderItemId);
+      if (preview) {
+        const token = randomUUID();
+        this.conflictReviews.set(key, {
+          token,
+          version: review.version,
+          expires: Date.now() + 600_000,
+        });
+        return { ...review.result, reviewToken: token };
+      }
+      if (currentReview().version !== review.version)
+        throw conflict('The order or setup changed. Review the conflict again before confirming.');
+      review.save();
+      this.conflictReviews.delete(key);
+      this.billing.invalidate(accountId);
+      return { saved: true };
+    }
     if (path === '/api/billing/lookup-order' || path === '/api/billing/pickup-count') {
       if (!this.tracked) throw new InputError('Marketplace order lookups are unavailable.', 502);
       return this.tracked.lookup(scope, input, path.endsWith('/pickup-count'));

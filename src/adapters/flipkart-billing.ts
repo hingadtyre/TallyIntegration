@@ -889,6 +889,7 @@ export class FlipkartBillingClient {
         const entry = {
           orderItemId,
           shipmentId,
+          ...(item.listingId != null && { listingId: identifier(item.listingId) }),
           sku: identifier(item.sku),
           orderDate: new Date(sellerTimestamp(item.orderDate)).toISOString(),
           quantity: orderQuantity(item.quantity),
@@ -900,7 +901,6 @@ export class FlipkartBillingClient {
         const identity = {
           ...entry,
           orderId,
-          listingId: item.listingId == null ? undefined : identifier(item.listingId),
           shipmentType:
             shipment.shipmentType == null ? undefined : identifier(shipment.shipmentType),
         };

@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Snapshot } from '../../shared/contracts.js';
 import { initialState } from '../seed.js';
 import { updateInventoryObservations } from '../marketplace-catalog.js';
+import { stockConfiguration, trackedBillCheckSignature } from '../stock-configuration.js';
 import { backupDatabase, writeBackupManifest } from './backup.js';
 import { markLegacyKeepBackForReview, readSnapshot, writeSnapshot } from './records.js';
 import { readMarketplace } from './marketplace-records.js';
@@ -20,6 +21,7 @@ import {
   createBillingCheckReceipts,
   createTrackedBillHistory,
   createInventoryReservationHistory,
+  createReservationBaselineTrigger,
   createReservationInputs,
   addRefreshStatus,
   addTyreAdvertise100,
@@ -52,6 +54,47 @@ function inTransaction(database: DatabaseSync, change: () => void): void {
     database.exec('ROLLBACK');
     throw error;
   }
+}
+
+/** Move only evidence that was valid immediately before the signature format changed. */
+function migrateCompanyStockSignatures(database: DatabaseSync, state: Snapshot): void {
+  const tracked = database
+    .prepare(
+      `
+    SELECT company_id, from_at FROM stock_coverage
+    UNION ALL
+    SELECT company_id, from_at FROM billing_tracking_dates
+      WHERE company_id NOT IN (SELECT company_id FROM stock_coverage)
+  `,
+    )
+    .all();
+  if (!tracked.length) return;
+  const market = readMarketplace(database);
+  const billing = readBilling(database);
+  // The migration owns the write transaction. Equivalent fingerprints retain the
+  // existing generation, reservation inputs and last successful observations.
+  database.exec('DROP TRIGGER change_reservation_scope_on_baseline');
+  const stock = database.prepare(
+    'UPDATE stock_coverage SET signature = ? WHERE company_id = ? AND signature = ?',
+  );
+  const checks = database.prepare(
+    'UPDATE tracked_bill_checks SET signature = ? WHERE company_id = ? AND signature = ?',
+  );
+  const receipts = database.prepare(
+    'UPDATE billing_check_receipts SET signature = ? WHERE company_id = ? AND signature = ?',
+  );
+  for (const row of tracked) {
+    const companyId = String(row.company_id);
+    const from = String(row.from_at);
+    const previous = stockConfiguration(state, market, billing, companyId, 'legacy-shared-seller');
+    const current = stockConfiguration(state, market, billing, companyId);
+    stock.run(current.signature, companyId, previous.signature);
+    const oldCheck = trackedBillCheckSignature(previous, from);
+    const newCheck = trackedBillCheckSignature(current, from);
+    checks.run(newCheck, companyId, oldCheck);
+    receipts.run(newCheck, companyId, oldCheck);
+  }
+  createReservationBaselineTrigger(database);
 }
 
 function legacyJson(database: DatabaseSync): string {
@@ -146,12 +189,17 @@ export function prepareDatabase(
       if (version < 24) createTrackedBillHistory(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+    if (version === 24) {
+      migrateCompanyStockSignatures(database, state);
+      return;
+    }
     // The old-schema reader converted holds to pauses with their drafts and queued work.
     for (const listing of readMarketplace(database).listings) {
       if (listing.observedAt && !listing.locations.length)
         updateInventoryObservations(state, listing);
     }
     writeSnapshot(database, state);
+    migrateCompanyStockSignatures(database, state);
   });
   return backupPath;
 }

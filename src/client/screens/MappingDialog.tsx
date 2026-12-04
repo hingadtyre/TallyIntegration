@@ -8,7 +8,7 @@ import {
 } from '../../shared/contracts.js';
 import type { ActionResult } from '../api.js';
 import { Icon, Modal } from '../components.js';
-import { formatDateTime } from '../format.js';
+import { formatDateTime, formatIndiaDay, formatUnits } from '../format.js';
 import { MarketplaceSeller } from '../MarketplaceSeller.js';
 import { MappingListingPicker } from './MappingListingPicker.js';
 
@@ -19,6 +19,7 @@ export function MappingDialog({
   state,
   accountId,
   editListingId,
+  setupStock,
   busy,
   onClose,
   onSave,
@@ -27,6 +28,7 @@ export function MappingDialog({
   state: Snapshot;
   accountId: string;
   editListingId?: string;
+  setupStock?: boolean;
   busy: boolean;
   onClose: () => void;
   onSave: SaveMapping;
@@ -51,7 +53,11 @@ export function MappingDialog({
   const company = state.companies.find((entry) => entry.id === item.companyId);
   const seller = state.accounts.find((account) => account.id === (listing?.accountId ?? accountId));
   const companyName = company?.name ?? item.companyId;
-  const title = editListingId ? 'Edit Set of' : 'Map an existing listing';
+  const title = setupStock
+    ? 'Set up stock sync'
+    : editListingId
+      ? 'Edit Set of'
+      : 'Map an existing listing';
 
   return (
     <Modal
@@ -102,11 +108,14 @@ export function MappingDialog({
             item.id,
             item.unit,
             company?.automation,
+            company?.stockTrackingFrom,
           ])}
           listing={listing}
           item={item}
           company={companyName}
           companySync={!!company?.automation}
+          trackingFrom={company?.stockTrackingFrom}
+          setupStock={setupStock}
           busy={busy}
           onClose={onClose}
           onSave={onSave}
@@ -130,6 +139,8 @@ export function PackForm({
   item,
   company,
   companySync,
+  trackingFrom,
+  setupStock = false,
   busy,
   onSave,
   onClose,
@@ -139,6 +150,8 @@ export function PackForm({
   item: StockItem;
   company: string;
   companySync: boolean;
+  trackingFrom?: string;
+  setupStock?: boolean;
   busy: boolean;
   onSave: SaveMapping;
   onClose: () => void;
@@ -167,9 +180,10 @@ export function PackForm({
   const [error, setError] = useState('');
   const choices = listing.pickupChoices ?? [];
   const [pickup, setPickup] = useState(order?.location ?? (choices.length === 1 ? choices[0] : ''));
-  const [keepPaused, setKeepPaused] = useState(listing.paused);
   const editingBillingMapping = !order && !!listing.itemId && billingOnlyMapping(listing);
-  const [useCompanyStock, setUseCompanyStock] = useState(false);
+  const [keepPaused, setKeepPaused] = useState(!editingBillingMapping && listing.paused);
+  const [useCompanyStock, setUseCompanyStock] = useState(setupStock);
+  const startingStockUse = editingBillingMapping && useCompanyStock;
   const billingOnly = order?.billingOnly || (editingBillingMapping && !useCompanyStock);
   const size = source === 'packages' ? packages : Number(customSize);
   const valid = size !== null && Number.isSafeInteger(size) && size > 0;
@@ -198,6 +212,11 @@ export function PackForm({
       }),
       ...((billingOnly || ((order || !listing.itemId) && keepPaused)) && {
         keepPaused: true,
+      }),
+      ...(startingStockUse && {
+        keepPaused,
+        confirmTrackedOrderPack: true,
+        expectedStockTrackingFrom: trackingFrom ?? null,
       }),
       sourceScope: billingOnly ? null : 'company',
       tyreFloor,
@@ -350,6 +369,53 @@ export function PackForm({
               : 'Stock updates stay paused. To use this listing for stock updates, confirm its stock source in Inventory.'}
           </p>
         )}
+        {startingStockUse && (
+          <fieldset className="pack-fields">
+            <legend>Stock updates for this pickup</legend>
+            <p>
+              {trackingFrom
+                ? `Stockbridge keeps the tracking date of ${formatIndiaDay(trackingFrom)} (India) and rechecks eligible orders placed since then, including earlier sales.`
+                : 'Once starting stock is confirmed in Order matching, Stockbridge checks eligible orders from the tracking date.'}{' '}
+              Each verified unbilled pack reserves{' '}
+              {valid ? formatUnits(size, 'Tally') : 'the confirmed Set of'} from {item.name}, shared
+              by listings supplied by this item.
+            </p>
+            {valid && listing.packSize !== size && (
+              <p>
+                Stockbridge checks earlier bills against the new Set of. If a previous deduction no
+                longer matches, stock updates for this item can wait for review.
+              </p>
+            )}
+            <label className="checkbox-label">
+              <input
+                type="radio"
+                name="stock-participation"
+                checked={!keepPaused}
+                onChange={() => {
+                  setKeepPaused(false);
+                  setConfirmedSize(null);
+                }}
+              />
+              <span>
+                {companySync
+                  ? 'Join company stock sync after checks pass'
+                  : 'Join company stock sync when it is turned on'}
+              </span>
+            </label>
+            <label className="checkbox-label">
+              <input
+                type="radio"
+                name="stock-participation"
+                checked={keepPaused}
+                onChange={() => {
+                  setKeepPaused(true);
+                  setConfirmedSize(null);
+                }}
+              />
+              <span>Keep this listing paused</span>
+            </label>
+          </fieldset>
+        )}
         {!billingOnly && (order || !listing.itemId) && (
           <>
             {listing.paused ? (
@@ -399,7 +465,10 @@ export function PackForm({
                 for <strong>{company}</strong>. Stock updates will wait for a pickup location
               </>
             )}
-            .{order && !order.billingOnly && ' This Set of applies to the orders being checked.'}
+            .
+            {startingStockUse &&
+              ' This stock source and Set of apply to eligible orders from the tracking date.'}
+            {order && !order.billingOnly && ' This Set of applies to the orders being checked.'}
           </span>
         </label>
       </fieldset>
@@ -413,11 +482,13 @@ export function PackForm({
           Cancel
         </button>
         <button className="button primary" disabled={busy || !confirmed || !valid}>
-          {order
-            ? 'Save mapping and check orders'
-            : listing.itemId
-              ? 'Save Set of'
-              : 'Save mapping'}
+          {startingStockUse
+            ? 'Save and recheck stock'
+            : order
+              ? 'Save mapping and check orders'
+              : listing.itemId
+                ? 'Save Set of'
+                : 'Save mapping'}
         </button>
       </div>
     </form>

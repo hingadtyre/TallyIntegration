@@ -760,6 +760,7 @@ test('exact order and pickup diagnostics return bounded, read-only evidence from
       {
         orderItemId: 'line-a',
         shipmentId: 'shipment-a',
+        listingId: baseItem.listingId,
         sku: ' TYRE-PAIR',
         orderDate: '2026-11-03T12:00:00.000Z',
         quantity: 2,
