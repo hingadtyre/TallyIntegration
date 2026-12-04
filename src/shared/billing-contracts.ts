@@ -22,6 +22,8 @@ export interface MarketplaceOrderLookup {
 
 export interface ReturnReceiptAction {
   quantity: number;
+  /** Outstanding unbilled base units, when fewer than the complete physical return. */
+  reservedQuantity?: number;
   unit: string;
   token: string;
 }
@@ -134,14 +136,6 @@ export interface BillingReport {
   checkedAt: string;
   rule: BillingRule;
   rows: BillingRow[];
-  stock: {
-    name: string;
-    unit: string;
-    physical: number | null;
-    keepBackUnits: number | null;
-    unmatchedUnits: number | null;
-    previewAvailable: number | null;
-  }[];
 }
 
 export interface BillingWorkspace {

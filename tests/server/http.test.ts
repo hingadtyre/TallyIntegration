@@ -13,6 +13,25 @@ const dashboardHeaders = {
   'X-Stockbridge-Request': '1',
 };
 
+test('a bulk zero from an older dashboard rolls back all drafts when one pickup is blocked', async (t) => {
+  const f = fixture(t);
+  f.store.update((state) => {
+    state.listings.find((listing) => listing.id === 'listing-2')!.verified = false;
+  });
+  const before = f.store.read();
+  const app = createApp(f.service, f.folder);
+  const address = await listen(app);
+  t.after(() => close(app));
+  const response = await fetch(address + '/api/zero', {
+    method: 'POST',
+    headers: dashboardHeaders,
+    body: JSON.stringify({ companyId: 'demo-a', listingIds: ['listing-1', 'listing-2'] }),
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /Verify the mapping and pack size/);
+  assert.deepEqual(f.store.read(), before);
+});
+
 test('Discard clears only the saved proposal from its exact review, including the final row', async (t) => {
   const f = fixture(t);
   const app = createApp(f.service, f.folder);

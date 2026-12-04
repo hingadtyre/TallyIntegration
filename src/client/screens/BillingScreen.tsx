@@ -30,6 +30,7 @@ type MappingAccess = {
   inventory: Snapshot;
   onSaveMapping: SaveMapping;
   onUnsavedChange?: (dirty: boolean) => void;
+  onOpenInventory?: () => void;
 };
 
 export function BillingScreen({
@@ -41,6 +42,7 @@ export function BillingScreen({
   onAccountChange,
   onConnect,
   onUnsavedChange,
+  onOpenInventory,
 }: Scope &
   MappingAccess & {
     onAccountChange: (id: string) => void;
@@ -76,6 +78,7 @@ export function BillingScreen({
           trackedViews={trackedViews}
           onSaveMapping={onSaveMapping}
           onUnsavedChange={onUnsavedChange}
+          onOpenInventory={onOpenInventory}
         />
       ) : (
         <section className="panel empty-state">
@@ -142,6 +145,7 @@ function BillingReview({
   inventory,
   onSaveMapping,
   onUnsavedChange,
+  onOpenInventory,
 }: Scope & MappingAccess & { initial: BillingWorkspace }) {
   const [workspace, setWorkspace] = useState(initial);
   const [editing, setEditing] = useState(!initial.rule && !initial.report);
@@ -383,11 +387,14 @@ function BillingReview({
   }
   async function receiveTracked(order: TrackedBillOrder) {
     const receipt = order.returnReceipt;
+    if (locked || !receipt) return;
+    const reservation =
+      receipt.reservedQuantity === undefined
+        ? 'the reservation'
+        : `the remaining reservation of ${receipt.reservedQuantity} ${receipt.unit}`;
     if (
-      locked ||
-      !receipt ||
       !window.confirm(
-        `Have all ${receipt.quantity} ${receipt.unit} for order item ${order.orderItemId} been received back and checked as sellable? Stockbridge will recheck Tally before releasing the reservation.`,
+        `Have all ${receipt.quantity} ${receipt.unit} for order item ${order.orderItemId} been received back and checked as sellable? Stockbridge will recheck Tally before releasing ${reservation}.`,
       )
     )
       return;
@@ -665,6 +672,7 @@ function BillingReview({
       {!tracked && !editing && (visibleReport || rule) && (
         <BillingResults
           report={visibleReport}
+          onOpenInventory={onOpenInventory}
           trackingFrom={trackingFrom}
           confirmed={confirmed}
           busy={locked}

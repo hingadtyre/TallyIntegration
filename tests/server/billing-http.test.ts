@@ -188,14 +188,13 @@ test('finds a posted voucher for one preview order and verifies a reference exce
   assert.equal(after.rows[0].status, 'matched');
   assert.equal(after.rows[0].manualBillId, bill.id);
   assert.equal(after.rows[1].status, 'unmatched');
-  assert.equal(after.stock[0].unmatchedUnits, 1);
   const undo = await post('unmatch', {
     previewId: after.previewId,
     orderItemId: selected.orderItemId,
   });
   assert.equal(undo.status, 200);
   const released = (await undo.json()) as BillingWorkspace;
-  assert.equal(released.report!.stock[0].unmatchedUnits, 2);
+  assert.ok(released.report!.rows.every((row) => row.status !== 'matched'));
   assert.deepEqual(released.rule, rule);
   assert.deepEqual(f.store.readMarketplace(), initialMarket);
 });
@@ -232,7 +231,11 @@ test('seller selects a ledger, previews, confirms and corrects a bill without pu
   };
   const preview = (await (await post('preview', settings)).json()) as BillingReport;
   assert.equal(preview.rows.length, 2);
-  assert.equal(preview.stock[0].unmatchedUnits, 2);
+  assert.deepEqual(
+    Reflect.get(preview, 'stock'),
+    [],
+    'older open dashboards can hide their stock preview',
+  );
   assert.equal(
     (
       await post('match', {
@@ -267,7 +270,7 @@ test('seller selects a ledger, previews, confirms and corrects a bill without pu
     'saving a manual bill link invalidates sibling calculations',
   );
   assert.equal(linked.report!.rows[1].candidates.length, 0);
-  assert.equal(linked.report!.stock[0].unmatchedUnits, 1);
+
   assert.equal(
     (
       await post('match', {
@@ -287,7 +290,7 @@ test('seller selects a ledger, previews, confirms and corrects a bill without pu
   const released = (await (
     await post('unmatch', { previewId: linked.report!.previewId, orderItemId: row.orderItemId })
   ).json()) as BillingWorkspace;
-  assert.equal(released.report!.stock[0].unmatchedUnits, 2);
+  assert.ok(released.report!.rows.every((row) => row.status !== 'matched'));
   assert.equal(savedDraft().stale, true, 'unlinking the bill requires fresh reservation evidence');
   const automatic = (await (
     await post('preview', { ...settings, field: 'reference' })
@@ -582,7 +585,7 @@ test('live review reads the configured books and seller, and a ledger bill alone
           : [];
       },
       async readStock() {
-        return [{ externalId: 'tally-item', name: 'Tyre', unit: 'ea', physical: 6 }];
+        throw new Error('A ledger preview should not export stock balances.');
       },
     }),
     orders: {
@@ -618,7 +621,7 @@ test('live review reads the configured books and seller, and a ledger bill alone
   hasOrder = true;
   const matched = await preview();
   assert.equal(matched.rows[0].status, 'matched');
-  assert.equal(matched.stock[0].physical, 6);
+  assert.deepEqual(Reflect.get(matched, 'stock'), []);
   assert.ok(!JSON.stringify(matched).includes('Private customer details'));
   hasBill = false;
   await assert.rejects(
@@ -631,7 +634,7 @@ test('live review reads the configured books and seller, and a ledger bill alone
   );
   assert.deepEqual(f.store.readBilling().rules, []);
   const unbilled = await preview();
-  assert.equal(unbilled.stock[0].previewAvailable, 4);
+  assert.equal(unbilled.rows[0].status, 'unmatched');
   assert.equal(f.store.read().items[0].physical, 99);
 });
 

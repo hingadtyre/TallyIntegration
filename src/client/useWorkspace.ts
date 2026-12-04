@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   CalculationResult,
+  InventoryDraftAction,
   InventoryPublishResult,
   InventoryPublishRow,
   InventoryRefreshResult,
@@ -18,6 +19,12 @@ interface BackupResult {
 type InventoryRefreshFeedback = {
   pending: boolean;
   result?: ActionResult<string>;
+};
+
+const draftCommands = {
+  calculate: { path: '/calculate', label: 'Calculating' },
+  resume: { path: '/pause', label: 'Preparing resume proposals' },
+  zero: { path: '/zero', label: 'Preparing zero stock' },
 };
 
 function inventoryScope(companyId: string, accountId: string) {
@@ -152,24 +159,28 @@ export function useWorkspace() {
     (
       companyId: string,
       listingIds: string[],
-      action: 'calculate' | 'resume' = 'calculate',
+      action: InventoryDraftAction = 'calculate',
       listingVersion?: number,
     ) =>
       runAction(
-        action === 'resume' ? 'Preparing resume proposals' : 'Calculating',
+        draftCommands[action].label,
         async () => {
           const { calculation, ...next } = await requestJson<CalculationResult>(
-            action === 'resume' ? '/pause' : '/calculate',
+            draftCommands[action].path,
             {
               companyId,
               listingIds,
+              ...(action === 'zero' && listingIds.length > 1 && { allowPartial: true }),
               ...(action === 'resume' && { paused: false, listingVersion }),
             },
           );
           if (mounted.current) setState(next);
           return calculation;
         },
-        '',
+        (rows) =>
+          action === 'zero' && rows.length && rows.every((row) => row.status === 'ready')
+            ? 'Zero-stock drafts saved. Review and publish to pause Tally sync for these locations.'
+            : '',
       ),
     [runAction],
   );

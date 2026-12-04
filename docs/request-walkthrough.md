@@ -17,9 +17,9 @@ For the default built Demo application, the address is `http://127.0.0.1:4311`:
 - `4311` is the port, which identifies the listening application on that computer.
 - `/api/state` is a path handled by that application.
 
-The configured default Live port is 4310. Startup and listening are in [runtime.ts](../src/server/runtime.ts#L188). The initial browser HTML/JavaScript/CSS and the later data request are separate requests; [http.ts](../src/server/http.ts#L110) serves the built page assets.
+The configured default Live port is 4310. Startup and listening are in [runtime.ts](../src/server/runtime.ts). The initial browser HTML/JavaScript/CSS and the later data request are separate requests; [http.ts](../src/server/http.ts) serves the built page assets.
 
-If using the Vite development page, `/api/state` is first requested from the address printed by Vite. The `/api` proxy in [vite.config.ts](../vite.config.ts#L6) forwards it to the Demo backend at `http://127.0.0.1:4311`. The backend must already be running. See [the development workflow](../CONTRIBUTING.md#build-and-reload-behavior).
+If using the Vite development page, `/api/state` is first requested from the address printed by Vite. The `/api` proxy in [vite.config.ts](../vite.config.ts) forwards it to the Demo backend at `http://127.0.0.1:4311`. The backend must already be running. See [the development workflow](../CONTRIBUTING.md#build-and-reload-behavior).
 
 ```text
 Browser: React
@@ -35,17 +35,17 @@ Browser: parsed object -> React state -> visible rows
 
 **2. The first page load triggers a data request**
 
-[index.html](../index.html#L9) supplies a root element and the browser entry script. [main.tsx](../src/client/main.tsx#L6) starts React, which renders [App](../src/client/App.tsx#L12). App calls `useWorkspace()` and initially receives `state = null`, so it displays the opening message.
+[index.html](../index.html) supplies a root element and the browser entry script. [main.tsx](../src/client/main.tsx) starts React, which renders [App](../src/client/App.tsx). App calls `useWorkspace()` and initially receives `state = null`, so it displays the opening message.
 
-After the UI is committed, the effect in [useWorkspace.ts](../src/client/useWorkspace.ts#L20) starts its initial load. Its request is:
+After React displays the page, the effect in [useWorkspace.ts](../src/client/useWorkspace.ts) calls `poll()`. That function passes its cancellation signal to `observeSnapshot`, which makes this request.
 
 ```ts
-const next = await requestJson<Snapshot>('/state', undefined, abort.signal);
+const next = await requestJson<Snapshot>('/state', undefined, signal);
 ```
 
 `requestJson` is our function. `/state` is its path argument. `undefined` means there is no body, while preserving the third argument position for the cancellation signal. `Snapshot` describes the expected result to TypeScript; it does not read the database. `await` waits within this asynchronous function for the request to succeed or fail. `next` will contain the returned data on success.
 
-The request helper in [api.ts](../src/client/api.ts#L8) supplies `/api` before the path:
+The request helper in [api.ts](../src/client/api.ts) supplies `/api` before the path:
 
 ```ts
 const response = await fetch(
@@ -77,18 +77,18 @@ There is no request body and no selected-company parameter. This endpoint return
 
 **3. How the backend knows which database to read**
 
-Startup explicitly wires these objects together in [runtime.ts](../src/server/runtime.ts#L188):
+Startup explicitly wires these objects together in [runtime.ts](../src/server/runtime.ts):
 
 ```ts
 store = new Store(join(owner.dataDirectory, `${mode}.sqlite`), mode);
-service = new InventoryService(store, { diagnostics });
+service = new InventoryService(store, { diagnostics, marketplaces });
 ```
 
-The following call passes `service` into `createApp`, the HTTP server factory in [http.ts](../src/server/http.ts#L127).
+The following call passes `service` into `createApp`, the HTTP server factory in [http.ts](../src/server/http.ts).
 
 A class describes objects with related data and functions. `new Store(...)` creates one store object and runs its constructor. The path passed to it determines the database file. `new InventoryService(store, ...)` gives the service access to that same store. The objects are explicitly passed along; their names do not automatically connect them.
 
-Inside [Store's constructor](../src/server/store.ts#L16), this statement opens the SQLite database:
+Inside [Store's constructor](../src/server/store.ts), this statement opens the SQLite database:
 
 ```ts
 this.database = new DatabaseSync(file);
@@ -98,7 +98,7 @@ this.database = new DatabaseSync(file);
 
 **4. The route calls the service, which calls the store**
 
-The request reaches this condition in [http.ts](../src/server/http.ts#L150):
+The request reaches this condition in [http.ts](../src/server/http.ts):
 
 ```ts
 if (request.method === 'GET' && path === '/api/state')
@@ -107,58 +107,23 @@ if (request.method === 'GET' && path === '/api/state')
 
 `&&` requires both conditions to be true. JavaScript evaluates `service.snapshot()` to obtain the data before calling `sendJson` with that data. `200` is the HTTP success status. These are JavaScript function calls, not SQL statements.
 
-The service method in [service.ts](../src/server/service.ts#L57) is:
-
-```ts
-snapshot(): Snapshot {
-  const state = this.store.read();
-  state.proposals.forEach((draft) => {
-    draft.stale = isStaleProposal(state, draft);
-  });
-  return state;
-}
-```
-
-`this.store` is the store provided during startup. `read()` obtains saved data. `forEach` visits the returned proposals to recompute whether their saved source versions are outdated. `return state` passes the resulting object back to the caller. The returned object's stale flags are computed for this response; this GET does not persist those changed flags.
-
-The `: Snapshot` after the method name is a TypeScript return-type annotation. The actual read happens because `this.store.read()` executes, not because the return type is named Snapshot.
+The [Inventory service](../src/server/service.ts) starts `snapshot()` with `const state = this.store.read()`. It joins the saved inventory with the marketplace catalogue and reservation history, checks current proposal versions and returns the resulting snapshot. This GET computes the displayed review status without saving drafts or contacting Flipkart or Tally.
 
 **5. Where actual SQL executes**
 
-[Store.read](../src/server/store.ts#L39) calls `readSnapshot(this.database)` within a transaction. `BEGIN` starts it, `COMMIT` finishes it successfully, and `ROLLBACK` handles failure. The transaction keeps the component reads consistent with one committed database state.
+[Store.read](../src/server/store.ts) calls `readSnapshot(this.database)` within a transaction. `BEGIN` starts it, `COMMIT` finishes it successfully, and `ROLLBACK` handles failure. The transaction keeps the component reads consistent with one committed database state.
 
-[readSnapshot](../src/server/storage/records.ts#L20) issues SQL queries. This is the actual stock-item query:
+[readSnapshot](../src/server/storage/records.ts) issues SQL queries. The stock-item query loads the item identity, company, unit and physical balance. It also reads the keep-back quantity and previous unit for schemas that store those fields. The results are ordered by their saved position.
 
-```ts
-const items = database
-  .prepare(
-    `
-  SELECT id, company_id AS companyId, external_id AS externalId, name, brand, unit,
-    physical, observed_at AS observedAt, version, low_stock_threshold AS lowStockThreshold
-  FROM stock_items ORDER BY sort_order
-`,
-  )
-  .all();
-```
+The query uses `company_id AS companyId` to expose the database column under the property name the application uses. SQLite prepares the query with `.prepare(...)`, and `.all()` retrieves the matching rows.
 
-Source: [records.ts](../src/server/storage/records.ts#L51).
+A table contains rows and named columns. One stock-item row holds one item's identifiers, name, physical quantity and observation information. Table definitions are in [schema.ts](../src/server/storage/schema.ts).
 
-The outer code is TypeScript/JavaScript. The text inside the backticks is SQL, the language used to query the database:
-
-- `SELECT` identifies the columns to retrieve.
-- `FROM stock_items` identifies the table.
-- `AS companyId` names the returned property `companyId` although the stored column is `company_id`.
-- `ORDER BY sort_order` orders the results by the saved ordering field.
-- `.prepare(...)` prepares the SQL statement.
-- `.all()` executes the statement and returns its rows as an array of objects.
-
-A table contains rows and named columns. One stock-item row holds one item's identifiers, name, physical quantity and observation information. Table definitions are in [schema.ts](../src/server/storage/schema.ts#L28).
-
-The same reader retrieves metadata, settings, connection status, companies, seller accounts, listings, proposals and activity. It then assembles and validates the result in [records.ts](../src/server/storage/records.ts#L95). The API snapshot combines several tables; there is no single `Snapshot` SQL table.
+The same reader retrieves metadata, settings, connection status, companies, seller accounts, listings, proposals and activity. It then assembles and validates the result in [records.ts](../src/server/storage/records.ts). The API snapshot combines several tables; there is no single `Snapshot` SQL table.
 
 **6. How rows become visible text**
 
-[sendJson](../src/server/http.ts#L54) produces the response:
+[sendJson](../src/server/http.ts) produces the response:
 
 ```ts
 response.writeHead(status, {
@@ -186,17 +151,17 @@ An illustrative response excerpt is shown below. It omits required fields and ot
 }
 ```
 
-The browser converts the JSON response back into a JavaScript value with `await response.json()` in [api.ts](../src/client/api.ts#L28). The helper checks HTTP success and returns the parsed result. Its `as T` assertion is not runtime schema validation.
+The browser converts the JSON response back into a JavaScript value with `await response.json()` in [api.ts](../src/client/api.ts). The helper checks HTTP success and returns the parsed result. Its `as T` assertion is not runtime schema validation.
 
-[useWorkspace.ts](../src/client/useWorkspace.ts#L30) accepts a current response and calls `setState(next)`. React renders App again with the new state. [App](../src/client/App.tsx#L174) passes it into Inventory. [InventoryScreen](../src/client/screens/InventoryScreen.tsx#L55) filters and groups its items, then renders [ItemRows](../src/client/screens/InventoryScreen.tsx#L341). Finally [InventoryTable](../src/client/screens/InventoryTable.tsx#L71) reads `item.physical` and formats it for display.
+[useWorkspace.ts](../src/client/useWorkspace.ts) accepts a current response and calls `setState(next)`. React renders App again with the new state. [App](../src/client/App.tsx) passes it into Inventory. [InventoryScreen](../src/client/screens/InventoryScreen.tsx) filters and groups its items, then renders [ItemRows](../src/client/screens/InventoryTable.tsx), which reads `item.physical` and formats it for display.
 
 Receiving JSON does not automatically create table rows. These explicit component expressions connect each data field to visible markup.
 
 **7. One complete write request: save a draft of 1**
 
-Assume a valid sample listing already has a calculated proposal of 5. The user changes its proposed quantity to 1. Typing changes the editor's local string value only. Submitting the form in [QuantityEditor](../src/client/screens/QuantityEditor.tsx#L61) validates the text and calls `onSave(Number(value), baseline)`.
+Assume a valid sample listing already has a calculated proposal of 5. The user changes its proposed quantity to 1. Typing changes the editor's local string value only. Submitting the form in [QuantityEditor](../src/client/screens/QuantityEditor.tsx) validates the text and calls `onSave(Number(value), baseline)`.
 
-[InventoryTable](../src/client/screens/InventoryTable.tsx#L246) supplies the listing identity. [InventoryScreen](../src/client/screens/InventoryScreen.tsx#L681) supplies the company and sends:
+[InventoryTable](../src/client/screens/InventoryTable.tsx) supplies the listing identity. [InventoryScreen](../src/client/screens/InventoryScreen.tsx) supplies the company and sends:
 
 ```ts
 mutate(
@@ -207,7 +172,7 @@ mutate(
 );
 ```
 
-`mutate` delegates the operation and feedback to `runAction` in [useWorkspace.ts](../src/client/useWorkspace.ts#L82). Because the request has a body, [api.ts](../src/client/api.ts#L18) chooses POST and converts that body to JSON.
+`mutate` delegates the operation and feedback to `runAction` in [useWorkspace.ts](../src/client/useWorkspace.ts). Because the request has a body, [api.ts](../src/client/api.ts) chooses POST and converts that body to JSON.
 
 An illustrative request using the fresh demo IDs is:
 
@@ -220,11 +185,11 @@ X-Stockbridge-Request: 1
 {"companyId":"demo-a","listingId":"listing-2","listingVersion":1,"previousManualQuantity":null,"quantity":1}
 ```
 
-An older tab that omits the listing version or previous manual quantity receives HTTP 428 and must reload Inventory before saving. Removing a mapping also requires the version shown when the seller opened it. The custom `X-Stockbridge-Request` header is a local request check, not a Flipkart access token or user password. [The server](../src/server/http.ts#L99) checks dashboard headers/origin, parses the JSON body and routes the request to `service.edit(...)` through [the command dispatcher](../src/server/http.ts#L114).
+An older tab that omits the listing version or previous manual quantity receives HTTP 428 and must reload Inventory before saving. Removing a mapping also requires the version shown when the seller opened it. The custom `X-Stockbridge-Request` header is a local request check, not a Flipkart access token or user password. [The server](../src/server/http.ts) checks dashboard headers/origin, parses the JSON body and routes the request to `service.edit(...)` through [the command dispatcher](../src/server/http.ts).
 
-[The edit service](../src/server/service.ts#L311) checks the listing version and previous manual quantity captured when editing began, listing ownership and source stock. Manual and calculated proposal quantities must fit the 5,000-unit limit per Flipkart location. It checks the requested quantity against the permitted calculation and prepares a versioned proposal. An invalid request returns an error rather than saving an arbitrary amount.
+[The edit service](../src/server/service.ts) checks the listing version and previous manual quantity captured when editing began, listing ownership and source stock. Manual and calculated proposal quantities must fit the 5,000-unit limit per Flipkart location. It checks the requested quantity against the permitted calculation and prepares a versioned proposal. An invalid request returns an error rather than saving an arbitrary amount.
 
-The mutation runs inside [Store.update](../src/server/store.ts#L75):
+The mutation runs inside [Store.update](../src/server/store.ts):
 
 ```text
 BEGIN IMMEDIATE
@@ -234,9 +199,9 @@ BEGIN IMMEDIATE
 COMMIT
 ```
 
-If any step throws an error, the store rolls back the transaction. [writeSnapshot](../src/server/storage/records.ts#L226) converts proposal properties to SQL column values. Its [syncTable helper](../src/server/storage/records.ts#L173) inserts or updates changed rows using bound parameters (`?`), rather than inserting the user's text into SQL. It also persists the activity entry. Unchanged rows are not rewritten.
+If any step throws an error, the store rolls back the transaction. [writeSnapshot](../src/server/storage/records.ts) converts proposal properties to SQL column values. Its [syncTable helper](../src/server/storage/records.ts) inserts or updates changed rows using bound parameters (`?`), rather than inserting the user's text into SQL. It also persists the activity entry. Unchanged rows are not rewritten.
 
-After the commit, the service returns a new snapshot. The server serializes it; the browser parses it; [mutate](../src/client/useWorkspace.ts#L116) calls `setState(next)`; and the proposal editor displays the saved quantity. The [quantity editor](../src/client/screens/QuantityEditor.tsx#L75) clears the submitted edit after the save succeeds. Text entered while that save was in progress stays in the field.
+After the commit, the service returns a new snapshot. The server serializes it; the browser parses it; [mutate](../src/client/useWorkspace.ts) calls `setState(next)`; and the proposal editor displays the saved quantity. The [quantity editor](../src/client/screens/QuantityEditor.tsx) clears the submitted edit after the save succeeds. Text entered while that save was in progress stays in the field.
 
 Typing changes a local input. Saving writes the proposal to SQLite. **Review changes** captures the selected destinations and row versions. Choosing **Publish** sends the captured, eligible quantities to the marketplace writer. Sample mode simulates that final step locally.
 
@@ -249,7 +214,7 @@ Bodies below use JavaScript shorthand. For example, `{companyId}` means an objec
 | [Refresh inventory](../src/client/useWorkspace.ts)                              | POST `/api/inventory/refresh`              | `{companyId?, accountId?}`                                                                                                  | Snapshot with `refresh: {message, partial}`                            |
 | [Discover companies](../src/client/screens/ConnectionsScreen.tsx)               | POST `/api/refresh`                        | `{}`                                                                                                                        | Snapshot after discovery attempt                                       |
 | [Calculate](../src/client/screens/InventoryScreen.tsx)                          | POST `/api/calculate`                      | `{companyId, listingIds}`                                                                                                   | Snapshot and per-listing calculation results                           |
-| [Set to zero](../src/client/screens/InventoryScreen.tsx)                        | POST `/api/zero`                           | `{companyId, listingIds}`                                                                                                   | Snapshot with manual zero drafts                                       |
+| [Set to zero](../src/client/screens/InventoryScreen.tsx)                        | POST `/api/zero`                           | `{companyId, listingIds, allowPartial?}`                                                                                    | Snapshot with manual zero drafts and per-listing results               |
 | [Save draft](../src/client/screens/InventoryScreen.tsx)                         | POST `/api/proposals`                      | `{companyId, listingId, listingVersion, previousManualQuantity, quantity}`                                                  | Snapshot with saved proposal                                           |
 | [Pause or propose a resume](../src/client/screens/InventoryScreen.tsx)          | POST `/api/pause`                          | `{companyId, listingIds, paused}`                                                                                           | Snapshot with pause applied or resume calculation results              |
 | [Preview company sync](../src/client/screens/AutomationDialog.tsx)              | POST `/api/automation/preview`             | `{companyId}`                                                                                                               | Single-use review of all mapped accounts and locations                 |
@@ -263,6 +228,8 @@ Bodies below use JavaScript shorthand. For example, `{companyId}` means an objec
 | [Save settings](../src/client/screens/SettingsScreen.tsx)                       | POST `/api/settings`                       | `{settings}`                                                                                                                | Snapshot with saved configuration                                      |
 | [Back up now](../src/client/useWorkspace.ts)                                    | POST `/api/backup`, then GET `/api/state`  | `{}` for POST                                                                                                               | `{path, verified:true}`, then the updated snapshot                     |
 | [Read/follow/export diagnostics](../src/client/screens/ActivityScreen.tsx)      | GET `/api/logs`                            | None                                                                                                                        | Plain text from the diagnostic file                                    |
+
+For **Set to zero** on multiple pickups, the dashboard sends `allowPartial: true` to save eligible drafts and report any blocked pickup. A request without the flag saves the batch only when all pickups qualify.
 
 A review captures the quantity and intended sync action at each seller location. Publish rechecks the captured proposal, mapping, stock evidence and destination. Manual publication pauses the location. Calculate skips paused locations. Resume sync prepares a calculated proposal for the chosen paused location. Publishing the verified resume ends the pause under its existing stock policy. Discard checks that the row still has the captured draft before clearing it and returning the rest of the review. [HTTP commands](../src/server/http.ts), [Inventory service](../src/server/service.ts), [publication rules](../src/server/inventory-publication.ts)
 
@@ -280,7 +247,7 @@ New workspaces schedule **Tally stock** every minute, **Marketplace orders** eve
 
 Yes, the records can be inspected in a database viewer. This project uses SQLite files. [DB Browser for SQLite](https://sqlitebrowser.org/) is a graphical viewer/editor with a table browser and SQL query facility. It opens a SQLite file directly; an Oracle database connection is not required.
 
-The source-checkout default paths are `.data/demo.sqlite` and `.data/live.sqlite` under the application root. [Runtime path resolution](../src/server/runtime.ts#L33) derives that root from the compiled application location, not from an arbitrary terminal working directory. `STOCKBRIDGE_DATA_DIR` can override the directory. The packaged launcher normally uses `%LOCALAPPDATA%\Stockbridge\Pilot\data`; see [launcher.ts](../src/desktop/launcher.ts#L80). These are configured defaults, not proof that a particular file or running instance exists.
+The source-checkout default paths are `.data/demo.sqlite` and `.data/live.sqlite` under the application root. [Runtime path resolution](../src/server/runtime.ts) derives that root from the compiled application location, not from an arbitrary terminal working directory. `STOCKBRIDGE_DATA_DIR` can override the directory. The packaged launcher normally uses `%LOCALAPPDATA%\Stockbridge\Pilot\data`; see [launcher.ts](../src/desktop/launcher.ts). These are configured defaults, not proof that a particular file or running instance exists.
 
 For a learning exercise:
 

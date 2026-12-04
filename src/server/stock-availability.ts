@@ -158,7 +158,7 @@ export type CompanyBillEvidence = {
   verify: () => void;
 };
 type CheckMode = 'publish' | 'recovery' | 'preview' | 'review' | 'bills' | 'inventory';
-export type StockEvidencePurpose = boolean | 'calculate' | 'recovery';
+export type StockEvidencePurpose = 'publish' | 'preview' | 'calculate' | 'recovery';
 type ReviewScope = { accountId: string; orderItemIds?: string[] | 'all'; verifyClaims?: true };
 
 function configuration(store: Store, companyId: string) {
@@ -667,6 +667,10 @@ type ReconciledOrder = ReviewedOrder & {
   changedBillAssignment?: boolean;
 };
 
+function physicalReturnToken(entry: ReconciledOrder) {
+  return entry.stockToken && fingerprint([entry.stockToken, entry.order.stockShipmentId]);
+}
+
 /** Record only vouchers this check verified. A later terminal shipment can then recheck its original bill. */
 function shipmentProofs(
   row: ReconciledOrder,
@@ -743,6 +747,7 @@ function unresolvedDestinations(
   ctx: ReturnType<typeof configuration>,
   accountId: string,
   order: StockCoverageOrder,
+  purpose: 'stock' | 'billing' = 'stock',
 ) {
   const catalogueSku = ctx.market.listings.find(
     (l) => l.accountId === accountId && l.id === order.listingId,
@@ -750,6 +755,7 @@ function unresolvedDestinations(
   return ctx.bindings
     .filter(
       (l) =>
+        (purpose === 'billing' || !billingOnlyMapping(l)) &&
         l.accountId === accountId &&
         l.location === order.locationId &&
         (l.sku === order.sku || l.sku === catalogueSku),
@@ -1000,7 +1006,9 @@ export function reconcileOrders(
         order,
         itemId,
         result,
-        affectedItems: itemId ? [itemId] : unresolvedDestinations(ctx, rule.accountId, order),
+        affectedItems: itemId
+          ? [itemId]
+          : unresolvedDestinations(ctx, rule.accountId, order, purpose),
       };
       reconciled.push(entry);
       if (order.stockIdentityConflict) {
@@ -1257,16 +1265,13 @@ export function reconcileOrders(
             method: row.manualBillId === row.bill.id ? 'seller-confirmed' : 'automatic',
           };
       } else {
-        const receiptToken =
-          returned &&
-          !shipmentBills.length &&
-          !accountedShipments.has(order.orderItemId) &&
-          entry.stockToken &&
-          fingerprint([entry.stockToken, order.stockShipmentId]);
-        if (receiptToken && order.sellableReturnToken === receiptToken) {
+        const outstandingUnits = row.remainingBaseUnits ?? row.baseUnits;
+        const receivedScope = returned && physicalReturnToken(entry);
+        if (receivedScope && order.sellableReturnToken === receivedScope) {
           result.status = 'received';
           result.reason =
             'The seller confirmed the full order item was received back and sellable.';
+          if (row.shipments) result.remainingBaseUnits = 0;
         } else {
           const reversed = accountedShipments.has(order.orderItemId);
           result.status = reversed && row.remainingBaseUnits === 0 ? 'accounted' : 'reserved';
@@ -1277,12 +1282,29 @@ export function reconcileOrders(
               : returned
                 ? 'The full returned quantity stays reserved until it is received back and sellable.'
                 : 'The units are reserved until a matching Tally stock deduction is verified.';
-          if (receiptToken)
+          if (receivedScope && outstandingUnits > 0) {
+            // The seller receives the whole item. A changed allocation of unbilled shipments
+            // needs a fresh review before the first confirmation releases those reservations.
+            const outstanding = row.shipments?.filter(
+              (part) =>
+                !part.bill && !accountedShipments.get(order.orderItemId)?.has(part.shipmentId),
+            );
+            const partial = outstandingUnits < row.baseUnits;
             result.returnReceipt = {
               quantity: row.baseUnits,
+              ...(partial && { reservedQuantity: outstandingUnits }),
               unit: item.unit,
-              token: receiptToken,
+              token:
+                partial && outstanding
+                  ? receivedScope +
+                    '.' +
+                    fingerprint(outstanding.map((part) => part.shipmentId).sort())
+                  : receivedScope,
             };
+            if (partial)
+              result.reason =
+                'Confirm receipt of the full returned order item to release the remaining unbilled units.';
+          }
         }
       }
     }
@@ -1301,6 +1323,7 @@ function markClaimConflict(
   delete entry.match;
   delete entry.result.billedQuantity;
   delete entry.result.remainingBaseUnits;
+  delete entry.result.returnReceipt;
   delete entry.result.reviewHoldUnits;
   delete entry.missingVerifiedBill;
   if (entry.result.shipments) {
@@ -1475,15 +1498,11 @@ export class StockAvailabilityService {
     companyId: string,
     itemId: string,
     batch?: object,
-    purpose: StockEvidencePurpose = false,
+    purpose: StockEvidencePurpose = 'publish',
   ): Promise<CheckedStock> {
-    if (purpose === true || purpose === 'recovery') {
+    if (purpose === 'preview' || purpose === 'recovery') {
       // Recovery still journals order evidence as before. Neither review changes the dashboard.
-      const check = await this.companyCheck(
-        companyId,
-        batch,
-        purpose === true ? 'preview' : 'recovery',
-      );
+      const check = await this.companyCheck(companyId, batch, purpose);
       return check.forItem(itemId);
     }
     const recordIssue = this.reservationIssueRecorder(companyId, itemId);
@@ -1655,6 +1674,7 @@ export class StockAvailabilityService {
     const companyId = requireText(input.companyId, 'Tally company');
     const orderItemId = requireText(input.orderItemId, 'Order item');
     const token = requireText(input.token, 'Return confirmation');
+    const [receivedScope] = token.split('.');
     if (input.confirmed !== true)
       throw new InputError('Confirm the full quantity is received back and sellable.');
     const saved = this.store.readStockCoverage(companyId);
@@ -1664,7 +1684,7 @@ export class StockAvailabilityService {
           row.accountId === accountId &&
           row.order.orderItemId === orderItemId &&
           isVerifiedReturn(row.order) &&
-          row.order.sellableReturnToken === token,
+          row.order.sellableReturnToken === receivedScope,
       ) &&
       !coverageIssue(saved, configuration(this.store, companyId).signature, Date.now())
     )
@@ -1689,11 +1709,11 @@ export class StockAvailabilityService {
       );
     }
     if (
-      !target.stockToken ||
-      fingerprint([target.stockToken, target.order.stockShipmentId]) !== token
+      physicalReturnToken(target) !== receivedScope ||
+      (target.result.status === 'reserved' && target.result.returnReceipt?.token !== token)
     )
       throw hold(
-        'The return identity, stock mapping or whole quantity changed. Refresh the order before confirming.',
+        'The returned order, its stock mapping or its outstanding shipments changed. Refresh the order before confirming.',
       );
     const check = await this.companyCheck(companyId, undefined, 'review', {
       accountId,
@@ -2500,7 +2520,7 @@ export class StockAvailabilityService {
             !row?.itemId ||
             !row.stockToken ||
             !isVerifiedReturn(row.order) ||
-            fingerprint([row.stockToken, row.order.stockShipmentId]) !== token
+            physicalReturnToken(row) !== token.split('.')[0]
           )
             throw hold(
               'The return identity, stock mapping or whole quantity changed. Refresh the order before confirming.',
@@ -2515,7 +2535,7 @@ export class StockAvailabilityService {
           )
             return { saved: true };
           if (row.result.returnReceipt?.token !== token) throw hold(row.result.reason);
-          row.order.sellableReturnToken = token;
+          row.order.sellableReturnToken = physicalReturnToken(row);
           const released = new Set([row.itemId]);
           const queued = saveOrderReceipts(
             this.store,

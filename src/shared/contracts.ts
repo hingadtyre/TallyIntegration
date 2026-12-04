@@ -169,13 +169,14 @@ export interface DraftEditBaseline {
   listingVersion: number;
   previousManualQuantity: number | null;
 }
+export type InventoryDraftAction = 'calculate' | 'resume' | 'zero';
 export interface CalculationRow {
   listingId: string;
   status: 'ready' | 'preserved' | 'blocked' | 'skipped-paused';
   reason?: string;
   fix?: 'pack';
 }
-/** Per-row results belong to the Calculate or Resume sync command that requested them. */
+/** Per-row results belong to the draft command that requested them. */
 export interface CalculationResult extends Snapshot {
   calculation: CalculationRow[];
 }

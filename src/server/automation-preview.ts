@@ -259,7 +259,7 @@ export class AutomationReviews {
           if (!availableReads.has(item.id))
             availableReads.set(
               item.id,
-              this.market.availableStock(input.company.id, item.id, batch, true),
+              this.market.availableStock(input.company.id, item.id, batch, 'preview'),
             );
           const evidence = await availableReads.get(item.id)!;
           guards.add(evidence.verify);

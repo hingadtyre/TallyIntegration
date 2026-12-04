@@ -103,7 +103,7 @@ function evidenceDigest(rule: BillingRule, match: Matches): string {
     }
   }
   const rows = match.rows.map((row) => ({ ...row, statusVerifiedAt: undefined }));
-  return fingerprint([rule, rows, match.stock, candidates.sort()]);
+  return fingerprint([rule, rows, candidates.sort()]);
 }
 
 function newReview(input: Record<string, unknown>, trackingFrom?: string): ReviewSpec {
@@ -440,10 +440,9 @@ export class BillingService {
         ),
         tally.readSalesBills(identity, ledger.externalId, saleDay(spec.from), saleDay(spec.to)),
       ]);
-      // Only read balances here. Inventory's regular refresh can publish stock.
       return {
         ledgerName: ledger.name,
-        evidence: { orders, bills, balances: await tally.readStock(identity) },
+        evidence: { orders, bills },
       };
     } catch (error) {
       if (error instanceof InputError) throw error;
@@ -675,7 +674,7 @@ export class BillingService {
     if (action !== 'preview') {
       if (previous?.reviewedEvidence !== evidenceDigest(requested, match))
         throw new InputError(
-          'The order, bill or stock evidence changed. Preview it again before saving.',
+          'The order or bill evidence changed. Preview it again before saving.',
           409,
         );
       this.store.updateBilling((data, state) =>
@@ -684,7 +683,7 @@ export class BillingService {
       decisions = this.store.readBilling();
       match = matchCurrent();
     }
-    const report: BillingReport = {
+    const report: BillingReport & { stock: [] } = {
       previewId: randomUUID(),
       ...(spec.period && { period: spec.period }),
       rule: requested,
@@ -692,7 +691,8 @@ export class BillingService {
       to: spec.to,
       checkedAt: new Date().toISOString(),
       rows: match.rows,
-      stock: match.stock,
+      // A dashboard left open during upgrade reads stock.length to decide whether to show its old table.
+      stock: [],
     };
     // A draft is visible in its own report. Keep the saved rule's historical time
     // available if the seller leaves that draft without confirming it.

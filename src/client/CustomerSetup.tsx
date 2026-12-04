@@ -30,7 +30,7 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <li>
           <strong>Compare your stock with Tally.</strong>
           <span>
-            Select the intended Tally company at the top, then open Inventory. Compare several items
+            Open Inventory, then select the intended Tally company at the top. Compare several items
             and quantities with Tally for the same company and date. The figures are company totals,
             not separate godown balances. A dash means unknown, not zero. After an ordinary stock
             change, choose Refresh inventory and check the observation time.

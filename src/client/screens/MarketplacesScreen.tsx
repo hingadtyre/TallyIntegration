@@ -43,7 +43,13 @@ const money = new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 2,
 });
 
-type OpenInventory = (target?: { accountId: string; review: Review }) => void;
+export type MarketplaceInventoryTarget = { accountId: string } & (
+  { review: Review } | { companyId: string; listingId: string; sku: string; location: string }
+);
+type OpenInventory = (
+  target: MarketplaceInventoryTarget,
+  stillOpen?: () => boolean,
+) => void | Promise<void>;
 
 export function MarketplacesScreen({
   mode,
@@ -740,7 +746,12 @@ function MarketplaceListings({
           onResult={applyResult}
           onReviewRecovery={openRecovery}
           onClose={() => setEditor(null)}
-          onOpenInventory={() => onOpenInventory()}
+          onOpenInventory={(companyId, listingId, location, stillOpen) =>
+            onOpenInventory(
+              { companyId, accountId: account.id, listingId, sku: editor.listing.sku, location },
+              stillOpen,
+            )
+          }
           onPolicyUpdated={updateListing}
           onFailure={(message, uncertain) => {
             if (alive.current)

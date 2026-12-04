@@ -181,11 +181,12 @@ test('a missing exact order lookup is seller scoped, read only and exposes the l
   ]);
 });
 
-test('receiving a whole returned item requires its full quantity confirmation and refreshes the reviewed row', async (t) => {
+test('receiving a split return requires all the goods back and shows only its unbilled reservation', async (t) => {
   const writes: unknown[] = [];
   let accepted = false;
   t.mock.method(window, 'confirm', (message: string) => {
     assert.match(message, /all 4 tyres for order item return-1/);
+    assert.match(message, /remaining reservation of 2 tyres/);
     return accepted;
   });
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -220,12 +221,14 @@ test('receiving a whole returned item requires its full quantity confirmation an
           orderDate: from,
           sku: 'TYRE-PAIR',
           marketplaceStatus: 'RETURNED',
+          quantity: 2,
+          billedQuantity: 1,
           status: writes.length ? 'received' : 'reserved',
           canFindBill: false,
           reason: 'Order return.',
           ...(!writes.length && {
-            reserved: { quantity: 4, unit: 'tyres' },
-            returnReceipt: { quantity: 4, unit: 'tyres', token: 'receipt-1' },
+            reserved: { quantity: 2, unit: 'tyres' },
+            returnReceipt: { quantity: 4, reservedQuantity: 2, unit: 'tyres', token: 'receipt-1' },
           }),
         },
       ],
@@ -235,13 +238,13 @@ test('receiving a whole returned item requires its full quantity confirmation an
   const button = await screen.findByRole('button', { name: 'Received back and sellable' });
   fireEvent.click(button);
   assert.deepEqual(writes, []);
-  assert.ok(screen.getByText('4 tyres reserved'));
+  assert.ok(screen.getByText('2 tyres reserved'));
   accepted = true;
   fireEvent.click(button);
   await screen.findByText('Return check completed for return-1.');
   await screen.findByText('Received back and sellable', { selector: 'strong' });
   assert.equal(screen.queryByRole('button', { name: 'Received back and sellable' }), null);
-  assert.equal(screen.queryByText('4 tyres reserved'), null);
+  assert.equal(screen.queryByText('2 tyres reserved'), null);
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
   await screen.findByText('No unresolved order items were found.');
   assert.equal(screen.queryByText('return-1'), null);

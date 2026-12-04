@@ -24,6 +24,11 @@ import { App } from '../../src/client/App.js';
 import { formatDateTime } from '../../src/client/format.js';
 import { startTrackingMessage } from '../../src/shared/stock-coverage.js';
 
+function findPublicationResults() {
+  // Publish checks every selected pickup and reloads Inventory before opening the results.
+  return screen.findByRole('dialog', { name: 'Stock publication results' }, { timeout: 5_000 });
+}
+
 const disconnectedFlipkart: FlipkartConnectionStatus = {
   state: 'not-configured',
   checkedAt: null,
@@ -922,8 +927,110 @@ test('Tally discovery errors stay on Connections when the seller opens Marketpla
   assert.equal(screen.queryByRole('alert'), null);
 });
 
+test('opening Inventory from a marketplace stock policy focuses the right seller, company and pickup', async (t) => {
+  const state = initialState('demo', 'unused');
+  const second = { ...state.accounts[0], id: 'seller-b', name: 'Second seller' };
+  state.accounts.push(second);
+  const branch = state.companies[1];
+  const base = state.listings.find((row) => row.itemId === 'item-e')!;
+  const destination = {
+    ...base,
+    id: 'at-north',
+    accountId: second.id,
+    location: 'North',
+    policy: 'limited' as const,
+    remaining: 1,
+  };
+  state.listings.push(destination, { ...destination, id: 'at-south', location: 'South' });
+  const marketplace: MarketplaceListingView = {
+    id: 'catalogue-b',
+    accountId: second.id,
+    sellerId: second.id,
+    sku: base.sku,
+    title: 'Shared tyre',
+    productId: 'shared-product',
+    status: 'ACTIVE',
+    imageUrl: null,
+    mrp: 100,
+    sellingPrice: 90,
+    observedAt: new Date().toISOString(),
+    version: 1,
+    locations: [{ id: 'North', status: 'ENABLED', quantity: 1 }],
+    stockPolicies: [
+      {
+        companyId: branch.id,
+        companyName: branch.name,
+        listingId: destination.id,
+        locationId: 'North',
+        paused: true,
+        policy: 'limited',
+        remaining: 1,
+      },
+    ],
+  };
+  let currentMapping = false;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const path = String(input);
+    if (path === '/api/state')
+      return response(
+        currentMapping
+          ? state
+          : {
+              ...state,
+              listings: state.listings.map((row) =>
+                row.id === destination.id ? { ...row, location: 'Changed pickup' } : row,
+              ),
+            },
+      );
+    if (path === '/api/marketplaces')
+      return response({
+        accounts: [
+          {
+            ...second,
+            sellerId: second.id,
+            lastRefreshedAt: marketplace.observedAt,
+            connection: disconnectedFlipkart,
+          },
+        ],
+      });
+    if (path.startsWith('/api/marketplaces/listings?'))
+      return response({
+        listings: [marketplace],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        changes: [],
+        lastRefreshedAt: marketplace.observedAt,
+        catalogOwnershipVerified: true,
+      });
+    throw new Error('Unexpected request: ' + path);
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Marketplaces' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open listings' }));
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Edit stock for ' + base.sku + ' at North' }),
+  );
+  const editor = screen.getByRole('dialog', { name: 'Edit stock' });
+  fireEvent.change(within(editor).getByLabelText('Stock'), { target: { value: '2' } });
+  fireEvent.click(within(editor).getByRole('button', { name: 'Change stock policy' }));
+  const openInventory = within(editor).getByRole('button', { name: 'Open Inventory' });
+  fireEvent.click(openInventory);
+  await within(editor).findByText(/This stock mapping has changed/);
+  currentMapping = true;
+  fireEvent.click(openInventory);
+  await screen.findByRole('heading', { name: 'Inventory', level: 1 });
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Tally company').value, branch.id);
+  assert.equal(
+    screen.getByRole<HTMLInputElement>('combobox', { name: 'Seller account' }).value,
+    second.name,
+  );
+  const row = screen.getByRole('row', { name: new RegExp(base.sku + '.*North') });
+  assert.equal(document.activeElement, row);
+  assert.equal(within(row).getByRole<HTMLInputElement>('checkbox').checked, false);
+});
+
 test('returning to Inventory immediately loads an added account and its imported listings', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
   let state: Snapshot = {
     ...initialState('demo', 'unused'),
     mode: 'live',
@@ -1316,7 +1423,7 @@ test('selected listings keep priority through zero draft, review, publication an
             },
           ],
         };
-        return response(state);
+        return response({ ...state, calculation: [{ listingId: 'listing-2', status: 'ready' }] });
       }
       assert.equal(path, '/api/review');
       const review: Review = {
@@ -1490,7 +1597,7 @@ test('polling preserves the open review and each new review includes only destin
   assert.deepEqual(scopes, [ids]);
   assert.deepEqual(published, []);
   fireEvent.click(within(initial).getByRole('button', { name: 'Publish 4 eligible listings' }));
-  const results = await screen.findByRole('dialog', { name: 'Stock publication results' });
+  const results = await findPublicationResults();
   assert.match(
     within(results).getByRole('status').textContent ?? '',
     /1 already matched · 2 changed since review · 1 uncertain/,
@@ -2260,6 +2367,29 @@ test('five calculated zeros already observed on Flipkart stay out of review afte
   );
 });
 
+test('bulk Set to zero prepares eligible drafts and identifies a pickup needing pack confirmation', async (t) => {
+  await using workspace = await openStockInventory(t, [5, 3], (state) => {
+    state.listings[1].verified = false;
+  });
+  const [eligible, blocked] = workspace.listings;
+  fireEvent.click(await screen.findByRole('button', { name: /Set to zero/ }));
+  await screen.findByText(/1 draft ready.*1 listing needs Set of confirmation/);
+  fireEvent.click(screen.getByRole('button', { name: 'Show 1 affected listing' }));
+  assert.ok(
+    screen.getByRole('button', { name: `Fix Set of for ${blocked.sku} at ${blocked.location}` }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Review ready drafts/ }));
+  const review = within(await screen.findByRole('dialog', { name: 'Review proposed stock' }));
+  assert.ok(review.getByText(eligible.sku));
+  assert.equal(review.queryByText(blocked.sku), null);
+  const saved = workspace.store.read();
+  assert.deepEqual(
+    saved.proposals.map((draft) => [draft.listingId, draft.quantity]),
+    [[eligible.id, 0]],
+  );
+  assert.ok(saved.listings.every((listing) => !listing.paused));
+});
+
 test('mixed stock reviews the difference, an unknown observation and an explicit zero pause', async (t) => {
   await using workspace = await openStockInventory(t, [0, 3, null, 0]);
   const { listings, requests } = workspace;
@@ -2284,7 +2414,7 @@ test('mixed stock reviews the difference, an unknown observation and an explicit
   const body = JSON.parse(String(reviewCalls[0].arguments[1]?.body));
   assert.deepEqual(body.listingIds.sort(), [different.id, unknown.id, manual.id].sort());
   fireEvent.click(dialog.getByRole('button', { name: /^Publish \d eligible listings/ }));
-  const results = within(await screen.findByRole('dialog', { name: 'Stock publication results' }));
+  const results = within(await findPublicationResults());
   assert.equal(results.queryByText(matched.sku), null);
   assert.ok(results.getByText('Pause Tally sync'));
   fireEvent.click(results.getByRole('button', { name: 'Back to inventory' }));
@@ -2358,7 +2488,7 @@ test('Calculate skips paused drafts, bulk Resume sync uses selected pauses, and 
   );
   assert.ok(trimmed.listings.find((row) => row.id === paused.id)?.paused);
   fireEvent.click(review.getByRole('button', { name: 'Publish 1 eligible listing' }));
-  const results = within(await screen.findByRole('dialog', { name: 'Stock publication results' }));
+  const results = within(await findPublicationResults());
   assert.ok(results.getByText(paused.sku));
   assert.equal(results.queryByText(discarded.sku), null);
   assert.equal(store.read().listings.find((row) => row.id === paused.id)?.paused, false);
@@ -2535,7 +2665,7 @@ test('a mixed calculation links to the affected Set of and reviews only the read
   await screen.findByRole('dialog', { name: 'Review proposed stock' });
   assert.deepEqual(reviews, [[ready.id]]);
   fireEvent.click(screen.getByRole('button', { name: 'Publish 1 eligible listing' }));
-  await screen.findByRole('dialog', { name: 'Stock publication results' });
+  await findPublicationResults();
   fireEvent.click(screen.getByRole('button', { name: 'Back to inventory' }));
   await screen.findByText('0 drafts ready · 1 listing needs Set of confirmation');
   fireEvent.click(screen.getByRole('button', { name: 'Show 1 affected listing' }));

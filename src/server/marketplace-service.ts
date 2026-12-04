@@ -139,7 +139,7 @@ export class MarketplaceService {
     this.mode = store.read().mode;
     this.client = dependencies.client ?? new FlipkartListingsClient();
     this.publisher = new MarketplacePublication(store, this.client, (companyId, itemId) =>
-      this.availableStock(companyId, itemId, undefined, true),
+      this.availableStock(companyId, itemId, undefined, 'preview'),
     );
     this.billing = new BillingService(store, dependencies.billingSources);
     const billingAccess = async (id: string) => {
@@ -1033,7 +1033,7 @@ export class MarketplaceService {
     companyId: string,
     itemId: string,
     batch?: object,
-    purpose: StockEvidencePurpose = false,
+    purpose: StockEvidencePurpose = 'publish',
   ) {
     return this.serial('stock-evidence:' + companyId, () =>
       this.availability.forItem(companyId, itemId, batch, purpose),
@@ -1177,12 +1177,17 @@ export class MarketplaceService {
         (this.mode === 'live' || this.store.readStockCoverage(intent.companyId)) &&
         (needsStockEvidence(state, row) || intent.fallbackRetry !== undefined);
       let evidence = protectedStock
-        ? await this.availableStock(intent.companyId, row.itemId!, batch, !!intent.trial)
+        ? await this.availableStock(
+            intent.companyId,
+            row.itemId!,
+            batch,
+            intent.trial ? 'preview' : 'publish',
+          )
         : undefined;
       const keepBack =
         intent.draft?.edited && intent.draft.quantity > 0 && row.location
           ? await checkManualKeepBack(state, marketplace, row.location, (company, item) =>
-              this.availableStock(company, item, batch, true),
+              this.availableStock(company, item, batch, 'preview'),
             )
           : null;
       const verifySeller = this.sellerGuard(row.accountId);

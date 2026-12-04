@@ -124,7 +124,12 @@ async function runCommand(
     case '/api/calculate':
       return service.calculateAvailable(input.companyId, input.listingIds);
     case '/api/zero':
-      return service.calculate(input.companyId, input.listingIds, true);
+      return service.calculate(
+        input.companyId,
+        input.listingIds,
+        true,
+        input.allowPartial === true,
+      );
     case '/api/proposals':
       if (input.listingVersion === undefined || input.previousManualQuantity === undefined)
         throw new InputError('Reload Inventory and review the current draft before saving.', 428);

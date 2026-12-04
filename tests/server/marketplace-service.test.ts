@@ -868,21 +868,21 @@ test('a direct stock override needs confirmation for its quantity and current ke
     });
   const first = await s.f.service.reviewKeepBack(input);
   assert.equal(first?.completePacks, 3);
-  await assert.rejects(apply(5), /Keep back from marketplaces/);
+  await assert.rejects(apply(6), /Keep back from marketplaces/);
   await assert.rejects(
-    apply(5, { reviewKey: first.reviewKey, quantity: 4 }),
+    apply(6, { reviewKey: first.reviewKey, quantity: 4 }),
     /Keep back from marketplaces/,
   );
   setKeepBack(4);
   await assert.rejects(
-    apply(5, { reviewKey: first.reviewKey, quantity: 5 }),
+    apply(6, { reviewKey: first.reviewKey, quantity: 6 }),
     /Keep back from marketplaces/,
   );
   assert.equal(s.f.writes.length, 0);
   assert.equal(s.f.store.read().listings.find((row) => row.id === s.listing.id)?.paused, false);
   const fresh = await s.f.service.reviewKeepBack(input);
   assert.equal(fresh?.completePacks, 2);
-  const sent = await apply(5, { reviewKey: fresh.reviewKey, quantity: 5 });
+  const sent = await apply(6, { reviewKey: fresh.reviewKey, quantity: 6 });
   assert.equal(sent.change.state, 'confirmed');
   assert.equal(s.f.writes.length, 1);
 });
@@ -1713,6 +1713,86 @@ function recordMappedSale(s: Awaited<ReturnType<typeof mappedInventory>>, quanti
     orderDate: new Date().toISOString(),
   });
 }
+
+test('Calculate keeps a billing-only pickup out of its stock-supplying sibling’s reservations', async (t) => {
+  const orders: FlipkartBillingOrder[] = [];
+  const s = await mappedInventory(t, 'manual', {
+    physical: 6,
+    packSize: 1,
+    tyreFloor: false,
+    orderReader: {
+      readOrders: async () => structuredClone(orders),
+      readStockOrders: async () => structuredClone(orders),
+      readFulfilmentOrders: async (_token, _from, _to, group) =>
+        group === 'standard' ? structuredClone(orders) : [],
+    },
+  });
+  const { companyId } = s.item;
+  const pickup = s.service.snapshot().listings.find((row) => row.location === 'warehouse-b')!;
+  const sale: FlipkartBillingOrder = {
+    orderId: 'shipped',
+    orderItemId: 'shipped-line',
+    stockShipmentId: 'shipment',
+    listingId: s.remote.id,
+    sku: pickup.sku,
+    locationId: pickup.location,
+    orderDate: new Date().toISOString(),
+    quantity: 1,
+    invoiceNumber: null,
+    marketplaceStatus: 'SHIPPED',
+    postDispatchWithoutCourierReturn: true,
+    stockDispatchObserved: true,
+    eligibilityUnverified: true,
+    stockDisposition: 'uncertain',
+  };
+  orders.push(sale);
+  const scope = { companyId, accountId: s.account.id };
+  await s.f.service.billingCommand('/api/billing/tracked-refresh', scope);
+  await s.service.mapAndCalculate({
+    listingId: pickup.id,
+    listingVersion: pickup.version,
+    itemId: s.item.id,
+    confirmPackEvidence: true,
+    packSize: 1,
+    packSource: 'manual',
+    expectedUnit: s.item.unit,
+    sourceScope: null,
+    keepPaused: true,
+    tyreFloor: false,
+    orderSource: {
+      ...scope,
+      orderItemId: sale.orderItemId,
+      listingId: sale.listingId,
+      locationId: pickup.location,
+    },
+  });
+  const calculate = () => s.service.calculateAvailable(companyId, [s.listing.id, pickup.id]);
+  const first = await calculate();
+  assert.equal(first.calculation.find((row) => row.listingId === s.listing.id)?.status, 'ready');
+  assert.equal(first.proposals.find((row) => row.listingId === s.listing.id)?.quantity, 6);
+  assert.equal(
+    first.calculation.find((row) => row.listingId === pickup.id)?.status,
+    'skipped-paused',
+  );
+  orders.push({
+    orderId: 'covered',
+    orderItemId: 'covered-line',
+    stockShipmentId: 'covered-shipment',
+    listingId: s.remote.id,
+    sku: s.listing.sku,
+    locationId: s.listing.location,
+    orderDate: new Date().toISOString(),
+    quantity: 2,
+    invoiceNumber: null,
+  });
+  const next = await calculate();
+  assert.equal(next.proposals.find((row) => row.listingId === s.listing.id)?.quantity, 4);
+  assert.equal(
+    next.proposals.some((row) => row.listingId === pickup.id),
+    false,
+  );
+  assert.deepEqual(s.f.writes, []);
+});
 
 test('Calculate and reviewed Publish use the last successful Tally balance while Tally is offline', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 16, packSize: 4, tyreFloor: false });
@@ -3849,6 +3929,8 @@ test('a manual stock edit locks only its mapped warehouse until the latest Tally
 
 test('seller recovery via HTTP rereads Tally and unbilled orders and resumes at four without resending five', async (t) => {
   const s = await mappedInventory(t, 'manual', { packSize: 1, tyreFloor: false, physical: 5 });
+  s.remote.locations[0].quantity = 6;
+  await s.f.service.refresh(s.account.id);
   s.f.setFailWrite('lost-readback');
   const old = await s.f.stock(s.account.id, 5);
   assert.equal(old.change.state, 'uncertain');

@@ -151,6 +151,14 @@ function policyRows(state: Snapshot, listing: MarketplaceListing, locationId: st
   );
 }
 
+function captureStockMapping(state: Snapshot, destinations: Snapshot['listings']) {
+  const mapped = destinations.filter((row) => row.itemId !== null);
+  if (!mapped.length) return null;
+  const item = state.items.find((row) => row.id === mapped[0].itemId);
+  if (mapped.length === 1 && item) return { listingId: mapped[0].id, companyId: item.companyId };
+  return undefined;
+}
+
 function validateStockPolicy(
   state: Snapshot,
   listing: MarketplaceListing,
@@ -380,6 +388,7 @@ export class MarketplacePublication {
         `marketplace-${status}`,
         `${publicationDestination(state, change)}: ${message}`,
         {
+          ...(change.edit.kind === 'stock' && change.edit.inventoryMapping),
           level: status === 'failed' || status === 'uncertain' ? 'warning' : 'info',
         },
       );
@@ -671,6 +680,11 @@ export class MarketplacePublication {
       if (latest.version !== version)
         throw new InputError('The listing changed. Refresh before applying.', 409);
       const destinations = edit.kind === 'stock' ? policyRows(state, latest, edit.locationId) : [];
+      if (edit.kind === 'stock') {
+        edit.inventoryMapping = intent
+          ? { listingId: intent.listingId, companyId: intent.companyId }
+          : captureStockMapping(state, destinations);
+      }
       if (
         manualPositive &&
         edit.kind === 'stock' &&
@@ -777,21 +791,22 @@ export class MarketplacePublication {
             row.version++;
           }
         }
-        if (edit.kind === 'stock' && edit.quantity === 0 && matchesEdit(before, edit)) {
+        if (edit.kind === 'stock' && matchesEdit(before, edit)) {
           const observed = { ...before, version: latest.version + 1 };
           current.listings[current.listings.indexOf(latest)] = observed;
           updateInventoryObservations(state, observed);
           change.state = 'confirmed';
           delete change.stockRequestFinality;
+          const currentStock = edit.quantity === 0 ? 'zero' : edit.quantity;
           change.message =
-            edit.automation === 'pause'
-              ? 'Stock is already zero. Tally sync paused for this location.'
-              : 'Stock is already zero.';
+            `Stock is already ${currentStock}.` +
+            (edit.automation === 'pause' ? ' Tally sync paused for this location.' : '');
           current.changes.unshift(change);
           recordActivity(
             state,
             'marketplace-confirmed',
             `${publicationDestination(state, change)}: ${change.message}`,
+            edit.inventoryMapping ?? undefined,
           );
           return null;
         }
@@ -801,6 +816,7 @@ export class MarketplacePublication {
         state,
         intent ? 'inventory-publish' : 'marketplace-apply',
         `${publicationDestination(state, change)}: ${edit.kind} update requested${edit.kind === 'stock' && edit.automation === 'pause' ? '; Tally synchronization paused' : ''}.`,
+        edit.kind === 'stock' ? (edit.inventoryMapping ?? undefined) : undefined,
       );
       return pending.map(({ row, itemVersion, tallyPending, orderPending, fallbackQuantity }) => ({
         listingId: row.id,
@@ -998,7 +1014,7 @@ export class MarketplacePublication {
     accountId: string,
     changeId: string,
     before: MarketplaceListing,
-    quantity: number,
+    calculatedQuantity: number | null,
     token: string | null,
     verify: () => void,
   ): Promise<MarketplaceApplyResult> {
@@ -1012,18 +1028,28 @@ export class MarketplacePublication {
         local.sku !== old.sku
       )
         throw new InputError('The listing changed. Review the current stock again.', 409);
+      const pickup = before.locations.find((row) => row.id === original.locationId);
+      const destinations = policyRows(state, before, original.locationId);
+      const inventoryMapping = captureStockMapping(state, destinations);
+      const standalone = calculatedQuantity === null;
+      if (standalone && (original.inventoryMapping !== null || inventoryMapping !== null))
+        throw new InputError('The stock mapping changed. Review the current stock again.', 409);
+      const quantity = calculatedQuantity ?? pickup?.quantity;
+      if (quantity == null)
+        throw new InputError('Refresh the listing to verify current stock before recovery.', 409);
       const edit: MarketplaceEdit = {
         kind: 'stock',
         locationId: original.locationId,
         quantity,
         automation: 'once',
+        inventoryMapping,
       };
-      validateStockPolicy(state, before, edit);
+      if (!standalone) validateStockPolicy(state, before, edit);
       const observed = { ...before, version: local.version + 1 };
       data.listings[data.listings.indexOf(local)] = observed;
       updateInventoryObservations(state, observed);
       const pending: PendingStockSync[] = [];
-      for (const row of policyRows(state, observed, edit.locationId)) {
+      for (const row of standalone ? [] : destinations) {
         const item = state.items.find((entry) => entry.id === row.itemId);
         if (
           item &&
@@ -1061,6 +1087,7 @@ export class MarketplacePublication {
         state,
         'stock-recovery',
         publicationDestination(state, old) + ': ' + old.message,
+        inventoryMapping ?? undefined,
       );
       if (same) return { original: old, replacement: null, observed, pending };
       const replacement: MarketplaceChange = {

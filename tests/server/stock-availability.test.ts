@@ -188,7 +188,7 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
     billCommand: (action: string, input: Record<string, unknown> = {}, seller = 'seller-0') =>
       lookup.command('/api/billing/' + action, { companyId, ...input }, seller),
     available: (batch?: object, target = itemId) => service.forItem(companyId, target, batch),
-    preview: () => service.forItem(companyId, itemId, undefined, true),
+    preview: () => service.forItem(companyId, itemId, undefined, 'preview'),
     calculate: () => service.forItem(companyId, itemId, undefined, 'calculate'),
     review: () => service.reviewOrders(companyId, 'seller-0'),
     track: () => new TrackedBillingService(f.store, sources, access, service).check(scope),
@@ -472,6 +472,68 @@ test('an unbilled whole order item returns to shared stock exactly once, includi
   s.source.unavailable = 'seller-0';
   assert.deepEqual(await s.receive(action.token), { saved: true });
 });
+
+for (const reverseBeforeReceipt of [true, false]) {
+  test(`a whole split return releases only the unbilled shipment with the billed reversal ${reverseBeforeReceipt ? 'before' : 'after'} receipt`, async (t) => {
+    const s = setup(t, [2]);
+    s.f.store.updateBilling((data) => {
+      data.rules[0].field = 'narration';
+      data.rules[0].reference = 'invoiceNumber';
+    });
+    s.confirm();
+    const parent = { ...s.orders.get('seller-0')![0], quantity: 2 };
+    const parts: FlipkartBillingShipment[] = ['A', 'B'].map((shipmentId) => ({
+      shipmentId,
+      quantity: 1,
+      marketplaceStatus: 'SHIPPED',
+      stockDispatchObserved: true,
+      invoiceNumber: 'FK-' + shipmentId,
+    }));
+    const update = () => s.orders.set('seller-0', [summarizeShipments(parent, parts)]);
+    const reportReturn = (index: number) => {
+      Object.assign(parts[index], {
+        marketplaceStatus: 'RETURNED',
+        stockReturnObserved: true,
+        stockReturnVerified: true,
+        eligibilityUnverified: true,
+        stockDisposition: 'uncertain',
+      });
+      update();
+    };
+    update();
+    s.bills.set('seller-0', [{ ...s.bill(), reference: '', narration: 'FK-A' }]);
+    s.setStock(8);
+    assert.equal((await s.track()).evidence.orders[0].result.billedQuantity, 1);
+    assert.equal((await s.available()).available, 6);
+    reportReturn(1);
+    assert.equal((await s.returnRow()).returnReceipt, undefined);
+    reportReturn(0);
+    const action = (await s.returnRow()).returnReceipt!;
+    assert.deepEqual([action.quantity, action.reservedQuantity, action.unit], [4, 2, 'ea']);
+    await assert.rejects(s.receive(action.token.split('.')[0]), /changed/);
+    const reverse = () => {
+      s.bills.clear();
+      s.setStock(10);
+    };
+    if (reverseBeforeReceipt) reverse();
+    assert.equal((await s.available()).reservedUnits, 2);
+    assert.deepEqual(await s.receive(action.token), { saved: true });
+    assert.equal((await s.available()).available, reverseBeforeReceipt ? 10 : 8);
+    const received = await s.returnRow();
+    assert.equal(received.status, 'received');
+    assert.equal(received.remainingBaseUnits, 0);
+    assert.equal(received.returnReceipt, undefined);
+    if (!reverseBeforeReceipt) {
+      assert.equal(received.shipments?.[0].bill?.id, 'voucher');
+      reverse();
+    }
+    s.restoreService();
+    s.orders.set('seller-0', []);
+    assert.equal((await s.available()).available, 10);
+    assert.equal((await s.returnRow()).returnReceipt, undefined);
+    assert.deepEqual(await s.receive(action.token), { saved: true });
+  });
+}
 
 test('a bill first found during a return needs confirmation and its later reversal follows the Tally balance', async (t) => {
   const s = setup(t, [2]);

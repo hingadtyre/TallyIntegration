@@ -836,6 +836,7 @@ test('a live sales allowance permits zero while requiring a confirmed policy cha
       paused: false,
     },
   ];
+  let destination: unknown;
   let policyRequest: unknown;
   let writes = 0;
   t.mock.method(
@@ -854,7 +855,14 @@ test('a live sales allowance permits zero while requiring a confirmed policy cha
       return baseResponse(input, item);
     },
   );
-  render(<MarketplacesScreen mode="live" onOpenInventory={() => {}} />);
+  render(
+    <MarketplacesScreen
+      mode="live"
+      onOpenInventory={(target) => {
+        destination = target;
+      }}
+    />,
+  );
   await openListings();
   const row = screen.getByRole('row', { name: /Marketplace tyre/ });
   assert.ok(within(row).getByText(/1 sale remaining/));
@@ -878,6 +886,21 @@ test('a live sales allowance permits zero while requiring a confirmed policy cha
     true,
   );
   fireEvent.click(within(dialog).getByRole('button', { name: 'Change stock policy' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Open Inventory' }));
+  assert.deepEqual(destination, {
+    accountId: 'seller-a',
+    companyId: 'company-a',
+    listingId: 'inventory-1',
+    sku: item.sku,
+    location: 'warehouse-1',
+  });
+  await waitFor(() =>
+    assert.equal(
+      within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Confirm automatic policy' })
+        .disabled,
+      false,
+    ),
+  );
   assert.equal(policyRequest, undefined);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm automatic policy' }));
   await waitFor(() =>
@@ -940,8 +963,9 @@ test('uncertain writes require readback instead of a second Apply and preserve t
 for (const [finality, calculated] of [
   ['completed', 4],
   ['not-sent', 3],
+  ['completed', null],
 ] as const) {
-  test(`a settled ${finality} stock request requires a fresh review and explicit approval of ${calculated}`, async (t) => {
+  test(`a settled ${finality} stock request requires a fresh review to ${calculated === null ? 'accept standalone stock' : 'approve ' + calculated}`, async (t) => {
     const item = listing();
     const input: MarketplaceApplyInput = {
       accountId: item.accountId,
@@ -960,7 +984,7 @@ for (const [finality, calculated] of [
         ...input,
         edit: {
           kind: 'stock',
-          quantity: calculated,
+          quantity: calculated ?? 4,
           locationId: 'warehouse-1',
           automation: 'once',
         },
@@ -982,7 +1006,7 @@ for (const [finality, calculated] of [
           return response({
             ...page(item),
             changes: approvals
-              ? calculated === 4
+              ? calculated !== 3
                 ? [recovered]
                 : [replacement, recovered]
               : [original],
@@ -1009,7 +1033,7 @@ for (const [finality, calculated] of [
           reviewId: 'fresh-review',
         });
         approvals++;
-        return response({ listing: item, change: calculated === 4 ? recovered : replacement });
+        return response({ listing: item, change: calculated !== 3 ? recovered : replacement });
       },
     );
     render(<MarketplacesScreen mode="live" onOpenInventory={() => {}} />);
@@ -1024,20 +1048,25 @@ for (const [finality, calculated] of [
     fireEvent.click(screen.getByRole('button', { name: 'Review current stock' }));
     const dialog = screen.getByRole('dialog', { name: 'Review current stock' });
     const approval = await within(dialog).findByRole('button', {
-      name: calculated === 4 ? 'Approve and keep 4' : 'Approve and send 3',
+      name:
+        calculated === null
+          ? 'Accept current stock of 4'
+          : calculated === 4
+            ? 'Approve and keep 4'
+            : 'Approve and send 3',
     });
     assert.equal(
       within(dialog).getByText('Current Flipkart stock').nextElementSibling?.textContent,
       '4',
     );
     assert.equal(
-      within(dialog).getByText('Calculated listing stock').nextElementSibling?.textContent,
-      String(calculated),
+      within(dialog).queryByText('Calculated listing stock')?.nextElementSibling?.textContent,
+      calculated === null ? undefined : String(calculated),
     );
     assert.equal(reviews, 1);
     assert.equal(approvals, 0);
     fireEvent.click(approval);
-    await within(dialog).findByText(calculated === 4 ? 'Current stock confirmed' : 'Stock updated');
+    await within(dialog).findByText(calculated !== 3 ? 'Current stock confirmed' : 'Stock updated');
     assert.equal(approvals, 1);
     await waitFor(() => assert.ok(readsAfterApproval));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));

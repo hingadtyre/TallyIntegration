@@ -113,17 +113,14 @@ test('split shipments require their own verified invoice for automatic allocatio
   );
   assert.equal(partial.rows[0].billedQuantity, 1);
   assert.equal(partial.rows[0].remainingBaseUnits, 1);
-  assert.equal(partial.stock[0].unmatchedUnits, 1);
   const complete = f.match([f.order], f.bills);
   assert.equal(complete.rows[0].status, 'matched');
   assert.equal(complete.rows[0].bill, null);
   assert.equal(complete.rows[0].billedQuantity, 2);
-  assert.equal(complete.stock[0].unmatchedUnits, 0);
   const duplicate = { ...f.bills[0], externalId: 'collision' };
   const disputed = f.match([f.order], [...f.bills, duplicate]);
   assert.equal(disputed.rows[0].status, 'review');
   assert.equal(disputed.rows[0].shipments?.[0].bill, null);
-  assert.equal(disputed.stock[0].unmatchedUnits, null);
 });
 
 test('seller can confirm separate vouchers that carry only a common order reference, then recheck or release one', () => {
@@ -132,7 +129,6 @@ test('seller can confirm separate vouchers that carry only a common order refere
   const first = f.match([f.order], f.bills);
   assert.equal(first.rows[0].billedQuantity, 0);
   assert.equal(first.rows[0].canFindBill, true);
-  assert.equal(first.stock[0].unmatchedUnits, null);
   assert.equal(f.findPart(f.bills[0]).link, undefined);
   for (const [index, bill] of f.bills.entries()) {
     const result = f.findPart(bill, f.shipments[index].shipmentId);
@@ -328,7 +324,6 @@ test('a voucher naming only a split shipment leaves an unrelated sale unbilled',
   const result = f.match([single, f.order], [f.bills[0]]);
   assert.equal(result.rows.find((r) => r.orderItemId === single.orderItemId)?.status, 'unmatched');
   assert.equal(result.rows.find((r) => r.orderItemId === f.order.orderItemId)?.billedQuantity, 1);
-  assert.equal(result.stock[0].unmatchedUnits, 2);
 });
 
 test('only the configured field and an exact, freshly verified shipment invoice can assign a partial voucher', () => {
@@ -424,25 +419,13 @@ test('a recorded single shipment with a different identity cannot authorize a co
   assert.equal(checked.voucherMatches[0]?.link, undefined);
 });
 
-test('stock preview deducts an unbilled order across purchases and releases it after matching the bill', () => {
+test('matching needs a marketplace order and the mapped quantity on a bill', () => {
   const f = fixture();
-  const preview = (bills: TallySalesBill[]) => {
-    const result = f.match([f.order], bills);
-    const { physical, unmatchedUnits, previewAvailable } = result.stock[0];
-    return [result.rows[0].status, physical, unmatchedUnits, previewAvailable];
-  };
-  assert.deepEqual(preview([]), ['unmatched', 4, 1, 3]);
-  f.stock.physical = 6;
-  assert.deepEqual(preview([]), ['unmatched', 6, 1, 5]);
-  f.stock.physical = 5;
-  assert.deepEqual(preview([f.bill]), ['matched', 5, 0, 5]);
-  assert.equal(
-    f.match([], [f.bill]).rows.length,
-    0,
-    'a Tally bill alone cannot establish an order',
-  );
+  assert.equal(f.match([f.order], []).rows[0].status, 'unmatched');
+  assert.equal(f.match([], [f.bill]).rows.length, 0);
+  assert.equal(f.match().rows[0].status, 'matched');
   f.state.listings[0].packSize = 2;
-  assert.deepEqual(preview([f.bill]), ['review', 5, 2, 3]);
+  assert.equal(f.match().rows[0].status, 'review');
 });
 
 test('a second voucher referencing the same sale with a conflicting stock deduction requires reconciliation', () => {
@@ -490,21 +473,6 @@ test('exact fields and delimited narration distinguish similar references and mi
     f.bill.narration = narration;
     assert.equal(f.match().rows[0].status, status, narration);
   }
-});
-
-test('the seller-period stock preview shows keep-back and unbilled units as separate deductions', () => {
-  const f = fixture();
-  f.stock.physical = 8;
-  f.stock.keepBackUnits = 2;
-  const unbilled = f.match([f.order], []).stock[0];
-  assert.deepEqual(
-    [unbilled.physical, unbilled.keepBackUnits, unbilled.unmatchedUnits, unbilled.previewAvailable],
-    [8, 2, 1, 5],
-  );
-  f.stock.keepBackUnits = 10;
-  assert.equal(f.match().stock[0].previewAvailable, 0);
-  f.stock.physical = null;
-  assert.equal(f.match().stock[0].previewAvailable, null);
 });
 
 test('wrong seller, listing identity, location, company, item, unit, quantity or earlier voucher cannot settle an order', () => {
@@ -566,17 +534,14 @@ test('manual choices preserve identical candidates until the seller confirms and
   }
 });
 
-test('unverified sale eligibility and unknown pack conversions cannot imply a known stock estimate', () => {
+test('unverified sale eligibility and unknown pack conversions prevent bill matching', () => {
   const f = fixture();
   const report = f.match([{ ...f.order, eligibilityUnverified: true }]);
   assert.equal(report.rows[0].status, 'review');
   assert.deepEqual(report.rows[0].candidates, []);
-  assert.equal(report.stock[0].unmatchedUnits, null);
-  assert.equal(report.stock[0].previewAvailable, null);
   f.state.listings[0].verified = false;
   const unknownPack = f.match();
   assert.equal(unknownPack.rows[0].status, 'unmapped');
-  assert.equal(unknownPack.stock[0].previewAvailable, null);
 });
 
 test('duplicate reference claimants and shared ledgers require human attribution', () => {
@@ -615,7 +580,6 @@ test('a retained sibling can contest the preview voucher without contributing an
     contested.rows.map((row) => [row.orderItemId, row.status, row.bill]),
     [[f.order.orderItemId, 'review', null]],
   );
-  assert.equal(contested.stock[0].unmatchedUnits, 1);
   assert.equal(preview({ ...sibling, stockDisposition: 'cancelled' }).rows[0].status, 'matched');
   assert.equal(preview(sibling, 'another-seller').rows[0].status, 'matched');
   assert.equal(preview(f.order).rows[0].status, 'matched');
@@ -662,7 +626,6 @@ test('a retained order with an unverified invoice can contest an otherwise match
     blocked.rows.map((row) => [row.status, row.bill, row.candidates]),
     [['review', null, []]],
   );
-  assert.equal(blocked.stock[0].unmatchedUnits, 1);
   const valid = preview({ ...sibling, quantity: 2 });
   assert.equal(valid.rows[0].bill?.id, f.bill.externalId);
   f.saved.links.push(valid.links.get(f.order.orderItemId)!.get(f.bill.externalId)!);
@@ -695,11 +658,9 @@ test('a shared order reference on two lines for the same stock item cannot ident
   assert.equal(partial.rows[0].status, 'review');
   assert.equal(partial.rows[0].bill, null);
   assert.ok(partial.rows.every((row) => row.status !== 'matched'));
-  assert.equal(partial.stock[0].unmatchedUnits, 3);
   const consolidated = { ...f.bill, lines: [{ ...f.bill.lines[0], quantity: 3 }] };
   const aggregate = f.match(orders, [consolidated]);
   assert.ok(aggregate.rows.every((row) => row.status !== 'matched'));
-  assert.equal(aggregate.stock[0].unmatchedUnits, 3);
 });
 
 test('a manual confirmation across a missing marketplace invoice number needs review after its configured Tally reference changes', () => {
@@ -715,7 +676,6 @@ test('a manual confirmation across a missing marketplace invoice number needs re
   const changed = f.match();
   assert.equal(changed.rows[0].status, 'review');
   assert.equal(changed.rows[0].bill, null);
-  assert.equal(changed.stock[0].unmatchedUnits, 1);
 });
 
 test('an exact voucher-number lookup leaves ordinary matches alone and verifies a saved exception on later reads', () => {
@@ -735,15 +695,12 @@ test('an exact voucher-number lookup leaves ordinary matches alone and verifies 
   const saved = storeReviewedBillLink(chosen.link, 'first');
   f.saved.links.push(saved);
   assert.equal(f.match().rows[0].status, 'matched');
-  assert.equal(f.match().stock[0].unmatchedUnits, 0);
   assert.equal(f.match().rows[0].manualBillId, f.bill.externalId);
   f.state.listings[0].verified = false;
   assert.equal(f.match().rows[0].status, 'review');
-  assert.equal(f.match().stock[0].previewAvailable, null);
   f.state.listings[0].verified = true;
   f.bill.reference = 'FK-123';
   assert.equal(f.match().rows[0].status, 'review');
-  assert.equal(f.match().stock[0].unmatchedUnits, 1);
   f.bill.reference = 'FK-132';
   f.bill.lines.push({ itemExternalId: 'another-item', unit: 'ea', quantity: 2 });
   assert.equal(f.match().rows[0].status, 'review');
@@ -775,7 +732,6 @@ test('a competing order claim prevents a voucher-number exception and invalidate
     contested.rows.map((row) => row.status),
     ['review', 'review'],
   );
-  assert.equal(contested.stock[0].unmatchedUnits, 2);
   const extra = { ...f.bill, externalId: 'another-bill', reference: f.order.orderId };
   assert.equal(f.match([f.order], [f.bill, extra]).rows[0].status, 'review');
   assert.equal(f.find(f.bill.number, [], [f.bill], [extra]).rows[0].status, 'review');
@@ -934,7 +890,6 @@ test('a shipped order with missing courier-return status can match a unique invo
   const result = f.match();
   assert.equal(result.rows[0].bill?.id, f.bill.externalId);
   assert.equal(result.rows[0].courierReturnUnreported, true);
-  assert.equal(result.stock[0].unmatchedUnits, 0);
   assert.equal(f.match([{ ...f.order, invoiceLookup: 'failed' }]).rows[0].bill, null);
   assert.equal(f.match([{ ...f.order, invoiceNumber: null }]).rows[0].bill, null);
   assert.equal(

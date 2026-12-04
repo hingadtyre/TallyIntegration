@@ -158,6 +158,8 @@ export function ItemRows({
         .sort(compareListingRows)
         .map((listing) => (
           <tr
+            id={'inventory-listing-' + listing.id}
+            tabIndex={-1}
             hidden={collapsed || !visibleListings.has(listing.id)}
             className={`listing-row ${selected.includes(listing.id) ? 'row-selected' : ''}`}
             key={listing.id}

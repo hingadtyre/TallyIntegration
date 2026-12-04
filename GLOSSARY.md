@@ -127,7 +127,7 @@ Evidence that a Flipkart order item was billed through the selected Tally compan
 The units of a **Tally stock item** committed to a verified order while its stock deduction is outstanding. Releasing the reservation removes that commitment from shared availability and leaves the recorded Tally balance untouched.
 
 **Stock recovery review**:
-A seller’s comparison of the current marketplace quantity with the newly calculated available stock after an earlier update had an uncertain outcome. Recovery requires evidence that the earlier request can no longer change stock.
+A seller’s review of a stock update whose requested quantity could not be confirmed. After the earlier request is known to have finished or never been sent, the seller can approve a fresh calculation for a mapped destination or accept the observed stock for an eligible direct, unmapped edit.
 
 **Direct stock update**:
 A seller instruction in Marketplaces to set the stock quantity for a specified listing and seller location. For a Tally-mapped location this includes an automation pause under its existing stock policy.

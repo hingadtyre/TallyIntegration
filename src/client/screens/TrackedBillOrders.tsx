@@ -426,7 +426,7 @@ function TrackedOrderRow({
         <strong>
           {match
             ? 'Billed'
-            : order.status !== 'review' &&
+            : (order.status === 'reserved' || order.status === 'unmatched') &&
                 order.billedQuantity &&
                 order.billedQuantity < (order.quantity ?? 0)
               ? 'Partially billed'

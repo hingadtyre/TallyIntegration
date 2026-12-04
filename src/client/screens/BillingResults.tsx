@@ -23,7 +23,7 @@ interface Actions {
   onFindBill?: (row: BillingRow, trigger: HTMLButtonElement) => void;
 }
 
-type ResultsProps = { trackingFrom?: string } & (
+type ResultsProps = { trackingFrom?: string; onOpenInventory?: () => void } & (
   | { tracking: TrackedBillScope; busy: boolean }
   | (Actions & { report: BillingReport | null; tracking?: TrackedBillScope })
 );
@@ -46,8 +46,9 @@ export function BillingResults(props: ResultsProps) {
 function BillingPreview({
   report,
   trackingFrom,
+  onOpenInventory,
   ...actions
-}: Actions & { report: BillingReport; trackingFrom?: string }) {
+}: Actions & { report: BillingReport; trackingFrom?: string; onOpenInventory?: () => void }) {
   const [filter, setFilter] = useState<'all' | 'unresolved' | 'billed'>('all');
   const unresolved = report.rows.filter((row) => row.status !== 'matched');
   const rows = filter === 'unresolved' ? unresolved : report.rows;
@@ -79,6 +80,11 @@ function BillingPreview({
               </>
             )}
           </div>
+          {onOpenInventory && (
+            <button className="text-button" onClick={onOpenInventory} disabled={actions.busy}>
+              View stock in Inventory
+            </button>
+          )}
         </div>
         <div className="billing-filters">
           {filter !== 'billed' && (
@@ -141,53 +147,6 @@ function BillingPreview({
           </>
         )}
       </section>
-      {report.stock.length > 0 && (
-        <section className="panel billing-results">
-          <div className="panel-heading">
-            <div>
-              <h2>Available stock preview</h2>
-              <p>
-                This preview subtracts the units kept back for each item and its unbilled orders for
-                the selected seller and period. Automatic updates check all covered sellers from the
-                company’s tracking start date.
-              </p>
-            </div>
-          </div>
-          <div className="table-scroll">
-            <table className="billing-table" aria-label="Available stock preview">
-              <thead>
-                <tr>
-                  <th>Tally item</th>
-                  <th>Physical stock</th>
-                  <th>Keep back from marketplaces</th>
-                  <th>Units without a matched bill</th>
-                  <th>Preview available</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.stock.map((item, index) => (
-                  <tr key={index}>
-                    <td>
-                      {item.name}
-                      <small>{item.unit}</small>
-                    </td>
-                    <td data-label="Physical stock">{item.physical ?? 'Unknown'}</td>
-                    <td data-label="Keep back from marketplaces">
-                      {item.keepBackUnits ?? 'Review in Inventory'}
-                    </td>
-                    <td data-label="Units without a matched bill">
-                      {item.unmatchedUnits ?? 'Unknown'}
-                    </td>
-                    <td data-label="Preview available">
-                      <strong>{item.previewAvailable ?? 'Unknown'}</strong>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
     </>
   );
 }

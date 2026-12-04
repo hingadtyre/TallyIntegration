@@ -64,16 +64,6 @@ const report: BillingReport = {
   checkedAt: '2026-11-20T07:00:00Z',
   rule,
   rows: [item],
-  stock: [
-    {
-      name: 'Sample tyre',
-      unit: 'tyres',
-      physical: 6,
-      keepBackUnits: 0,
-      unmatchedUnits: 2,
-      previewAvailable: 4,
-    },
-  ],
 };
 
 const billLookup: BillLookup = {
@@ -953,7 +943,9 @@ test('the preview shows the listing and Tally quantities in their own units', ()
 
 test('seller selects their ledger, previews, confirms setup, and explicitly matches or releases a bill', async (t) => {
   const state = initialState('demo', 'unused');
-  const scope = { companyId: state.companies[0].id, accountId: state.accounts[0].id };
+  const seller = { ...state.accounts[0], id: 'seller-b', name: 'Second shop' };
+  state.accounts.push(seller);
+  const scope = { companyId: state.companies[1].id, accountId: seller.id };
   const commands: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const path = String(input);
@@ -1014,6 +1006,11 @@ test('seller selects their ledger, previews, confirms setup, and explicitly matc
     }
   });
   render(<App />);
+  fireEvent.change(await screen.findByLabelText('Tally company'), {
+    target: { value: scope.companyId },
+  });
+  fireEvent.click(screen.getByRole('combobox', { name: 'Seller account' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + seller.name }));
   await screen.findByRole('heading', { name: 'Inventory' });
   assert.deepEqual(commands, []);
   await act(async () => {
@@ -1069,6 +1066,13 @@ test('seller selects their ledger, previews, confirms setup, and explicitly matc
     '/api/billing/match',
     '/api/billing/unmatch',
   ]);
+  fireEvent.click(screen.getByRole('button', { name: 'View stock in Inventory' }));
+  await screen.findByRole('heading', { name: 'Inventory', level: 1 });
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Tally company').value, scope.companyId);
+  assert.equal(
+    screen.getByRole<HTMLInputElement>('combobox', { name: 'Seller account' }).value,
+    seller.name,
+  );
 });
 
 test('editing a saved ledger restores dismissed searches and accepts a keyboard choice before preview', async (t) => {
@@ -1528,7 +1532,7 @@ test('company stock tracking starts only after the seller confirms the chosen In
           checkedThrough: null,
         });
       case '/api/billing/preview':
-        return response({ ...report, period: 'tracking', rows: [], stock: [] });
+        return response({ ...report, period: 'tracking', rows: [] });
       case '/api/billing/tracked-page':
         return savedPage({ orders: [], billed: [] });
       default:
@@ -1777,7 +1781,8 @@ test('changing the company date refreshes tracked orders; the short preview runs
   await waitFor(() => assert.equal(preview.disabled, false));
   fireEvent.click(preview);
   await screen.findByText('PREVIEW-ORDER');
-  assert.ok(screen.getByRole('table', { name: 'Available stock preview' }));
+  assert.equal(screen.queryByRole('table', { name: 'Available stock preview' }), null);
+  assert.ok(screen.getByRole('button', { name: 'View stock in Inventory' }));
   fireEvent.click(screen.getByRole('button', { name: 'Back to tracked orders' }));
   await screen.findByText('CURRENT-ORDER');
   assert.equal(screen.queryByText('PREVIEW-ORDER'), null);
@@ -1808,7 +1813,7 @@ test('maps a listing once and checks tracked orders outside the current billing 
     commands.push(path);
     switch (path) {
       case '/api/billing/workspace':
-        return response({ rule, report: { ...report, rows: [], stock: [] } });
+        return response({ rule, report: { ...report, rows: [] } });
       case '/api/billing/coverage':
         return response({ current: true, from: report.from });
       case '/api/billing/pending':
@@ -1858,7 +1863,7 @@ test('maps a listing once and checks tracked orders outside the current billing 
           ],
         });
       case '/api/billing/preview':
-        return response({ ...report, previewId: 'updated', rows: [], stock: [] });
+        return response({ ...report, previewId: 'updated', rows: [] });
       default:
         throw new Error('Unexpected request ' + path);
     }

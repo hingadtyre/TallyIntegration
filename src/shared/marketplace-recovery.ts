@@ -4,5 +4,6 @@ export interface MarketplaceStockRecoveryReview {
   sku: string;
   locationId: string;
   observed: number;
-  quantity: number;
+  /** Null when the seller can only accept the observed standalone marketplace stock. */
+  quantity: number | null;
 }

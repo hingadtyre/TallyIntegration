@@ -4,8 +4,7 @@ import type {
   FlipkartBillingOrder,
   FlipkartBillingShipment,
 } from '../adapters/flipkart-billing.js';
-import type { TallySalesBill, TallyStockItem } from '../adapters/tally.js';
-import { availableForMarketplaces } from '../domain/stock-policy.js';
+import type { TallySalesBill } from '../adapters/tally.js';
 import {
   billingMarketplaceStatus,
   hasUnverifiedCourierReturn,
@@ -14,17 +13,11 @@ import {
   isVerifiedReturn,
   isVerifiedSale,
 } from '../shared/stock-coverage.js';
-import type {
-  BillCandidate,
-  BillingReport,
-  BillingRow,
-  BillingRule,
-} from '../shared/billing-contracts.js';
+import type { BillCandidate, BillingRow, BillingRule } from '../shared/billing-contracts.js';
 import type { Listing, Snapshot, StockItem } from '../shared/contracts.js';
 import type { MarketplaceListing } from '../shared/marketplace-contracts.js';
 import type { BillingData, BillingLink } from './storage/billing-records.js';
 import { hasConfirmedPickup } from './marketplace-catalog.js';
-import { hasCurrentTallyObservation } from './validation.js';
 
 export interface BillingScope {
   companyId: string;
@@ -33,7 +26,6 @@ export interface BillingScope {
 export interface BillingEvidence {
   orders: FlipkartBillingOrder[];
   bills: TallySalesBill[];
-  balances?: TallyStockItem[];
   /** Company-wide evidence, including order status retained across provider reads. */
   knownOrders?: ReadonlyArray<{ accountId: string; order: FlipkartBillingOrder }>;
   /** Vouchers from participating sellers, used only to detect competing claims. */
@@ -207,6 +199,16 @@ export function isWholeOrderBillEligible(order: FlipkartBillingOrder): boolean {
       order.shipments.some((part) => part.eligibilityUnverified || part.stockDisposition)) &&
     order.shipments.every((part) => isBillEligible(shipmentOrder(order, part)))
   );
+}
+
+/** A forward sale can identify a listing for billing while stock eligibility is still unknown. */
+export function canMapOrderForBilling(order: FlipkartBillingOrder): boolean {
+  const forwardSale = (sale: FlipkartBillingOrder) =>
+    isVerifiedSale(sale) || hasUnverifiedCourierReturn(sale);
+  return order.shipments
+    ? isWholeOrderBillEligible(order) &&
+        order.shipments.every((part) => forwardSale(shipmentOrder(order, part)))
+    : forwardSale(order);
 }
 
 function conflictingBillStatus(current: FlipkartBillingOrder, observed: FlipkartBillingOrder) {
@@ -478,7 +480,6 @@ export function matchBills(
   lookup?: { orderItemId: string; billNumber: string; shipmentId?: string },
 ): {
   rows: BillingRow[];
-  stock: BillingReport['stock'];
   links: Map<string, Map<string, BillingLink>>;
   voucherMatches: VoucherMatch[];
   unverifiedBillItems: Set<string>;
@@ -495,7 +496,6 @@ export function matchBills(
   const groupSizes = new Map<string, number>();
   const expectedDeductions = new Set<string>();
   const differentDeductions = new Map<string, Set<string>>();
-  const stockItems = new Map<string, { item: Snapshot['items'][number]; rows: BillingRow[] }>();
   const sharedLedger = saved.rules.some(
     (r) =>
       r.companyId === scope.companyId &&
@@ -665,11 +665,6 @@ export function matchBills(
       voucherOrders.push({ order, row, item, mapping, inspectMatchingBill });
     }
     if (!item) continue;
-    if (requestedOrders.has(order.orderItemId)) {
-      const group = stockItems.get(item.id) ?? { item, rows: [] };
-      group.rows.push(row);
-      stockItems.set(item.id, group);
-    }
     const recorded = retained.get(order.orderItemId);
     if (order.shipments?.length) row.baseUnits = mappedUnits(order, mapping);
     if (
@@ -1255,42 +1250,11 @@ export function matchBills(
       reconcileShipmentBills(target, prior, shipmentAssignments);
     }
   }
-  const company = state.companies.find((c) => c.id === scope.companyId);
-  const stock = [...stockItems.values()].map(({ item, rows: itemRows }) => {
-    const total = itemRows.reduce((sum, row) => {
-      if (row.shipments) return sum + (row.remainingBaseUnits ?? NaN);
-      if (row.status === 'matched') return sum;
-      const order = requestedOrders.get(row.orderItemId)!;
-      if (isVerifiedCancellation(order)) return sum;
-      if (hasUnverifiedCourierReturn(order) && !isVerifiedSale(order)) return NaN;
-      return sum + (row.baseUnits ?? NaN);
-    }, 0);
-    const unmatchedUnits = Number.isSafeInteger(total) ? total : null;
-    const fresh = hasCurrentTallyObservation(state, company, item.observedAt);
-    const physical = evidence.balances
-      ? (evidence.balances.find((i) => i.externalId === item.externalId && i.unit === item.unit)
-          ?.physical ?? null)
-      : fresh
-        ? item.physical
-        : null;
-    return {
-      name: item.name,
-      unit: item.unit,
-      physical,
-      unmatchedUnits,
-      keepBackUnits: item.keepBackPreviousUnit === undefined ? item.keepBackUnits : null,
-      previewAvailable:
-        physical === null || unmatchedUnits === null || item.keepBackPreviousUnit !== undefined
-          ? null
-          : availableForMarketplaces(physical, unmatchedUnits, item.keepBackUnits),
-    };
-  });
   return {
     rows: rows
       .filter((row) => requestedOrders.has(row.orderItemId))
       .map((row) => (row.status === 'matched' ? { ...row, canFindBill: false } : row))
       .sort((a, b) => a.orderItemId.localeCompare(b.orderItemId)),
-    stock: stock.sort((a, b) => a.name.localeCompare(b.name)),
     links: new Map([...links].filter(([orderItemId]) => requestedOrders.has(orderItemId))),
     voucherMatches,
     unverifiedBillItems,

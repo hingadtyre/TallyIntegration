@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import type { AutomationPreview } from '../../shared/automation.js';
 import type {
   CalculationRow,
+  InventoryDraftAction,
   Listing,
   Review,
   Snapshot,
@@ -27,6 +28,7 @@ import { CalculationFeedback } from './CalculationFeedback.js';
 
 interface InventoryScreenProps {
   initialReview?: Review | null;
+  initialListing?: { listingId: string; sku: string } | null;
   openingCheck: { pending?: boolean; error?: string; startedAt?: string };
   active: boolean;
   state: Snapshot;
@@ -43,6 +45,7 @@ const sellerPickerId = 'inventory-seller-account';
 /** App keys this screen by company and seller so pending reviews stay in their original scope. */
 export function InventoryScreen({
   initialReview,
+  initialListing,
   openingCheck,
   active,
   state,
@@ -55,7 +58,16 @@ export function InventoryScreen({
 }: InventoryScreenProps) {
   const { busy, mutate } = workspace;
   const tableRef = useRef<HTMLTableElement>(null);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialListing?.sku ?? '');
+  const pendingFocus = useRef(initialListing?.listingId);
+  useEffect(() => {
+    if (!active || !pendingFocus.current) return;
+    const row = document.getElementById('inventory-listing-' + pendingFocus.current);
+    if (row) {
+      row.focus();
+      pendingFocus.current = undefined;
+    }
+  }, [active, state.listings]);
   const [view, setView] = useState<StockView>('all');
   const [brand, setBrand] = useState('');
   const [pack, setPack] = useState('');
@@ -77,7 +89,7 @@ export function InventoryScreen({
   const [historyListing, setHistoryListing] = useState<Listing | null>(null);
   const [lastCalculation, setLastCalculation] = useState<{
     scope: string;
-    action: 'calculate' | 'resume';
+    action: InventoryDraftAction;
     rows: CalculationRow[];
   } | null>(null);
 
@@ -257,7 +269,7 @@ export function InventoryScreen({
   }
   async function calculate(
     listingIds: string[],
-    action: 'calculate' | 'resume',
+    action: InventoryDraftAction,
     listingVersion?: number,
   ) {
     setLastCalculation(null);
@@ -689,15 +701,7 @@ export function InventoryScreen({
             <button
               className="button secondary compact"
               disabled={!!busy || !scope.length || dirtyListings.length > 0}
-              onClick={async () => {
-                const result = await mutate(
-                  '/zero',
-                  { companyId, listingIds: scope },
-                  'Preparing zero stock',
-                  'Zero-stock drafts saved. Review and publish to pause Tally sync for these locations.',
-                );
-                if (result.ok) setLastCalculation(null);
-              }}
+              onClick={() => void calculate(scope, 'zero')}
             >
               <span className="zero-symbol">0</span>Set to zero
             </button>

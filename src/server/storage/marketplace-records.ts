@@ -134,13 +134,24 @@ function listing(value: unknown, field: string): MarketplaceListing {
 function edit(value: unknown, field: string): MarketplaceEdit {
   const row = record(value, field);
   const kind = choice(row.kind, ['stock', 'price'], `${field}.kind`);
-  if (kind === 'stock')
+  if (kind === 'stock') {
+    const mapping = row.inventoryMapping;
+    if (mapping === null && row.automation !== 'once')
+      throw new InvalidStoredState(field, 'standalone stock cannot pause a Tally mapping');
+    const saved = mapping == null ? null : record(mapping, `${field}.inventoryMapping`);
     return {
       kind,
       locationId: text(row.locationId, `${field}.locationId`),
       quantity: number(row.quantity, `${field}.quantity`, true),
       automation: choice(row.automation, ['once', 'pause'], `${field}.automation`),
+      ...(mapping !== undefined && {
+        inventoryMapping: saved && {
+          listingId: text(saved.listingId, `${field}.inventoryMapping.listingId`),
+          companyId: text(saved.companyId, `${field}.inventoryMapping.companyId`),
+        },
+      }),
     };
+  }
   return {
     kind,
     field: choice(row.field, ['mrp', 'sellingPrice'], `${field}.field`),

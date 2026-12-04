@@ -80,8 +80,14 @@ type StockEdit = { kind: 'stock'; locationId: string; quantity: number };
 type PriceEdit = { kind: 'price'; field: 'mrp' | 'sellingPrice'; value: number };
 type StockEditAutomation = 'once' | 'pause';
 
-/** History records the effect on Tally sync that the server actually applied. */
-export type MarketplaceEdit = (StockEdit & { automation: StockEditAutomation }) | PriceEdit;
+/** History captures the mapping at submission. Null identifies a standalone direct edit.
+ * Older attempts may have no recorded mapping evidence. Clients cannot supply this field. */
+export type MarketplaceEdit =
+  | (StockEdit & {
+      automation: StockEditAutomation;
+      inventoryMapping?: { listingId: string; companyId: string } | null;
+    })
+  | PriceEdit;
 
 export interface MarketplaceApplyInput {
   accountId: string;

@@ -1,4 +1,7 @@
-import { marketplaceEditLimits } from '../shared/marketplace-contracts.js';
+import {
+  isKnownMarketplaceLocationStatus,
+  marketplaceEditLimits,
+} from '../shared/marketplace-contracts.js';
 import { randomUUID } from 'node:crypto';
 import type { MarketplaceStockRecoveryReview } from '../shared/marketplace-recovery.js';
 import type { MarketplaceListing } from '../shared/marketplace-contracts.js';
@@ -20,7 +23,7 @@ type Availability = (
 type ReviewObservation = {
   listing: MarketplaceListing;
   observed: number;
-  quantity: number;
+  quantity: number | null;
   locationId: string;
   version: string;
   verify: () => void;
@@ -50,6 +53,24 @@ export class MarketplaceStockRecovery {
       (row) =>
         row.accountId === accountId && row.sku === listing.sku && row.location === edit.locationId,
     );
+    const version = [
+      old.id,
+      old.stockRequestFinality,
+      old.updatedAt,
+      listing.id,
+      listing.version,
+      listing.productId,
+      listing.sellerId,
+      edit.locationId,
+    ];
+    if (edit.inventoryMapping === null && !matches.some((row) => row.itemId !== null)) {
+      return {
+        state,
+        listing,
+        locationId: edit.locationId,
+        version: JSON.stringify([...version, 'standalone']),
+      };
+    }
     if (matches.length !== 1 || !matches[0].itemId)
       throw new InputError(
         'Verify the Tally stock mapping for this listing and location in Inventory before recovery.',
@@ -62,14 +83,8 @@ export class MarketplaceStockRecovery {
         'Confirm which Tally company supplies this listing before recovery.',
         409,
       );
-    const version = JSON.stringify([
-      old.id,
-      old.stockRequestFinality,
-      old.updatedAt,
-      listing.id,
-      listing.version,
-      listing.productId,
-      listing.sellerId,
+    const mappingVersion = JSON.stringify([
+      ...version,
       mapping.id,
       mapping.version,
       mapping.itemId,
@@ -82,7 +97,7 @@ export class MarketplaceStockRecovery {
       item.companyId,
       item.version,
     ]);
-    return { state, listing, mapping, item, version, locationId: edit.locationId };
+    return { state, listing, mapping, item, version: mappingVersion, locationId: edit.locationId };
   }
 
   private async observe(
@@ -93,12 +108,33 @@ export class MarketplaceStockRecovery {
   ): Promise<ReviewObservation> {
     verifySeller();
     const input = this.inputs(accountId, changeId);
-    const evidence = await this.available(input.item.companyId, input.item.id);
+    let quantity: number | null = null;
+    let verifyStock: (() => void) | undefined;
+    if (input.item && input.mapping) {
+      const evidence = await this.available(input.item.companyId, input.item.id);
+      quantity = desiredStock(input.state, input.mapping, 'current', evidence.available);
+      if (
+        !Number.isSafeInteger(quantity) ||
+        quantity < 0 ||
+        quantity > marketplaceEditLimits.stock.max
+      )
+        throw new InputError('The calculated quantity is outside the allowed stock range.', 409);
+      if (input.state.mode === 'live' && input.mapping.policy === 'limited' && quantity > 0)
+        throw new InputError(
+          'Positive stock under Limited sales requires verified allowance accounting.',
+          409,
+        );
+      verifyStock = evidence.verify;
+    }
     const current =
       token === null
         ? { ...input.listing, observedAt: new Date().toISOString() }
         : await this.client.getListing(token, input.listing, { requireCurrentStatus: true });
-    if (!sameListingIdentity(input.listing, current) || current.status !== 'ACTIVE')
+    if (
+      !current.observedAt ||
+      !sameListingIdentity(input.listing, current) ||
+      (input.mapping && current.status !== 'ACTIVE')
+    )
       throw new InputError(
         'The original active listing could not be verified. Refresh the seller account.',
         409,
@@ -106,31 +142,21 @@ export class MarketplaceStockRecovery {
     const destination = current.locations.filter((loc) => loc.id === input.locationId);
     if (
       destination.length !== 1 ||
-      destination[0].status !== 'ENABLED' ||
+      (input.mapping
+        ? destination[0].status !== 'ENABLED'
+        : !isKnownMarketplaceLocationStatus(destination[0].status)) ||
       destination[0].quantity === null
     )
       throw new InputError(
-        'The marketplace must verify the enabled stock location and its current quantity before recovery.',
+        'The marketplace must verify the stock location, its status and its current quantity before recovery.',
         409,
       );
-    if (input.mapping.packSource === 'packages' && current.packageCount !== input.mapping.packSize)
+    if (input.mapping?.packSource === 'packages' && current.packageCount !== input.mapping.packSize)
       throw new InputError('The current reported package count needs review in Inventory.', 409);
     const observed = destination[0].quantity;
-    const quantity = desiredStock(input.state, input.mapping, 'current', evidence.available);
-    if (
-      !Number.isSafeInteger(quantity) ||
-      quantity < 0 ||
-      quantity > marketplaceEditLimits.stock.max
-    )
-      throw new InputError('The calculated quantity is outside the allowed stock range.', 409);
-    if (input.state.mode === 'live' && input.mapping.policy === 'limited' && quantity > 0)
-      throw new InputError(
-        'Positive stock under Limited sales requires verified allowance accounting.',
-        409,
-      );
     const verify = () => {
       verifySeller();
-      evidence.verify();
+      verifyStock?.();
       if (this.inputs(accountId, changeId).version !== input.version)
         throw new InputError(
           'The stock setup or listing changed during recovery. Review the current stock again.',
@@ -143,7 +169,13 @@ export class MarketplaceStockRecovery {
       observed,
       quantity,
       locationId: input.locationId,
-      version: JSON.stringify([input.version, observed, quantity]),
+      version: JSON.stringify([
+        input.version,
+        current.status,
+        destination[0].status,
+        observed,
+        quantity,
+      ]),
       verify,
     };
   }

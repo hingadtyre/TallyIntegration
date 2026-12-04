@@ -32,6 +32,7 @@ function fixture(
   t: TestContext,
   initiallyMapped = true,
   mode: 'tracked' | 'verify deductions' | 'initial setup' = 'tracked',
+  reference: OrderReference = 'orderId',
 ) {
   const { store, service } = serverFixture(t, 'live');
   const companyId = 'tally:local',
@@ -95,7 +96,7 @@ function fixture(
         ledgerId: 'ledger',
         ledgerName: 'Ledger',
         field: 'reference',
-        reference: 'orderId',
+        reference,
       }),
     );
   const calls: { group: BillingFulfilment; from: string; to: string }[] = [];
@@ -1229,6 +1230,75 @@ test('a Tally outage preserves independently verified marketplace counts and sta
   assert.equal(result.orders[0].canFindBill, false);
   assert.equal(result.orders[0].reserved, undefined);
   assert.deepEqual(result.billed, []);
+});
+
+test('a shipped sale missing only courier-return can create a paused billing mapping and match its exact bill', async (t) => {
+  const f = fixture(t, false, 'tracked', 'orderItemId');
+  assert.equal(f.stockStatus().current, true);
+  const sale: FlipkartBillingOrder = {
+    ...f.sale('shipped-item'),
+    stockShipmentId: 'shipment',
+    marketplaceStatus: 'SHIPPED',
+    postDispatchWithoutCourierReturn: true,
+    eligibilityUnverified: true,
+    stockDisposition: 'uncertain',
+    stockDispatchObserved: true,
+  };
+  const held = { ...sale, orderId: 'held', orderItemId: 'held', marketplaceHold: true };
+  f.orders.set('standard', [sale, held]);
+  f.bills.push(f.voucher('BILL-22', sale.orderItemId));
+  const history = await f.history();
+  assert.equal(
+    history.orders.find((row) => row.orderItemId === sale.orderItemId)?.mapping?.purpose,
+    'billing',
+  );
+  assert.equal(
+    history.orders.find((row) => row.orderItemId === held.orderItemId)?.mapping,
+    undefined,
+  );
+  const input = {
+    listingId: 'mapped',
+    itemId: 'tyre',
+    packSize: 2,
+    confirmPackEvidence: true,
+    packSource: 'manual',
+    expectedUnit: 'ea',
+    listingVersion: 1,
+    keepPaused: true,
+    sourceScope: null,
+    tyreFloor: false,
+    orderSource: {
+      companyId: f.companyId,
+      accountId: f.accountId,
+      orderItemId: sale.orderItemId,
+      listingId: sale.listingId,
+      locationId: sale.locationId,
+    },
+  };
+  assert.throws(() => f.service.mapping({ ...input, sourceScope: 'company' }), /tracked sale/);
+  assert.throws(
+    () =>
+      f.service.mapping({
+        ...input,
+        orderSource: { ...input.orderSource, orderItemId: held.orderItemId },
+      }),
+    /tracked sale/,
+  );
+  const state = await f.service.mapAndCalculate(input);
+  const listing = state.listings.find((row) => row.id === 'mapped')!;
+  assert.equal(listing.paused, true);
+  assert.equal(listing.sourceScope, null);
+  assert.deepEqual(state.proposals, []);
+  const tracked = await f.history();
+  assert.equal(
+    tracked.billed.find((row) => row.orderItemId === sale.orderItemId)?.bill.number,
+    'BILL-22',
+  );
+  assert.equal(
+    tracked.orders.find((row) => row.orderItemId === sale.orderItemId)?.reserved,
+    undefined,
+  );
+  assert.throws(() => requireStockSource(state, listing), /Confirm the stock source/);
 });
 
 test('a shipped order with an omitted return flag can link a blank-narration bill; a new observation time preserves the review', async (t) => {

@@ -156,7 +156,7 @@ export function MarketplaceStockRecovery({
               <p>Reload the saved listing result to see what happened to this approval.</p>
             )}
             {!error && !review && (
-              <p role="status">Checking Tally, orders and current listing stock…</p>
+              <p role="status">Checking current stock for this listing and pickup…</p>
             )}
             {review && (
               <>
@@ -165,15 +165,19 @@ export function MarketplaceStockRecovery({
                     <dt>Current {provider ?? 'listing'} stock</dt>
                     <dd>{review.observed}</dd>
                   </div>
-                  <div>
-                    <dt>Calculated listing stock</dt>
-                    <dd>{review.quantity}</dd>
-                  </div>
+                  {review.quantity !== null && (
+                    <div>
+                      <dt>Calculated listing stock</dt>
+                      <dd>{review.quantity}</dd>
+                    </div>
+                  )}
                 </dl>
                 <p>
-                  {same
-                    ? 'The quantities match. Approval closes the earlier attempt without sending a stock update.'
-                    : `Approval closes the earlier attempt and sends ${review.quantity} to ${review.locationId} on ${provider ?? 'the marketplace'}.`}
+                  {review.quantity === null
+                    ? 'Accepting the observed quantity closes the earlier direct update. Stockbridge keeps the current marketplace stock.'
+                    : same
+                      ? 'The quantities match. Approval closes the earlier attempt without sending a stock update.'
+                      : `Approval closes the earlier attempt and sends ${review.quantity} to ${review.locationId} on ${provider ?? 'the marketplace'}.`}
                 </p>
               </>
             )}
@@ -209,9 +213,11 @@ export function MarketplaceStockRecovery({
               <button className="button primary" disabled={saving} onClick={() => void approve()}>
                 {saving
                   ? 'Saving approval…'
-                  : same
-                    ? `Approve and keep ${review.quantity}`
-                    : `Approve and send ${review.quantity}`}
+                  : review.quantity === null
+                    ? `Accept current stock of ${review.observed}`
+                    : same
+                      ? `Approve and keep ${review.quantity}`
+                      : `Approve and send ${review.quantity}`}
               </button>
             )
           )}

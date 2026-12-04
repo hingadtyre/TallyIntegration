@@ -17,6 +17,7 @@ import type {
 } from '../shared/contracts.js';
 import type { MarketplaceService } from './marketplace-service.js';
 import { isVerifiedSale } from '../shared/stock-coverage.js';
+import { canMapOrderForBilling } from './billing-matcher.js';
 import { coverageIssue } from './stock-availability.js';
 import { checkManualKeepBack } from './marketplace-keep-back.js';
 import { pickupChoices, verifyOrderMapping } from './marketplace-catalog.js';
@@ -354,17 +355,22 @@ export class InventoryService {
     return this.diagnostics.read();
   }
 
-  calculate(companyId: unknown, ids: unknown, zero = false): Snapshot {
+  calculate(
+    companyId: unknown,
+    ids: unknown,
+    zero = false,
+    allowPartialZero = false,
+  ): CalculationResult {
     const state = this.store.read();
     const selected = requireListings(state, companyId, ids).filter((row) => zero || !row.paused);
-    if (!selected.length) return this.snapshot();
+    if (!selected.length) return { ...this.snapshot(), calculation: [] };
     const calculation = saveCalculation(this.store, state, String(companyId), selected, {
       zero,
       explicit: zero ? undefined : 'calculate',
-      strict: zero || selected.length === 1,
+      strict: selected.length === 1 || (zero && !allowPartialZero),
     });
     for (const row of calculation) if (row.status === 'ready') this.proposalReplaced(row.listingId);
-    return this.snapshot();
+    return { ...this.snapshot(), calculation };
   }
 
   async calculateAvailable(
@@ -415,7 +421,7 @@ export class InventoryService {
                 companyId,
                 itemId,
                 batch,
-                options.explicit ? 'calculate' : true,
+                options.explicit ? 'calculate' : 'preview',
               ),
             !!options.explicit,
           )
@@ -619,7 +625,12 @@ export class InventoryService {
         itemVersion: item.version,
       };
     }
-    const evidence = await this.marketplaces.availableStock(company.id, item.id, undefined, true);
+    const evidence = await this.marketplaces.availableStock(
+      company.id,
+      item.id,
+      undefined,
+      'preview',
+    );
     evidence.verify();
     return {
       physical: evidence.physical,
@@ -831,7 +842,7 @@ export class InventoryService {
       const [destination] = catalog.listingsFor(mapped);
       if (!destination || row.quantity === null) continue;
       const checked = await checkManualKeepBack(state, destination, row.location, (company, item) =>
-        marketplaces.availableStock(company, item, batch, true),
+        marketplaces.availableStock(company, item, batch, 'preview'),
       );
       if (
         checked &&
@@ -1034,7 +1045,7 @@ export class InventoryService {
             !orders.length ||
             orders.some(
               (o) =>
-                !isVerifiedSale(o) ||
+                !(billingOnly ? canMapOrderForBilling(o) : isVerifiedSale(o)) ||
                 o.sku !== listing.sku ||
                 o.listingId !== remoteId ||
                 o.locationId !== location,

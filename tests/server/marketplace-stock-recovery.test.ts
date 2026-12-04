@@ -127,8 +127,99 @@ test('a completed stock request with a different readback can be reconciled with
   assert.match(result.change.message, /outcome was not verified/);
   assert.equal(s.reads(), 2);
   assert.deepEqual(s.writes, [5]);
+  const rowId = s.f.store.read().listings[0].id;
+  const history = s.f.store.read().activity.filter((event) => event.listingId === rowId);
+  for (const operation of ['marketplace-apply', 'marketplace-uncertain', 'stock-recovery'])
+    assert.ok(
+      history.some((event) => event.operation === operation),
+      operation,
+    );
   assert.equal((await s.check(change.id)).change.state, 'reconciled');
   await assert.rejects(s.approve(change.id, review.reviewId), /review expired or changed/);
+});
+
+test('a verified equal positive direct edit records a mapped pause without sending stock', async (t) => {
+  const s = setup(t);
+  const result = await s.write(6);
+  assert.equal(result.change.state, 'confirmed');
+  assert.match(result.change.message, /already 6.*paused/i);
+  assert.equal(result.listing.stockPolicies[0].paused, true);
+  assert.deepEqual(s.writes, []);
+  const row = s.f.store.read().listings[0];
+  assert.ok(
+    s.f.store
+      .read()
+      .activity.some(
+        (event) => event.listingId === row.id && event.operation === 'marketplace-confirmed',
+      ),
+  );
+});
+
+test('a standalone direct attempt can keep verified marketplace stock after restart without contacting Tally or resending', async (t) => {
+  const s = setup(t);
+  s.f.store.update((state) => {
+    state.listings[0].itemId = null;
+  });
+  const { change } = await s.write(5);
+  s.restart();
+  assert.equal(change.state, 'uncertain');
+  const first = await s.review(change.id);
+  assert.equal(first.quantity, null);
+  assert.equal(first.observed, 4);
+  s.remote.locations[0].quantity = 3;
+  await assert.rejects(s.approve(change.id, first.reviewId), /changed/);
+  const fresh = await s.review(change.id);
+  const result = await s.approve(change.id, fresh.reviewId);
+  assert.equal(result.change.state, 'reconciled');
+  assert.match(result.change.message, /verified current stock 3/);
+  assert.equal(result.listing.locations[0].quantity, 3);
+  assert.equal(s.reads(), 0);
+  assert.deepEqual(s.writes, [5]);
+  assert.equal((await s.write(2)).change.state, 'confirmed');
+});
+
+test('unmapping a prior mapped or legacy write cannot turn it into a standalone recovery', async (t) => {
+  const s = setup(t);
+  const { change } = await s.write(5);
+  s.f.store.update((state) => {
+    state.listings[0].itemId = null;
+  });
+  await assert.rejects(s.review(change.id), /Verify the Tally stock mapping/);
+  s.f.store.updateMarketplace((data) => {
+    const edit = data.changes[0].edit;
+    if (edit.kind === 'stock') delete edit.inventoryMapping;
+  });
+  await assert.rejects(s.review(change.id), /Verify the Tally stock mapping/);
+  assert.deepEqual(s.writes, [5]);
+});
+
+test('standalone recovery keeps an unknown submission blocked across restart', async (t) => {
+  const s = setup(t);
+  s.f.store.update((state) => {
+    state.listings[0].itemId = null;
+  });
+  s.writeMode('lost');
+  const { change } = await s.write(5);
+  s.restart();
+  await assert.rejects(s.review(change.id), /can still take effect/);
+  assert.equal(s.reads(), 0);
+  assert.deepEqual(s.writes, [5]);
+});
+
+test('adding a stock mapping invalidates an open standalone approval and requires a calculated review', async (t) => {
+  const s = setup(t);
+  const itemId = s.f.store.read().listings[0].itemId;
+  s.f.store.update((state) => {
+    state.listings[0].itemId = null;
+  });
+  const { change } = await s.write(5);
+  const review = await s.review(change.id);
+  s.f.store.update((state) => {
+    state.listings[0].itemId = itemId;
+  });
+  await assert.rejects(s.approve(change.id, review.reviewId), /changed/);
+  assert.equal((await s.review(change.id)).quantity, 4);
+  assert.deepEqual(s.writes, [5]);
 });
 
 test('a lost response stays blocked on matching and differing reads, including after restart', async (t) => {
@@ -186,41 +277,46 @@ test('stock recovery rejects a changed quantity, destination, mapping or expired
     });
 });
 
-test('a request proved never dispatched can be closed without treating it as confirmed', async (t) => {
-  const s = setup(t);
-  const id = 'interrupted-before-send';
-  s.f.store.updateMarketplace((data) => {
-    const at = new Date().toISOString();
-    data.changes.unshift({
-      id,
-      accountId: s.account,
-      listingId: s.remote.id,
-      sku: s.remote.sku,
-      edit: {
-        kind: 'stock',
-        locationId: s.remote.locations[0].id,
-        quantity: 5,
-        automation: 'once',
-      },
-      state: 'pending',
-      stockRequestFinality: 'not-sent',
-      message: 'Update prepared.',
-      createdAt: at,
-      updatedAt: at,
+for (const standalone of [false, true]) {
+  test(`a never-dispatched ${standalone ? 'standalone' : 'mapped'} request can be closed without treating it as confirmed`, async (t) => {
+    const s = setup(t);
+    const id = 'interrupted-before-send';
+    s.f.store.updateMarketplace((data, state) => {
+      if (standalone) state.listings[0].itemId = null;
+      const at = new Date().toISOString();
+      data.changes.unshift({
+        id,
+        accountId: s.account,
+        listingId: s.remote.id,
+        sku: s.remote.sku,
+        edit: {
+          kind: 'stock',
+          locationId: s.remote.locations[0].id,
+          quantity: 5,
+          automation: 'once',
+          ...(standalone && { inventoryMapping: null }),
+        },
+        state: 'pending',
+        stockRequestFinality: 'not-sent',
+        message: 'Update prepared.',
+        createdAt: at,
+        updatedAt: at,
+      });
     });
+    s.restart();
+    const restarted = new MarketplaceService(s.f.store, s.f.folder);
+    restarted.stop();
+    await restarted.idle();
+    assert.equal(s.f.store.readMarketplace().changes[0].state, 'uncertain');
+    s.quantity(s.remote.locations[0].quantity!);
+    const review = await s.review(id);
+    assert.equal(review.quantity, standalone ? null : s.remote.locations[0].quantity);
+    const result = await s.approve(id, review.reviewId);
+    assert.equal(result.change.state, 'reconciled');
+    assert.match(result.change.message, /never sent/);
+    assert.deepEqual(s.writes, []);
   });
-  s.restart();
-  const restarted = new MarketplaceService(s.f.store, s.f.folder);
-  restarted.stop();
-  await restarted.idle();
-  assert.equal(s.f.store.readMarketplace().changes[0].state, 'uncertain');
-  s.quantity(s.remote.locations[0].quantity!);
-  const review = await s.review(id);
-  const result = await s.approve(id, review.reviewId);
-  assert.equal(result.change.state, 'reconciled');
-  assert.match(result.change.message, /never sent/);
-  assert.deepEqual(s.writes, []);
-});
+}
 
 test('a newer order during a rejected stock increase preserves full Tally work and the newer order receipt', async (t) => {
   for (const origin of ['automatic', 'recovery'] as const)

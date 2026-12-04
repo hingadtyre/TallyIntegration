@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { Review } from '../shared/contracts.js';
 import { Icon } from './components.js';
 import { useWorkspace } from './useWorkspace.js';
 import { InventoryScreen } from './screens/InventoryScreen.js';
@@ -7,7 +6,10 @@ import { useOpeningReservationCheck } from './screens/InventoryReservations.js';
 import { ActivityScreen } from './screens/ActivityScreen.js';
 import { ConnectionsScreen } from './screens/ConnectionsScreen.js';
 import { SettingsScreen } from './screens/SettingsScreen.js';
-import { MarketplacesScreen } from './screens/MarketplacesScreen.js';
+import {
+  MarketplacesScreen,
+  type MarketplaceInventoryTarget,
+} from './screens/MarketplacesScreen.js';
 import { BillingScreen } from './screens/BillingScreen.js';
 
 import type { TrackedOrderViews } from './screens/useTrackedOrderPage.js';
@@ -37,7 +39,9 @@ export function App() {
   const [unsavedInventory, setUnsavedInventory] = useState(false);
   const [unsavedBilling, setUnsavedBilling] = useState(false);
   const [inventoryReset, setInventoryReset] = useState(0);
-  const [marketplaceReview, setMarketplaceReview] = useState<Review | null>(null);
+  const [marketplaceTarget, setMarketplaceTarget] = useState<MarketplaceInventoryTarget | null>(
+    null,
+  );
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const company =
@@ -82,24 +86,28 @@ export function App() {
   }
   function changeCompany(id: string) {
     if (id === companyId || !canSwitch(true)) return;
-    setMarketplaceReview(null);
+    setMarketplaceTarget(null);
     setSelectedCompanyId(id);
     workspace.clearActionFeedback();
   }
   function changeAccount(id: string) {
     if (id === accountId || !canSwitch(true)) return false;
-    setMarketplaceReview(null);
+    setMarketplaceTarget(null);
     setSelectedAccountId(id);
     workspace.clearActionFeedback();
     return true;
   }
-  function selectScreen(value: Screen) {
+  function selectScreen(value: Screen, savedInventoryLoaded = false) {
     if (value !== screen && !canSwitch(false)) return;
-    if (value !== 'inventory') setMarketplaceReview(null);
+    if (value !== 'inventory') setMarketplaceTarget(null);
     setScreen(value);
     if (isNarrowViewport()) setSidebarExpanded(false);
     if (value !== screen) workspace.clearActionFeedback();
-    if (screen === 'marketplaces' && (value === 'inventory' || value === 'billing'))
+    if (
+      !savedInventoryLoaded &&
+      screen === 'marketplaces' &&
+      (value === 'inventory' || value === 'billing')
+    )
       void workspace.refreshSnapshot();
   }
   return (
@@ -261,7 +269,16 @@ export function App() {
           <div hidden={screen !== 'inventory'}>
             <InventoryScreen
               openingCheck={openingCheck}
-              initialReview={marketplaceReview?.companyId === companyId ? marketplaceReview : null}
+              initialListing={
+                marketplaceTarget && 'listingId' in marketplaceTarget ? marketplaceTarget : null
+              }
+              initialReview={
+                marketplaceTarget &&
+                'review' in marketplaceTarget &&
+                marketplaceTarget.review.companyId === companyId
+                  ? marketplaceTarget.review
+                  : null
+              }
               key={JSON.stringify([companyId, accountId, inventoryReset])}
               active={screen === 'inventory'}
               state={state}
@@ -280,15 +297,32 @@ export function App() {
             active={screen === 'marketplaces'}
             accountChecks={state.accounts}
             mode={state.mode}
-            onOpenInventory={(target) => {
-              if (target) {
-                if (!canSwitch(true)) return;
-                setSelectedCompanyId(target.review.companyId);
-                setSelectedAccountId(target.accountId);
-                setMarketplaceReview(target.review);
-                setInventoryReset((count) => count + 1);
+            onOpenInventory={async (target, stillOpen) => {
+              if ('listingId' in target) {
+                const result = await workspace.refreshSnapshot();
+                if (stillOpen && !stillOpen()) return;
+                if (!result.ok) throw new Error(result.error);
+                const mapping = result.value.listings.find(
+                  (listing) => listing.id === target.listingId,
+                );
+                const item = result.value.items.find((stock) => stock.id === mapping?.itemId);
+                if (
+                  item?.companyId !== target.companyId ||
+                  mapping?.accountId !== target.accountId ||
+                  mapping.sku !== target.sku ||
+                  mapping.location !== target.location
+                ) {
+                  throw new Error(
+                    'This stock mapping has changed. Close the editor and refresh the listings to check its current company and pickup location.',
+                  );
+                }
               }
-              selectScreen('inventory');
+              if (!canSwitch(true)) return;
+              setSelectedCompanyId('review' in target ? target.review.companyId : target.companyId);
+              setSelectedAccountId(target.accountId);
+              setMarketplaceTarget(target);
+              setInventoryReset((count) => count + 1);
+              selectScreen('inventory', 'listingId' in target);
             }}
           />
           {screen === 'billing' && (
@@ -301,6 +335,7 @@ export function App() {
                 workspace.mutate('/mappings', input, 'Saving mapping', 'Mapping and Set of saved.')
               }
               onAccountChange={changeAccount}
+              onOpenInventory={() => selectScreen('inventory')}
               onConnect={() => selectScreen(companyId ? 'marketplaces' : 'connections')}
               onUnsavedChange={setUnsavedBilling}
             />

@@ -14,6 +14,7 @@ import {
   isInspectedBillLink,
   isWholeOrderBillEligible,
   matchBills,
+  canMapOrderForBilling,
   mappedUnits,
   shipmentOrder,
   storeReviewedBillLink,
@@ -236,13 +237,14 @@ function trackedOrders(
       ...(checked &&
         !orderLinks.length &&
         result.status === 'unmapped' &&
-        isVerifiedSale(order) &&
+        canMapOrderForBilling(order) &&
+        order.sku &&
         order.listingId &&
         order.locationId && {
           mapping: {
             listingId: order.listingId,
             location: order.locationId,
-            purpose: stockMapping ? 'stock' : 'billing',
+            purpose: stockMapping && isVerifiedSale(order) ? 'stock' : 'billing',
           },
         }),
       status:
@@ -261,7 +263,7 @@ function trackedOrders(
               ? 'The marketplace did not provide the location needed to verify the listing. Check the order location in the seller account, then refresh tracked orders.'
               : expanded && (!order.listingId || !order.sku)
                 ? 'Check the listing ID and seller SKU for this order in the seller account, then refresh tracked orders.'
-                : result.status === 'unmapped' && !isVerifiedSale(order)
+                : result.status === 'unmapped' && !canMapOrderForBilling(order)
                   ? 'Verify the sale status and listing identity in the seller account before mapping this order.'
                   : billingOnly
                     ? result.status === 'review'

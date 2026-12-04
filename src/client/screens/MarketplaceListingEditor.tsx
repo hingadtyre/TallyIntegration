@@ -63,7 +63,12 @@ export function MarketplaceListingEditor({
   demo: boolean;
   onResult: (result: MarketplaceApplyResult) => void;
   onClose: () => void;
-  onOpenInventory: () => void;
+  onOpenInventory: (
+    companyId: string,
+    listingId: string,
+    location: string,
+    stillOpen: () => boolean,
+  ) => void | Promise<void>;
   onPolicyUpdated: (listing: MarketplaceListingView) => void;
   onPending: (pending: boolean) => void;
   onFailure: (message: string, uncertain: boolean) => void;
@@ -287,6 +292,23 @@ export function MarketplaceListingEditor({
       setPending(false);
     }
   }
+  async function openInventory(trigger: HTMLButtonElement) {
+    if (!policy?.companyId || pending) return;
+    setError('');
+    setPending(true);
+    try {
+      await onOpenInventory(
+        policy.companyId,
+        policy.listingId,
+        policy.locationId,
+        () => trigger.isConnected,
+      );
+    } catch (failure) {
+      if (trigger.isConnected) setError(errorMessage(failure));
+    } finally {
+      if (trigger.isConnected) setPending(false);
+    }
+  }
   return (
     <Modal title={`Edit ${label.toLowerCase()}`} onClose={onClose}>
       <div className="marketplace-editor">
@@ -439,9 +461,15 @@ export function MarketplaceListingEditor({
             >
               Confirm automatic policy
             </button>
-            <button className="text-button" disabled={pending} onClick={onOpenInventory}>
-              Open Inventory
-            </button>
+            {policy?.companyId && (
+              <button
+                className="text-button"
+                disabled={pending}
+                onClick={(event) => void openInventory(event.currentTarget)}
+              >
+                Open Inventory
+              </button>
+            )}
           </section>
         )}
         {error && (
