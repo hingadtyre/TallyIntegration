@@ -12,6 +12,7 @@ export type TrackedOrderView = TrackedBillQuery &
 export type TrackedOrderViews = Map<string, { view: TrackedOrderView; scrollTop: number }>;
 
 type RefreshIssue = { message: string; rejected: boolean };
+type SourceCheck = BillingFulfilment | 'manual' | 'automatic';
 
 function issue(cause: unknown): RefreshIssue {
   return {
@@ -34,20 +35,21 @@ export function useTrackedOrderPage(
     page?: TrackedBillPage;
     error?: RefreshIssue;
   }>();
-  const [checking, setChecking] = useState<BillingFulfilment | 'all'>();
+  const [checking, setChecking] = useState<SourceCheck>();
   const [refreshIssue, setRefreshIssue] = useState<RefreshIssue>();
   const sourceRequest = useRef<AbortController | null>(null);
   const initialCheckStarted = useRef(false);
   const lastRevision = useRef(revision);
   const observedCheck = useRef<string | undefined>(undefined);
   const refresh = useCallback(
-    async (retryGroup?: BillingFulfilment, checkId?: string) => {
+    async (target: SourceCheck = 'automatic', checkId?: string) => {
       if (sourceRequest.current) return;
       const controller = new AbortController();
       sourceRequest.current = controller;
       initialCheckStarted.current = true;
-      setChecking(retryGroup ?? 'all');
+      setChecking(target);
       setRefreshIssue(undefined);
+      const retryGroup = target === 'manual' || target === 'automatic' ? undefined : target;
       try {
         await requestJson(
           '/billing/tracked-refresh',

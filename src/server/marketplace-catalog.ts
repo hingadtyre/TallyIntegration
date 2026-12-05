@@ -239,6 +239,18 @@ export function hasConfirmedPickup(row: Listing, remote: MarketplaceListing): bo
   );
 }
 
+/** A missing catalogue entry leaves the seller's previously confirmed conversion intact. */
+export function hasObservedStockPickup(row: Listing, remote: MarketplaceListing): boolean {
+  return (
+    row.accountId === remote.accountId &&
+    row.sku === remote.sku &&
+    (!row.skuMappingId || row.skuMappingId === remote.id) &&
+    !!remote.observedAt &&
+    (remote.locations.some((pickup) => pickup.id === row.location) ||
+      hasConfirmedPickup(row, remote))
+  );
+}
+
 /** The order fixes the destination before the seller chooses a Tally item. */
 export function verifyOrderMapping(
   market: MarketplaceData,

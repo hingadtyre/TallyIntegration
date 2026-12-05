@@ -2,6 +2,7 @@ import type { CalculationRow, Listing, Snapshot } from '../shared/contracts.js';
 import { draftStockLimitIssue } from '../shared/marketplace-contracts.js';
 import { startTrackingMessage } from '../shared/stock-coverage.js';
 import { recordActivity } from './activity.js';
+import { hasObservedStockPickup } from './marketplace-catalog.js';
 import type { MarketplaceService } from './marketplace-service.js';
 import {
   desiredStock,
@@ -9,6 +10,7 @@ import {
   needsStockEvidence,
   prepareProposal,
   requireStockSource,
+  stockMappingIssue,
 } from './proposals.js';
 import type { Store } from './store.js';
 import { InputError } from './validation.js';
@@ -77,6 +79,25 @@ function calculationAvailability(state: Snapshot, listing: Listing, sources?: It
   return source.available;
 }
 
+function missingPickupIssues(store: Store, state: Snapshot, selected: Listing[]) {
+  const issues = new Map<string, string>();
+  const mapped = selected.filter((row) => row.sourceScope === 'company' && row.location);
+  if (!mapped.length) return issues;
+  const offers = new Map(
+    store
+      .readMarketplace()
+      .listings.map((offer) => [JSON.stringify([offer.accountId, offer.sku]), offer]),
+  );
+  for (const row of mapped) {
+    const offer = offers.get(JSON.stringify([row.accountId, row.sku]));
+    if (offer && !hasObservedStockPickup(row, offer)) {
+      const issue = stockMappingIssue(state, row, true);
+      if (issue) issues.set(row.id, issue);
+    }
+  }
+  return issues;
+}
+
 export function saveCalculation(
   store: Store,
   initial: Snapshot,
@@ -101,6 +122,7 @@ export function saveCalculation(
       options.sources?.set(itemId, error);
     }
   }
+  const pickupIssues = missingPickupIssues(store, initial, selected);
   const unchanged: CalculationRow[] = [];
   if (options.refreshStale) {
     // The scheduled order check often sees the same evidence. Leave the store
@@ -109,6 +131,8 @@ export function saveCalculation(
       const previous = initial.proposals.find((draft) => draft.listingId === listing.id);
       if ((!previous || previous.edited) && !listing.orderProposalPending) return false;
       try {
+        const issue = pickupIssues.get(listing.id);
+        if (issue) throw new InputError(issue, 409);
         const available = calculationAvailability(initial, listing, options.sources);
         if (listing.orderProposalPending) return true;
         const draft = prepareProposal(initial, listing, undefined, available);
@@ -154,6 +178,8 @@ export function saveCalculation(
             409,
           );
         }
+        const pickupIssue = pickupIssues.get(listing.id);
+        if (pickupIssue) throw new InputError(pickupIssue, 409);
         const edited =
           !options.zero && state.proposals.find((p) => p.listingId === listing.id && p.edited);
         if (edited && !options.explicit) {
@@ -233,6 +259,7 @@ export function saveCalculation(
         const needsPack =
           listing &&
           listing.itemId === original.itemId &&
+          !pickupIssues.has(listing.id) &&
           (!listing.verified ||
             !listing.packSize ||
             (listing.packSource === 'packages' &&

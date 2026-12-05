@@ -137,8 +137,27 @@ export function retainUnchangedReservationItems(
   changedItemIds: Set<string>,
   updateCoverage: () => void,
 ) {
+  const restore = captureReservationHistory(database, companyId, changedItemIds);
+  updateCoverage();
+  restore();
+}
+
+/** Capture inside the writer's transaction. Restore only after a generation change
+ * has cleared these rows and equivalence of their stock inputs has been proved. */
+export function captureReservationHistory(
+  database: DatabaseSync,
+  companyId: string,
+  changedItemIds?: Set<string>,
+) {
+  const summary =
+    !changedItemIds &&
+    database
+      .prepare(
+        'SELECT company_id, attempted_at, issue, last_successful_at, latest_failed FROM inventory_reservation_checks WHERE company_id = ?',
+      )
+      .get(companyId);
   const otherItems = ' WHERE company_id = ? AND item_id NOT IN (SELECT value FROM json_each(?))';
-  const changed = JSON.stringify([...changedItemIds]);
+  const changed = JSON.stringify([...(changedItemIds ?? [])]);
   const inputs = database
     .prepare(
       'SELECT company_id, item_id, account_id, checked_at, invalidated, unit, units, orders FROM reservation_inputs' +
@@ -151,17 +170,25 @@ export function retainUnchangedReservationItems(
         otherItems,
     )
     .all(companyId, changed);
-  updateCoverage();
-  const saveInput = database.prepare(`
+  return () => {
+    if (summary)
+      database
+        .prepare(
+          `INSERT INTO inventory_reservation_checks(company_id,attempted_at,issue,last_successful_at,latest_failed)
+        VALUES ($company_id,$attempted_at,$issue,$last_successful_at,$latest_failed)`,
+        )
+        .run(summary);
+    const saveInput = database.prepare(`
     INSERT INTO reservation_inputs(company_id,item_id,account_id,checked_at,invalidated,unit,units,orders)
     VALUES ($company_id,$item_id,$account_id,$checked_at,$invalidated,$unit,$units,$orders)
   `);
-  for (const input of inputs) saveInput.run(input);
-  const saveObservation = database.prepare(`
+    for (const input of inputs) saveInput.run(input);
+    const saveObservation = database.prepare(`
     INSERT INTO inventory_reservation_items(company_id,item_id,attempted_at,issue,verified_at,observation)
     VALUES ($company_id,$item_id,$attempted_at,$issue,$verified_at,$observation)
   `);
-  for (const observation of observations) saveObservation.run(observation);
+    for (const observation of observations) saveObservation.run(observation);
+  };
 }
 
 function sameScope(

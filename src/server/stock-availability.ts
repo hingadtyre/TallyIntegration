@@ -57,8 +57,9 @@ import {
   validSplitQuantities,
 } from './billing-matcher.js';
 import { sampleBills, sampleOrderDate } from './billing-sample.js';
+import { hasObservedStockPickup } from './marketplace-catalog.js';
 import { checkCalculationStock, saveCalculation } from './inventory-calculation.js';
-import { invalidateReservationDrafts, queueOrderProposal } from './proposals.js';
+import { invalidateReservationDrafts, queueOrderProposal, stockMappingIssue } from './proposals.js';
 import {
   conflictStockItems,
   mappedSaleItem,
@@ -67,6 +68,7 @@ import {
 } from './stock-configuration.js';
 import type { BillingSources } from './billing-service.js';
 import { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
+import { describeStockSetup, stockSetupChanges } from './stock-setup-review.js';
 import type { TrackedBillingService, ExpandedBillEvidence } from './tracked-billing.js';
 import type { Store } from './store.js';
 import { InputError, isRecentObservation, requireText } from './validation.js';
@@ -636,7 +638,12 @@ export function mergeOrders(
         delete current.stockSyncQueued;
       else current.stockSyncQueued = true;
     }
-    if (prior?.firstSeenUnmapped || (!prior && !mappedSaleItem(ctx, accountId, order)))
+    if (
+      prior?.firstSeenUnmapped ||
+      (!prior &&
+        !mappedSaleItem(ctx, accountId, order) &&
+        !unresolvedDestinations(ctx, accountId, order).length)
+    )
       current.firstSeenUnmapped = true;
     journal.set(key, { accountId, order: current });
     if (prior && !isVerifiedCancellation(prior) && isVerifiedCancellation(current)) {
@@ -784,6 +791,10 @@ export function bindHistoricalStockOrders(
     const mapping = mappedSaleListing(ctx, accountId, order);
     return (
       (mapping && mappingIds.has(mapping.id)) ||
+      (!mapping &&
+        unresolvedDestinations(ctx, accountId, order).some((listing) =>
+          mappingIds.has(listing.id),
+        )) ||
       (order.stockIdentityConflict && conflictStockItems(ctx, accountId, order, mappings)?.length)
     );
   };
@@ -866,10 +877,12 @@ function saveOrderReceipts(
       !(isVerifiedSale(o) || isVerifiedReturn(o) || lifecycleUnits(ctx, accountId, o) !== null)
     )
       continue;
-    const itemId = mappedSaleItem(ctx, accountId, o);
-    if (!itemId || ctx.items.get(itemId)?.companyId !== ctx.company.id) continue;
+    // A sale at a previously mapped pickup can arrive while the catalogue omits it.
+    // Queue its shared stock so eligible siblings show the hold and retry after recovery.
+    const items = affectedStockItems(ctx, accountId, o);
+    if (!items.length) continue;
     o.stockSyncQueued = true;
-    affected.add(itemId);
+    for (const id of items) affected.add(id);
   }
   if (!affected.size && !changedItems.size && !proposalListings.size) {
     store.saveStockCoverage(coverage);
@@ -960,22 +973,42 @@ export function stockIdentityToken(
   const listing = mappedSaleListing(ctx, accountId, order, purpose);
   return (
     listing &&
-    fingerprint([
-      ctx.company.id,
+    confirmedOrderStockToken(
+      ctx,
       accountId,
-      ctx.market.accounts.find((account) => account.id === accountId)?.sellerId,
-      order.orderItemId,
-      orderGeometry(order),
-      ...(order.shipments ? [shipmentIdentity(order)] : []),
-      listing.id,
-      listing.packSize,
-      item.id,
-      item.externalId,
-      item.unit,
+      order,
+      listing,
+      item,
       quantity,
-      ctx.rules.find((rule) => rule.accountId === accountId)?.ledgerId,
-    ])
+      ctx.market.accounts.find((account) => account.id === accountId)?.sellerId,
+    )
   );
+}
+
+export function confirmedOrderStockToken(
+  ctx: ReturnType<typeof configuration>,
+  accountId: string,
+  order: StockCoverageOrder,
+  listing: Listing,
+  item: StockItem,
+  quantity: number,
+  sellerId: string | null | undefined,
+) {
+  return fingerprint([
+    ctx.company.id,
+    accountId,
+    sellerId,
+    order.orderItemId,
+    orderGeometry(order),
+    ...(order.shipments ? [shipmentIdentity(order)] : []),
+    listing.id,
+    listing.packSize,
+    item.id,
+    item.externalId,
+    item.unit,
+    quantity,
+    ctx.rules.find((rule) => rule.accountId === accountId)?.ledgerId,
+  ]);
 }
 
 function unresolvedDestinations(
@@ -987,15 +1020,20 @@ function unresolvedDestinations(
   const catalogueSku = ctx.market.listings.find(
     (l) => l.accountId === accountId && l.id === order.listingId,
   )?.sku;
-  return ctx.bindings
-    .filter(
-      (l) =>
-        (purpose === 'billing' || !billingOnlyMapping(l)) &&
-        l.accountId === accountId &&
-        l.location === order.locationId &&
-        (l.sku === order.sku || l.sku === catalogueSku),
-    )
-    .map((l) => l.itemId!);
+  return ctx.bindings.filter(
+    (l) =>
+      (purpose === 'billing' || !billingOnlyMapping(l)) &&
+      l.accountId === accountId &&
+      (!order.locationId || l.location === order.locationId) &&
+      (l.skuMappingId === order.listingId || l.sku === order.sku || l.sku === catalogueSku),
+  );
+}
+
+function stockDestinationIssue(ctx: ReturnType<typeof configuration>, listing: Listing) {
+  const verifiedPickup = ctx.mappedOffers
+    .get(listing.id)
+    ?.some((remote) => hasObservedStockPickup(listing, remote));
+  return stockMappingIssue(ctx.state, listing, !verifiedPickup);
 }
 
 function orderConflictMessage(items: string[] | null) {
@@ -1015,7 +1053,9 @@ export function affectedStockItems(
       ctx.state.items.filter((item) => item.companyId === ctx.company.id).map((item) => item.id)
     );
   const itemId = mappedSaleItem(ctx, accountId, order);
-  const items = itemId ? [itemId] : unresolvedDestinations(ctx, accountId, order);
+  const items = itemId
+    ? [itemId]
+    : unresolvedDestinations(ctx, accountId, order).map((listing) => listing.itemId!);
   return items.filter((id) => ctx.items.get(id)?.companyId === ctx.company.id);
 }
 
@@ -1236,7 +1276,11 @@ export function reconcileOrders(
     for (const key of unverifiedBillItems) unverifiedClaims.add(key);
     const byId = new Map(rows.map((row) => [row.orderItemId, row]));
     for (const order of orders) {
-      const itemId = mappedSaleItem(ctx, rule.accountId, order, purpose);
+      const mapping = mappedSaleListing(ctx, rule.accountId, order, purpose);
+      const itemId = mapping?.itemId ?? null;
+      const destinations = mapping
+        ? [mapping]
+        : unresolvedDestinations(ctx, rule.accountId, order, purpose);
       const result: PendingOrderResult = {
         orderItemId: order.orderItemId,
         status: 'unmapped',
@@ -1248,9 +1292,7 @@ export function reconcileOrders(
         order,
         itemId,
         result,
-        affectedItems: itemId
-          ? [itemId]
-          : unresolvedDestinations(ctx, rule.accountId, order, purpose),
+        affectedItems: destinations.map((listing) => listing.itemId!),
       };
       reconciled.push(entry);
       if (order.stockIdentityConflict) {
@@ -1311,11 +1353,18 @@ export function reconcileOrders(
         result.reason = 'The verified cancellation releases this order’s reservation.';
         continue;
       }
+      const mappingIssue = destinations
+        .map((listing) => stockDestinationIssue(ctx, listing))
+        .find((issue) => issue !== undefined);
+      if (mappingIssue) {
+        result.status = 'review';
+        result.reason = mappingIssue;
+        continue;
+      }
       if (!itemId) {
         if (entry.affectedItems?.length) {
           result.status = 'review';
-          result.reason =
-            'An order has no unique verified stock mapping. Check its listing and location in Inventory.';
+          result.reason = `An order has no unique verified stock mapping for ${order.sku}, pickup ${order.locationId || 'unknown'}. Check the listing and pickup in Inventory.`;
         }
         continue;
       }
@@ -1330,7 +1379,6 @@ export function reconcileOrders(
         ...(order.verifiedShipmentDeductions ?? []),
       ];
       if (originalProofs.length) {
-        const mapping = mappedSaleListing(ctx, rule.accountId, order, purpose);
         const units = mappedUnits(order, mapping ?? undefined);
         const token = units && stockIdentityToken(ctx, rule.accountId, order, item, units, purpose);
         entry.changedBillAssignment = originalProofs.some((proof) => {
@@ -1705,7 +1753,9 @@ export class StockAvailabilityService {
         saved.orders.some((e) => e.order.orderDate >= from)
       )
         throw hold(
-          'The stock setup changed. Settle the recorded orders first and select a starting day after those sales.',
+          coverageIssue(saved, saved.signature, Date.now())
+            ? 'Reconcile the recorded orders in Tally first and select a starting day after those sales.'
+            : 'The stock setup changed. Choose Review changed setup to keep the tracking date and recheck retained sales. To start after those sales instead, reconcile them in Tally first.',
         );
       if (!saved || saved.from !== from || coverageIssue(saved, ctx.signature, Date.now())) {
         saved = {
@@ -1718,12 +1768,25 @@ export class StockAvailabilityService {
         const items = new Set(
           ctx.state.items.filter((item) => item.companyId === companyId).map((item) => item.id),
         );
-        this.store.saveStockCoverage(saved, (state) => invalidateReservationDrafts(state, items));
+        this.store.saveStockCoverage(
+          saved,
+          (state) => invalidateReservationDrafts(state, items),
+          describeStockSetup(ctx),
+        );
       }
     } else if (path !== '/api/billing/coverage')
       throw new InputError('Unknown stock coverage action.', 404);
     const problem = saved ? coverageProblem(saved, ctx.signature, Date.now()) : null;
     const issue = saved ? problem?.issue : startTrackingMessage;
+    const changes =
+      saved &&
+      saved.signature !== ctx.signature &&
+      !coverageIssue(saved, saved.signature, Date.now())
+        ? stockSetupChanges(
+            this.store.readConfirmedStockSetup(companyId, saved.signature),
+            describeStockSetup(ctx),
+          )
+        : undefined;
     const billingFrom = !saved && this.store.readBillingTrackingStart(companyId);
     return {
       setupVersion: setupVersion(),
@@ -1731,13 +1794,13 @@ export class StockAvailabilityService {
       ...(billingFrom && { billingFrom }),
       current: !issue,
       checkedThrough: issue ? null : (saved?.checkedThrough ?? null),
-      ...(issue && { issue }),
-      ...(problem && { reviewNote: problem.reviewNote }),
+      ...(issue && { issue: changes?.length ? `${changes[0]} ${issue}` : issue }),
+      ...(problem && { reviewNote: changes?.[0] ?? problem.reviewNote }),
       ...(saved &&
-        saved.signature !== ctx.signature &&
-        !coverageIssue(saved, saved.signature, Date.now()) && {
+        changes && {
           setupReview: {
             orderCount: saved.orders.length,
+            changes,
             sellers: [
               ...new Set([...ctx.accounts, ...saved.orders.map(({ accountId }) => accountId)]),
             ].map((id) => ({
@@ -1813,22 +1876,26 @@ export class StockAvailabilityService {
     const items = new Set(
       ctx.state.items.filter((item) => item.companyId === companyId).map((item) => item.id),
     );
-    this.store.saveStockCoverage(reviewed.coverage, (state) => {
-      invalidateReservationDrafts(state, items);
-      for (const item of state.items)
-        if (reviewed.unverifiedItems.has(item.id)) item.observedAt = null;
-      for (const listing of state.listings) {
-        const item = listing.itemId && ctx.items.get(listing.itemId);
-        if (
-          item &&
-          items.has(item.id) &&
-          listing.verified &&
-          !listing.paused &&
-          ctx.company.automation
-        )
-          listing.syncPendingItemVersion = item.version;
-      }
-    });
+    this.store.saveStockCoverage(
+      reviewed.coverage,
+      (state) => {
+        invalidateReservationDrafts(state, items);
+        for (const item of state.items)
+          if (reviewed.unverifiedItems.has(item.id)) item.observedAt = null;
+        for (const listing of state.listings) {
+          const item = listing.itemId && ctx.items.get(listing.itemId);
+          if (
+            item &&
+            items.has(item.id) &&
+            listing.verified &&
+            !listing.paused &&
+            ctx.company.automation
+          )
+            listing.syncPendingItemVersion = item.version;
+        }
+      },
+      describeStockSetup(ctx),
+    );
     this.recentScans.delete(companyId);
     this.onPending?.(companyId);
     return this.coverageCommand('/api/billing/coverage', scope);
@@ -2155,6 +2222,11 @@ export class StockAvailabilityService {
     checked.evidence.verify();
   }
 
+  discardPublicationCheck(companyId: string, batch: object) {
+    const checks = this.batches.get(batch);
+    for (const mode of ['publish', 'preview']) checks?.delete(JSON.stringify([companyId, mode]));
+  }
+
   private async companyCheck(
     companyId: string,
     batch?: object,
@@ -2254,19 +2326,22 @@ export class StockAvailabilityService {
       accountId,
       orders: history.map(({ order }) => order),
     }));
-    if (mode === 'setup') {
-      for (const { accountId, history } of initialHistory) {
-        const mappings = ctx.bindings.filter(
-          (listing) =>
-            listing.accountId === accountId &&
-            listing.verified &&
-            !!listing.location &&
-            !billingOnlyMapping(listing) &&
-            ctx.items.get(listing.itemId!)?.companyId === companyId,
-        );
-        if (history.length && mappings.length)
-          bindHistoricalStockOrders(coverage, ctx, accountId, history, mappings);
-      }
+    let boundOrders = false;
+    for (const { accountId, history } of initialHistory) {
+      if (!history.length) continue;
+      const mappings = ctx.bindings.filter(
+        (listing) =>
+          listing.accountId === accountId &&
+          !!listing.location &&
+          !billingOnlyMapping(listing) &&
+          ctx.items.get(listing.itemId!)?.companyId === companyId &&
+          ((mode === 'setup' && listing.verified) || stockDestinationIssue(ctx, listing)),
+      );
+      if (
+        mappings.length &&
+        bindHistoricalStockOrders(coverage, ctx, accountId, history, mappings).size
+      )
+        boundOrders = true;
     }
     const requireInspectedInvoices =
       mode === 'bills' ||
@@ -2314,6 +2389,13 @@ export class StockAvailabilityService {
     };
     const sampleVouchers = new Map<string, TallySalesBill[]>();
     try {
+      // Keep a seller-fulfilled sale seen in Order matching even when this stock poll fails
+      // and the pickup returns before the next poll.
+      if (persistOrders && boundOrders && journalVersion(coverage) !== expected) {
+        verify();
+        this.store.saveStockCoverage(coverage);
+        expected = journalVersion(coverage);
+      }
       for (const rule of rules) {
         let orders: FlipkartBillingOrder[];
         if (demo) {
@@ -2619,11 +2701,20 @@ export class StockAvailabilityService {
       let books: ReturnType<typeof readBooks> | undefined;
       const checked = new Map<string, CheckedStock>();
       const accountItems = new Map<string, Set<string>>();
+      const uncheckedMappings = new Map<string, Map<string, string>>();
       for (const listing of ctx.bindings) {
         if (listing.itemId && !billingOnlyMapping(listing)) {
           const ids = accountItems.get(listing.accountId) ?? new Set<string>();
           ids.add(listing.itemId);
           accountItems.set(listing.accountId, ids);
+          if (orderIssues.has(listing.accountId)) {
+            const issue = stockDestinationIssue(ctx, listing);
+            if (issue) {
+              const sellers = uncheckedMappings.get(listing.itemId) ?? new Map<string, string>();
+              sellers.set(listing.accountId, issue);
+              uncheckedMappings.set(listing.itemId, sellers);
+            }
+          }
         }
       }
       function incompleteClaimCoverage(accountId: string, itemId: string) {
@@ -2659,6 +2750,14 @@ export class StockAvailabilityService {
         rows: ReconciledOrder[],
         updates: InputChanges,
       ): VerifiedItemReservations {
+        const unchecked = uncheckedMappings.get(item.id);
+        if (unchecked) {
+          // A saved total cannot establish whether a new sale used the disputed pickup or pack.
+          updates.invalid[item.id] = [...unchecked.keys()];
+          throw hold(
+            `${[...unchecked.values()][0]} Recheck this seller's orders before using the shared stock.`,
+          );
+        }
         const relevant = rows.filter(
           (entry) => !entry.affectedItems || entry.affectedItems.includes(item.id),
         );

@@ -168,6 +168,13 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           includes the calculated stock and the request to resume.
         </p>
         <p>
+          To propose zero stock, check the mapped listings at the pickup locations you want to
+          change. Set to zero is disabled until you select a listing. Use the Select all filtered
+          listings checkbox at the top of the table to select every match. Set to zero prepares
+          drafts for eligible selected pickups and identifies any selected pickups that need
+          attention.
+        </p>
+        <p>
           In Review changes, check the quantity and the sync action for each pickup location.
           Publishing a manual quantity pauses sync there. Publishing a verified resume proposal
           resumes that location, even if its stock already matches. A matching active listing needs
@@ -198,11 +205,13 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           company. With starting stock confirmed, review any earlier reservations before saving.
         </p>
         <p>
-          If an established stock source or billing rule changes, choose Review changed setup. Check
-          the sellers, sales ledgers, pickup locations, Tally stock items and units per sale. If
-          they apply to the retained orders, choose Keep date and recheck stock to preserve the
-          tracking period. Stockbridge rechecks orders, bills and balances before eligible listings
-          sync.
+          A first sale on a mapped pickup uses its saved setup. If Inventory flags a missing pickup
+          or changed package count, check that listing and its Set of. Other stock items can keep
+          syncing. If an established stock source or billing rule changes, choose Review changed
+          setup to see the recorded changes. Check the sellers, sales ledgers, pickup locations,
+          Tally stock items and units per sale. If they apply to the retained orders, choose Keep
+          date and recheck stock to preserve the tracking period. Stockbridge rechecks orders, bills
+          and balances before eligible listings sync.
         </p>
         <p>
           Tracked orders opens the saved results for the selected seller. The Marketplace orders
@@ -214,6 +223,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           check, Unknown marks a missing fulfilment count. Saved order item means the item was seen
           earlier. A numeric count beside a warning means some bill checks still need attention. Use
           the retry beside the warning.
+        </p>
+        <p>
+          Above the Tracked orders section, Saved billing setup shows the selected seller’s sales
+          bill ledger. Expand the row to see how bills are matched. Choose Change setup to edit the
+          ledger or reference rule.
         </p>
         <p>
           If an order appears in Seller Hub but is missing here, search for its full order ID and

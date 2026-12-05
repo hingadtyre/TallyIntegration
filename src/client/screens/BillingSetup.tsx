@@ -1,21 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { BillField, BillingRule, OrderReference } from '../../shared/billing-contracts.js';
+import { fieldLabels, referenceLabels } from '../../shared/billing-contracts.js';
 import { errorMessage, requestJson } from '../api.js';
 import { SearchablePicker } from '../SearchablePicker.js';
 
 type LedgerOption = { externalId: string; name: string };
 
-export const fieldLabels: Record<BillField, string> = {
-  reference: 'Voucher reference',
-  number: 'Voucher number',
-  narration: 'Narration',
-  manual: 'I match bills manually',
-};
-export const referenceLabels: Record<OrderReference, string> = {
-  orderId: 'Order ID',
-  orderItemId: 'Order item ID',
-  invoiceNumber: 'Invoice number',
-};
+export { fieldLabels, referenceLabels };
 
 export function BillingSetup({
   companyId,

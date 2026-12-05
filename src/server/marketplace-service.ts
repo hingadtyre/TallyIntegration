@@ -42,6 +42,7 @@ import {
 import {
   blocksListing,
   MarketplacePublication,
+  StockMappingObservationChanged,
   sameListingIdentity,
   type ListingTransport,
 } from './marketplace-publication.js';
@@ -535,7 +536,7 @@ export class MarketplaceService {
             'These credentials belong to a different seller. Reconnect the original seller or add a separate account.',
             409,
           );
-        this.store.updateMarketplace((data, state) => {
+        this.store.importCatalogue(account.id, reportedSeller, (data, state) => {
           const bound = data.accounts.find((row) => row.id === account.id)!;
           // The standard API authenticates ownership of exact listing IDs but omits
           // seller ID. Across refreshes require at least one previously owned identity.
@@ -673,7 +674,9 @@ export class MarketplaceService {
             ) {
               row.observed = null;
               row.observedAt = null;
-              row.verified = false;
+              // Listing and pickup availability come from the saved catalogue. A temporary
+              // omission does not contradict the seller's previously confirmed unit conversion.
+              if (!row.itemId || row.sourceScope !== 'company') row.verified = false;
               row.packageAvailable = false;
               row.version++;
             }
@@ -1144,10 +1147,19 @@ export class MarketplaceService {
     };
   }
 
-  async publishInventory(
+  publishInventory(
     intent: InventoryIntent,
     batch?: object,
     verifyReview?: () => void,
+  ): Promise<InventoryPublishRow> {
+    return this.publishCheckedInventory(intent, batch, verifyReview, true);
+  }
+
+  private async publishCheckedInventory(
+    intent: InventoryIntent,
+    batch: object | undefined,
+    verifyReview: (() => void) | undefined,
+    recheckOtherPickups: boolean,
   ): Promise<InventoryPublishRow> {
     const state = this.store.read();
     const row = state.listings.find((entry) => entry.id === intent.listingId);
@@ -1317,6 +1329,13 @@ export class MarketplaceService {
         };
       }
     } catch (error) {
+      if (error instanceof StockMappingObservationChanged) {
+        if (batch) this.availability.discardPublicationCheck(intent.companyId, batch);
+        // A different pickup changed. Its orders decide whether this destination's
+        // stock is affected. Recheck outside the seller queue and retry once.
+        if (error.affectsOtherPickup && recheckOtherPickups)
+          return this.publishCheckedInventory(intent, batch, verifyReview, false);
+      }
       if (
         error instanceof FlipkartListingReadUnavailable ||
         error instanceof WaitingForListingStock

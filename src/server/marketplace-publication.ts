@@ -24,11 +24,12 @@ import {
 import {
   findMarketplaceListing,
   hasConfirmedPickup,
+  hasObservedStockPickup,
   listingView,
   updateInventoryObservations,
 } from './marketplace-catalog.js';
 import type { Store } from './store.js';
-import { isStaleProposal, prepareProposal } from './proposals.js';
+import { isStaleProposal, prepareProposal, stockMappingIssue } from './proposals.js';
 import { InputError, requireText, requireWholeNumber } from './validation.js';
 import {
   activateInventoryIntent,
@@ -72,6 +73,16 @@ type PublicationEvidence = {
 type RecheckedQuantity = { latestQuantity: number; alreadyCurrent: boolean };
 type StockRecheck = { recheckStock: MarketplaceListing };
 type ReviewedResume = { intent: InventoryIntent; evidence?: PublicationEvidence };
+
+/** A fresh Flipkart read changed the evidence shared by subsequent stock calculations. */
+export class StockMappingObservationChanged extends InputError {
+  constructor(
+    message: string,
+    readonly affectsOtherPickup = false,
+  ) {
+    super(message, 409);
+  }
+}
 
 export function blocksListing(change: MarketplaceChange, accountId: string, listingId: string) {
   return (
@@ -496,17 +507,35 @@ export class MarketplacePublication {
     if (intent) {
       if (edit.kind !== 'stock') throw new InputError('Choose a stock update for Inventory.', 409);
       const verifyTarget = (current: MarketplaceListing) => {
-        const target = inventoryTarget(this.store.read(), intent, current, evidence?.available);
-        if (
-          target.listing.packSource === 'packages' &&
-          current.packageCount !== target.listing.packSize
-        ) {
-          this.saveObservation(current);
-          throw new InputError(
-            'Reported package count changed or is unavailable. Review Set of before publishing.',
-            409,
-          );
+        const state = this.store.read();
+        // One detail read covers every pickup of this listing. Even a paused pickup
+        // can supply an unbilled sale counted in another pickup's available stock.
+        for (const mapping of state.listings) {
+          const otherPickup = mapping.id !== intent.listingId;
+          if (
+            mapping.accountId !== current.accountId ||
+            mapping.sku !== current.sku ||
+            (mapping.skuMappingId && mapping.skuMappingId !== current.id) ||
+            (otherPickup && (!mapping.itemId || mapping.sourceScope !== 'company'))
+          )
+            continue;
+          const missingPickup =
+            hasObservedStockPickup(mapping, listing) && !hasObservedStockPickup(mapping, current);
+          const pickupIssue = missingPickup && stockMappingIssue(state, mapping, true);
+          const changedPack =
+            mapping.packSource === 'packages' &&
+            current.packageCount !== mapping.packSize &&
+            (!otherPickup || current.packageCount !== listing.packageCount);
+          if (pickupIssue || changedPack) {
+            this.saveObservation(current);
+            throw new StockMappingObservationChanged(
+              pickupIssue ||
+                'Reported package count changed or is unavailable. Review Set of before publishing.',
+              otherPickup,
+            );
+          }
         }
+        const target = inventoryTarget(state, intent, current, evidence?.available);
         if (
           (!reduceOnly && target.quantity !== edit.quantity) ||
           target.listing.location !== edit.locationId

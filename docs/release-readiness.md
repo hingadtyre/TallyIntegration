@@ -4,6 +4,12 @@
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
 
+## First sales and stock setup reviews on 5 December 2026
+
+The Windows pilot passed formatting, lint, 899 automated tests and the production build. All 25 checks on the extracted ZIP passed, including upgrade from two older database versions, backup, restore and restart. The package is `Stockbridge-Pilot-0.1.0-2026-12-05T17-47-30-179Z-00664f7a-dirty-win-x64.zip`. Its SHA-256 is `40633aa2812168a92a1b043ac9a3e0f830df52f39bb87913947bc3b5e364b283`. The local receipt is `releases/verify-pilot-TVWf1r/verification.json`.
+
+Local service tests reproduced a company-wide setup warning on the previous build when Flipkart supplied a seller ID for an existing account or omitted a mapped listing or pickup. With the updated build, the first sale for a mapped item reduced stock from 8 to 7 without another setup confirmation. During a pickup dispute, a different item updated from 11 to 9. When the same pickup returned, the shared item still accounted for the outstanding sale. A changed seller identity was rejected. These tests used simulated Flipkart and Tally data. The customer's original trigger and installation remain unverified. [Customer guide](customer-setup.md#set-the-starting-stock-for-automatic-updates)
+
 ## First stock source for a billing-only pickup
 
 For supervised acceptance, use a billing-only pickup with a known Standard or Self-ship order from the existing tracking period. Confirm the actual Tally item and units per sale, keep the pickup paused, and verify the shared item's available stock before and after billing. At an authorized pickup that joins company sync, compare the resulting quantity with Flipkart after the next eligible update. Confirm an unrelated item can still sync. [Customer setup](customer-setup.md#start-using-company-stock-at-a-billing-only-pickup)

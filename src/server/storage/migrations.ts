@@ -5,9 +5,11 @@ import type { Snapshot } from '../../shared/contracts.js';
 import { initialState } from '../seed.js';
 import { updateInventoryObservations } from '../marketplace-catalog.js';
 import { stockConfiguration, trackedBillCheckSignature } from '../stock-configuration.js';
+import { describeStockSetup } from '../stock-setup-review.js';
 import { backupDatabase, writeBackupManifest } from './backup.js';
 import { markLegacyKeepBackForReview, readSnapshot, writeSnapshot } from './records.js';
-import { readMarketplace } from './marketplace-records.js';
+import { readMarketplace, type MarketplaceData } from './marketplace-records.js';
+import { carrySellerReceipts } from './seller-receipts.js';
 import { readBilling } from './billing-records.js';
 import { verifyStockCoverage } from './stock-coverage.js';
 import { verifyBillingOrders } from './billing-orders.js';
@@ -27,6 +29,7 @@ import {
   addTyreAdvertise100,
   upgradeBillingLinks,
   createStockCoverageSchema,
+  createStockSetupDetails,
   addCompanyStockIssue,
   addProposalIssue,
   addItemKeepBack,
@@ -57,13 +60,122 @@ function inTransaction(database: DatabaseSync, change: () => void): void {
 }
 
 /** Move only evidence that was valid immediately before the signature format changed. */
-function migrateCompanyStockSignatures(database: DatabaseSync, state: Snapshot): void {
+function earlierCatalogueMatch(
+  saved: string,
+  ctx: ReturnType<typeof stockConfiguration>,
+  legacy: 'legacy-company' | 'legacy-shared-seller',
+): { learnedSellerId?: string; verifiedListings: string[] } | undefined {
+  const { state, market, billing, company, bindings } = ctx;
+  const matches = (snapshot: Snapshot, catalogue: MarketplaceData) =>
+    stockConfiguration(snapshot, catalogue, billing, company.id, legacy).signature === saved;
+  for (const accountId of ctx.accounts) {
+    const rows = bindings.filter(
+      (row) =>
+        row.accountId === accountId &&
+        ctx.items.get(row.itemId!)?.companyId === company.id &&
+        row.sourceScope === 'company',
+    );
+    if (!rows.length) continue;
+    const offers = new Map(
+      market.listings.filter((r) => r.accountId === accountId).map((r) => [r.sku, r]),
+    );
+    // An old digest can prove continuity only through the same listing and
+    // product. Never infer seller ownership from the SKU or account name alone.
+    const known = rows.filter((row) => {
+      const offer = offers.get(row.sku);
+      return offer && (!row.skuMappingId || row.skuMappingId === offer.id);
+    });
+    if (!known.length) continue;
+    const missing = known.filter((row) => !row.verified && !!row.packConfirmedAt);
+    const verifiedListings = missing
+      .filter((row) => {
+        const units = `${row.packSize} Tally ${row.packSize === 1 ? 'unit' : 'units'} per sale`;
+        return (
+          (row.packSource === 'manual' && row.packEvidence === `Seller confirmed ${units}.`) ||
+          (row.packSource === 'packages' &&
+            row.packageCount === row.packSize &&
+            row.packEvidence === `Confirmed ${units} using the reported package count.`)
+        );
+      })
+      .map((row) => row.id);
+    const recoveredIds = new Set(missing.map((row) => row.id));
+    const priorState = {
+      ...state,
+      listings: state.listings.map((row) =>
+        recoveredIds.has(row.id) ? { ...row, verified: true } : row,
+      ),
+    };
+    const beforePickupLoss = {
+      ...market,
+      listings: market.listings.map((offer) => {
+        if (offer.accountId !== accountId) return offer;
+        const lost = missing.filter(
+          (row) =>
+            row.sku === offer.sku &&
+            !row.skuMappingId &&
+            row.location &&
+            !offer.locations.some((loc) => loc.id === row.location),
+        );
+        return lost.length
+          ? {
+              ...offer,
+              locations: [
+                ...offer.locations,
+                ...lost.map((row) => ({ id: row.location, status: 'ENABLED', quantity: null })),
+              ],
+            }
+          : offer;
+      }),
+    };
+    const candidates = missing.length
+      ? ([
+          [state, market],
+          [priorState, beforePickupLoss],
+        ] as const)
+      : ([[state, market]] as const);
+    for (const [snapshot, catalogue] of candidates) {
+      if (snapshot !== state && matches(snapshot, catalogue)) return { verifiedListings };
+      if (!market.accounts.find((account) => account.id === accountId)?.sellerId) continue;
+      if (
+        !known.some((row) =>
+          catalogue.listings.some(
+            (r) =>
+              r.accountId === accountId &&
+              r.sku === row.sku &&
+              (r.id === row.skuMappingId || r.locations.some((loc) => loc.id === row.location)),
+          ),
+        )
+      )
+        continue;
+      const beforeSellerId = {
+        ...catalogue,
+        accounts: catalogue.accounts.map((a) =>
+          a.id === accountId ? { ...a, sellerId: null } : a,
+        ),
+        listings: catalogue.listings.map((r) =>
+          r.accountId === accountId ? { ...r, sellerId: null } : r,
+        ),
+      };
+      if (matches(snapshot, beforeSellerId))
+        return {
+          learnedSellerId: accountId,
+          verifiedListings: snapshot !== state ? verifiedListings : [],
+        };
+    }
+  }
+}
+
+function migrateCompanyStockSignatures(
+  database: DatabaseSync,
+  state: Snapshot,
+  version: number,
+): void {
   const tracked = database
     .prepare(
       `
-    SELECT company_id, from_at FROM stock_coverage
+    SELECT company_id, from_at, signature FROM stock_coverage
     UNION ALL
-    SELECT company_id, from_at FROM billing_tracking_dates
+    SELECT company_id, from_at, NULL FROM billing_tracking_dates
       WHERE company_id NOT IN (SELECT company_id FROM stock_coverage)
   `,
     )
@@ -75,7 +187,7 @@ function migrateCompanyStockSignatures(database: DatabaseSync, state: Snapshot):
   // existing generation, reservation inputs and last successful observations.
   database.exec('DROP TRIGGER change_reservation_scope_on_baseline');
   const stock = database.prepare(
-    'UPDATE stock_coverage SET signature = ? WHERE company_id = ? AND signature = ?',
+    'UPDATE stock_coverage SET signature = ?, setup_details = ? WHERE company_id = ? AND signature = ?',
   );
   const checks = database.prepare(
     'UPDATE tracked_bill_checks SET signature = ? WHERE company_id = ? AND signature = ?',
@@ -86,9 +198,31 @@ function migrateCompanyStockSignatures(database: DatabaseSync, state: Snapshot):
   for (const row of tracked) {
     const companyId = String(row.company_id);
     const from = String(row.from_at);
-    const previous = stockConfiguration(state, market, billing, companyId, 'legacy-shared-seller');
+    const legacy = version === 25 ? 'legacy-company' : 'legacy-shared-seller';
+    const previous = stockConfiguration(state, market, billing, companyId, legacy);
     const current = stockConfiguration(state, market, billing, companyId);
-    stock.run(current.signature, companyId, previous.signature);
+    const details = JSON.stringify(describeStockSetup(current));
+    const recovered =
+      typeof row.signature === 'string' &&
+      row.signature !== previous.signature &&
+      earlierCatalogueMatch(row.signature, current, legacy);
+    if (recovered) {
+      stock.run(current.signature, details, companyId, row.signature);
+      for (const id of recovered.verifiedListings)
+        database.prepare('UPDATE listings SET verified = 1 WHERE id = ?').run(id);
+      if (recovered.learnedSellerId)
+        carrySellerReceipts(database, current, recovered.learnedSellerId);
+      // The source was the same, but the observation changed. Existing order
+      // journals survive. Calculations must reread the reservation inputs.
+      database
+        .prepare(
+          'UPDATE stock_coverage SET reservation_generation = reservation_generation + 1 WHERE company_id = ?',
+        )
+        .run(companyId);
+    } else {
+      stock.run(current.signature, details, companyId, previous.signature);
+    }
+    if (recovered) continue;
     const oldCheck = trackedBillCheckSignature(previous, from);
     const newCheck = trackedBillCheckSignature(current, from);
     checks.run(newCheck, companyId, oldCheck);
@@ -187,10 +321,11 @@ export function prepareDatabase(
       if (version < 22) upgradeBillingLinks(database);
       if (version < 23) createReservationInputs(database);
       if (version < 24) createTrackedBillHistory(database);
+      createStockSetupDetails(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
-    if (version === 24) {
-      migrateCompanyStockSignatures(database, state);
+    if (version >= 24) {
+      migrateCompanyStockSignatures(database, state, version);
       return;
     }
     // The old-schema reader converted holds to pauses with their drafts and queued work.
@@ -199,7 +334,7 @@ export function prepareDatabase(
         updateInventoryObservations(state, listing);
     }
     writeSnapshot(database, state);
-    migrateCompanyStockSignatures(database, state);
+    migrateCompanyStockSignatures(database, state, version);
   });
   return backupPath;
 }

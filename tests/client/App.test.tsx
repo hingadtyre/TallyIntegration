@@ -989,12 +989,14 @@ test('a company with no stock items retains seller selection and the option to s
 
 test('Tally discovery errors stay on Connections when the seller opens Marketplaces before or after a failed check', async (t) => {
   const state = initialState('live', 'unused');
+  let discoveries = 0;
   let failDiscovery!: (response: Response) => void;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/state') return response(state);
     if (url === '/api/marketplaces') return response({ accounts: [] });
     if (url === '/api/refresh')
       return new Promise<Response>((resolve) => {
+        discoveries++;
         failDiscovery = resolve;
       });
     throw new Error('Unexpected route');
@@ -1004,8 +1006,22 @@ test('Tally discovery errors stay on Connections when the seller opens Marketpla
   const marketplaces = screen.getByRole('button', { name: 'Marketplaces' });
   const failure = 'Tally discovery failed.';
   fireEvent.click(connections);
-  fireEvent.click(screen.getByRole('button', { name: 'Check & discover companies' }));
+  const discover = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Check & discover companies',
+  });
+  discover.focus();
+  fireEvent.click(discover);
+  assert.equal(screen.getByRole('button', { name: 'Checking Tally…' }), discover);
+  assert.ok(discover.querySelector('svg.spin'));
+  assert.equal(discover.getAttribute('aria-disabled'), 'true');
+  assert.equal(document.activeElement, discover);
+  fireEvent.click(discover);
+  assert.equal(discoveries, 1);
   await act(async () => failDiscovery(response({ error: failure }, 503)));
+  assert.equal(screen.getByRole('button', { name: 'Check & discover companies' }), discover);
+  assert.equal(discover.disabled, false);
+  assert.notEqual(discover.getAttribute('aria-disabled'), 'true');
+  assert.equal(discover.querySelector('.spin'), null);
   assert.equal(screen.getByRole('alert').textContent, failure);
   fireEvent.click(connections);
   assert.equal(screen.getByRole('alert').textContent, failure);
@@ -1015,9 +1031,64 @@ test('Tally discovery errors stay on Connections when the seller opens Marketpla
 
   fireEvent.click(connections);
   fireEvent.click(screen.getByRole('button', { name: 'Check & discover companies' }));
+  assert.equal(discoveries, 2);
   fireEvent.click(marketplaces);
   await act(async () => failDiscovery(response({ error: failure }, 503)));
   assert.equal(screen.queryByRole('alert'), null);
+});
+
+test('only the initiating Inventory toolbar shows calculation progress through failure, retry and a company switch', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const state = initialState('demo', 'unused');
+  const poll = pendingResponse();
+  const first = pendingResponse();
+  const retry = pendingResponse();
+  const calculations = [first, retry];
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/state') return ++reads === 1 ? response(state) : poll.promise;
+    assert.equal(url, '/api/calculate');
+    return calculations.shift()!.promise;
+  });
+  render(<App />);
+  await act(async () => {});
+  await act(async () => t.mock.timers.tick(15_000));
+  assert.equal(reads, 2);
+  const calculate = screen.getByRole<HTMLButtonElement>('button', { name: 'Calculate' });
+  assert.equal(calculate.querySelector('.spin'), null);
+  await act(async () => poll.resolve(response(state)));
+
+  calculate.focus();
+  fireEvent.click(calculate);
+  assert.equal(screen.getByRole('button', { name: 'Calculating…' }), calculate);
+  assert.ok(calculate.querySelector('svg.spin'));
+  assert.equal(calculate.getAttribute('aria-disabled'), 'true');
+  assert.equal(document.activeElement, calculate);
+  fireEvent.click(calculate);
+  assert.equal(calculations.length, 1);
+  await act(async () => first.resolve(response({ error: 'Tally did not respond.' }, 503)));
+  assert.equal(screen.getByRole('alert').textContent, 'Tally did not respond.');
+  assert.equal(screen.getByRole('button', { name: 'Calculate' }), calculate);
+  assert.equal(calculate.querySelector('.spin'), null);
+  assert.equal(calculate.disabled, false);
+  assert.notEqual(calculate.getAttribute('aria-disabled'), 'true');
+
+  fireEvent.click(calculate);
+  assert.ok(screen.getByRole('button', { name: 'Calculating…' }));
+  assert.equal(calculations.length, 0);
+  fireEvent.click(screen.getByRole('button', { name: 'Connections' }));
+  const discover = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Check & discover companies',
+  });
+  assert.equal(discover.disabled, true);
+  assert.equal(discover.querySelector('.spin'), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
+  fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: 'demo-b' } });
+  const otherCompany = screen.getByRole<HTMLButtonElement>('button', { name: 'Calculate' });
+  assert.equal(otherCompany.disabled, true);
+  assert.equal(otherCompany.querySelector('.spin'), null);
+  await act(async () => retry.resolve(response({ ...state, calculation: [] })));
+  assert.equal(otherCompany.disabled, false);
 });
 
 test('opening Inventory from a marketplace stock policy focuses the right seller, company and pickup', async (t) => {
@@ -1543,10 +1614,15 @@ test('selected listings keep priority through zero draft, review, publication an
   );
   render(<App />);
   await screen.findByRole('heading', { name: 'Inventory' });
+  const setToZero = screen.getByRole<HTMLButtonElement>('button', { name: /Set to zero/ });
+  assert.ok(setToZero.disabled);
+  fireEvent.click(setToZero);
+  assert.deepEqual(commands, []);
   fireEvent.click(screen.getByLabelText('Select SAMPLE-CEAT-2-2'));
   fireEvent.change(screen.getByLabelText('Filter by brand'), { target: { value: 'MRF' } });
   assert.ok(screen.getByText(/1 hidden by filters/));
-  fireEvent.click(screen.getByRole('button', { name: /Set to zero/ }));
+  assert.equal(setToZero.disabled, false);
+  fireEvent.click(setToZero);
   await screen.findByText(
     'Zero-stock drafts saved. Review and publish to pause Tally sync for these locations.',
   );
@@ -1568,6 +1644,10 @@ test('selected listings keep priority through zero draft, review, publication an
   fireEvent.click(within(dialog).getByRole('button', { name: 'Back to inventory' }));
   assert.equal(screen.queryByRole('dialog'), null);
   fireEvent.change(screen.getByLabelText('Filter by brand'), { target: { value: 'CEAT' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+  assert.ok(setToZero.disabled);
+  fireEvent.click(setToZero);
+  assert.deepEqual(commands, ['/api/zero', '/api/review', '/api/publish']);
   const row = screen.getByRole('row', { name: /SAMPLE-CEAT-2-2/ });
   assert.ok(within(row).getByRole('button', { name: /Resume sync/ }));
   assert.equal(within(row).queryByText('Auto'), null);
@@ -1976,6 +2056,7 @@ for (const blocked of [false, true]) {
     if (!blocked) state.proposals = [proposed];
     const issue = 'Check the stock balance in Tally.';
     let resumes = 0;
+    const pending = pendingResponse();
     t.mock.method(
       globalThis,
       'fetch',
@@ -1998,16 +2079,7 @@ for (const blocked of [false, true]) {
               listingVersion: listing.version,
             },
           ];
-        return response({
-          ...state,
-          calculation: [
-            {
-              listingId: listing.id,
-              status: blocked ? 'blocked' : 'ready',
-              reason: blocked ? issue : undefined,
-            },
-          ],
-        });
+        return pending.promise;
       },
     );
     render(<App />);
@@ -2016,6 +2088,23 @@ for (const blocked of [false, true]) {
     const input = () => row.getByRole('spinbutton') as HTMLInputElement;
     fireEvent.change(input(), { target: { value: '9' } });
     fireEvent.click(row.getByRole('button', { name: /Resume sync/ }));
+    const calculate = screen.getByRole<HTMLButtonElement>('button', { name: 'Calculate' });
+    assert.equal(calculate.disabled, true);
+    assert.equal(calculate.querySelector('.spin'), null);
+    await act(async () =>
+      pending.resolve(
+        response({
+          ...state,
+          calculation: [
+            {
+              listingId: listing.id,
+              status: blocked ? 'blocked' : 'ready',
+              reason: blocked ? issue : undefined,
+            },
+          ],
+        }),
+      ),
+    );
     await (blocked
       ? row.findByText(/Check the stock balance in Tally.*Resume sync to retry/)
       : row.findByText('Publishing resumes Tally sync'));
@@ -2460,13 +2549,23 @@ test('five calculated zeros already observed on Flipkart stay out of review afte
   );
 });
 
-test('bulk Set to zero prepares eligible drafts and identifies a pickup needing pack confirmation', async (t) => {
-  await using workspace = await openStockInventory(t, [5, 3], (state) => {
+test('bulk Set to zero prepares only selected eligible drafts and identifies a selected pickup needing pack confirmation', async (t) => {
+  await using workspace = await openStockInventory(t, [5, 3, 4], (state) => {
     state.listings[1].verified = false;
   });
-  const [eligible, blocked] = workspace.listings;
-  fireEvent.click(await screen.findByRole('button', { name: /Set to zero/ }));
+  const [eligible, blocked, unselected] = workspace.listings;
+  for (const listing of [eligible, blocked])
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select ' + listing.sku }));
+  fireEvent.click(screen.getByRole('button', { name: /Set to zero/ }));
   await screen.findByText(/1 draft ready.*1 listing needs Set of confirmation/);
+  const zeroCalls = workspace.requests.mock.calls.filter(
+    (call) => call.arguments[0] === '/api/zero',
+  );
+  assert.equal(zeroCalls.length, 1);
+  assert.deepEqual(
+    JSON.parse(String(zeroCalls[0].arguments[1]?.body)).listingIds.sort(),
+    [eligible.id, blocked.id].sort(),
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Show 1 affected listing' }));
   assert.ok(
     screen.getByRole('button', { name: `Fix Set of for ${blocked.sku} at ${blocked.location}` }),
@@ -2475,6 +2574,7 @@ test('bulk Set to zero prepares eligible drafts and identifies a pickup needing 
   const review = within(await screen.findByRole('dialog', { name: 'Review proposed stock' }));
   assert.ok(review.getByText(eligible.sku));
   assert.equal(review.queryByText(blocked.sku), null);
+  assert.equal(review.queryByText(unselected.sku), null);
   const saved = workspace.store.read();
   assert.deepEqual(
     saved.proposals.map((draft) => [draft.listingId, draft.quantity]),
@@ -2569,9 +2669,11 @@ test('Calculate skips paused drafts, bulk Resume sync uses selected pauses, and 
   const [discarded, outside, , , paused] = listings;
   const bulkResume = await screen.findByRole<HTMLButtonElement>('button', { name: 'Resume sync' });
   assert.ok(bulkResume.disabled);
-  fireEvent.click(await screen.findByRole('button', { name: /Set to zero/ }));
+  fireEvent.click(screen.getByLabelText('Select all filtered listings'));
+  fireEvent.click(screen.getByRole('button', { name: /Set to zero/ }));
   await screen.findByText(/Zero-stock drafts saved/);
   assert.ok(store.read().proposals.every((draft) => draft.edited && draft.quantity === 0));
+  fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
   fireEvent.change(screen.getByLabelText('Filter by pack size'), { target: { value: '1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Calculate' }));
   await screen.findByText(/1 paused listing skipped/);
@@ -2659,7 +2761,8 @@ test('Calculate skips paused drafts, bulk Resume sync uses selected pauses, and 
 test('Calculate groups blocked listings by reason and keeps their saved drafts out of Review', async (t) => {
   await using workspace = await openStockInventory(t, [3, 3, 3, 3, 3]);
   const { listings, store } = workspace;
-  fireEvent.click(await screen.findByRole('button', { name: /Set to zero/ }));
+  fireEvent.click(await screen.findByLabelText('Select all filtered listings'));
+  fireEvent.click(screen.getByRole('button', { name: /Set to zero/ }));
   await screen.findByText(/Zero-stock drafts saved/);
   assert.ok(!screen.getByRole<HTMLButtonElement>('button', { name: /Review changes/ }).disabled);
   store.update((state) => {
@@ -2712,6 +2815,8 @@ test('a mixed calculation links to the affected Set of and reviews only the read
   // The failed row still has an older draft. It must stay out of the ready review.
   state.proposals = [{ ...draft, listingId: blocked.id }];
   const reviews: string[][] = [];
+  const recheck = pendingResponse();
+  let rechecks = 0;
   t.mock.method(
     globalThis,
     'fetch',
@@ -2725,11 +2830,8 @@ test('a mixed calculation links to the affected Set of and reviews only the read
       }
       if (path === '/api/calculate' && blocked.verified) {
         assert.deepEqual(JSON.parse(String(options?.body)).listingIds, [blocked.id]);
-        return response({
-          ...state,
-          proposals: [{ ...draft, listingId: blocked.id }],
-          calculation: [{ listingId: blocked.id, status: 'ready' }],
-        });
+        rechecks++;
+        return recheck.promise;
       }
       if (path === '/api/calculate')
         return response({
@@ -2803,7 +2905,22 @@ test('a mixed calculation links to the affected Set of and reviews only the read
   fireEvent.click(screen.getByRole('button', { name: /Fix Set of for/ }));
   const repair = await screen.findByRole('dialog', { name: 'Edit Set of' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: /I confirm the item/ }));
-  fireEvent.click(within(repair).getByRole('button', { name: 'Save Set of' }));
+  await act(async () =>
+    fireEvent.click(within(repair).getByRole('button', { name: 'Save Set of' })),
+  );
+  assert.equal(rechecks, 1);
+  const calculate = screen.getByRole<HTMLButtonElement>('button', { name: 'Calculate' });
+  assert.equal(calculate.disabled, true);
+  assert.equal(calculate.querySelector('.spin'), null);
+  await act(async () =>
+    recheck.resolve(
+      response({
+        ...state,
+        proposals: [{ ...draft, listingId: blocked.id }],
+        calculation: [{ listingId: blocked.id, status: 'ready' }],
+      }),
+    ),
+  );
   await screen.findByText('1 draft ready');
   assert.equal(screen.queryByRole('button', { name: /Fix Set of for/ }), null);
   fireEvent.click(screen.getByRole('button', { name: /Review changes/ }));

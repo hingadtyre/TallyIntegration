@@ -4,6 +4,7 @@ import type { Snapshot } from '../shared/contracts.js';
 import type { MarketplaceListingStatus } from '../shared/marketplace-contracts.js';
 import { sampleLedger } from './billing-sample.js';
 import { stockConfiguration } from './stock-configuration.js';
+import { describeStockSetup } from './stock-setup-review.js';
 import { readBilling, writeBilling, type BillingData } from './storage/billing-records.js';
 import {
   readMarketplace,
@@ -226,13 +227,18 @@ export function installDemoWorkspace(database: DatabaseSync): void {
       writeSnapshot(database, state);
       writeMarketplace(database, market);
       writeBilling(database, billing);
-      writeStockCoverage(database, {
-        companyId,
-        from: new Date(saleDay(at) + 'T00:00:00+05:30').toISOString(),
-        signature: stockConfiguration(state, market, billing, companyId).signature,
-        checkedThrough: null,
-        orders: [],
-      });
+      const setup = stockConfiguration(state, market, billing, companyId);
+      writeStockCoverage(
+        database,
+        {
+          companyId,
+          from: new Date(saleDay(at) + 'T00:00:00+05:30').toISOString(),
+          signature: setup.signature,
+          checkedThrough: null,
+          orders: [],
+        },
+        describeStockSetup(setup),
+      );
     }
     database.exec('COMMIT');
   } catch (error) {

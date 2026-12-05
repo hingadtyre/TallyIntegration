@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 25;
+export const CURRENT_SCHEMA_VERSION = 26;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -26,7 +26,8 @@ export function createSchema(
     | 22
     | 23
     | 24
-    | 25 = CURRENT_SCHEMA_VERSION,
+    | 25
+    | 26 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -145,6 +146,13 @@ export function createSchema(
   if (version >= 21) addTyreAdvertise100(database);
   if (version >= 23) createReservationInputs(database);
   if (version >= 24) createTrackedBillHistory(database);
+  if (version >= 26) createStockSetupDetails(database);
+}
+
+export function createStockSetupDetails(database: DatabaseSync): void {
+  database.exec(
+    'ALTER TABLE stock_coverage ADD COLUMN setup_details TEXT CHECK (setup_details IS NULL OR json_valid(setup_details))',
+  );
 }
 
 export function createTrackedBillHistory(database: DatabaseSync): void {

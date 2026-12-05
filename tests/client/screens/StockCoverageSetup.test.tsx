@@ -83,6 +83,7 @@ test('reviewing changed stock and billing setup keeps the existing date and requ
         checkedThrough: null,
         setupReview: {
           orderCount: 2,
+          changes: ['Retail · Red · Shop · Set of changed from 1 to 2.'],
           sellers: [
             {
               name: 'Retail',
@@ -114,6 +115,7 @@ test('reviewing changed stock and billing setup keeps the existing date and requ
   );
   fireEvent.click(await screen.findByRole('button', { name: 'Review changed setup' }));
   assert.ok(screen.getByText(/2 order items in the stock history/));
+  assert.ok(screen.getByText('Retail · Red · Shop · Set of changed from 1 to 2.'));
   assert.ok(screen.getByText(/Retail.*Sales.*Narration.*Invoice number/));
   assert.ok(screen.getByText(/Red.*Shop.*Tyre.*2 ea/));
   assert.equal(screen.queryByLabelText('Track orders from (India)'), null);

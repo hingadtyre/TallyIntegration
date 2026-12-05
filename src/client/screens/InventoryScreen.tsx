@@ -92,6 +92,7 @@ export function InventoryScreen({
   } | null>(null);
   const [removeListing, setRemoveListing] = useState<Listing | null>(null);
   const [historyListing, setHistoryListing] = useState<Listing | null>(null);
+  const [calculating, setCalculating] = useState(false);
   const [lastCalculation, setLastCalculation] = useState<{
     scope: string;
     action: InventoryDraftAction;
@@ -139,6 +140,7 @@ export function InventoryScreen({
   const reviewDraftIds = inventoryReviewDraftIds(state, proposals);
   const groups = inventoryGroups(state, filters, reviewDraftIds);
   const scope = actionScope(state, filters, selected, groups);
+  const selectedListingIds = selected.length ? scope : [];
   // Calculating in Saved proposals can remove matching rows from that view.
   const scopeKey = JSON.stringify([
     companyId,
@@ -253,7 +255,7 @@ export function InventoryScreen({
         });
     }
   }
-  const hiddenSelected = selected.filter((id) => !visibleIds.includes(id)).length;
+  const hiddenSelected = selectedListingIds.filter((id) => !visibleListings.has(id)).length;
   const reviewIds = scope.filter((id) => reviewDraftIds.has(id) && !blockedIds.has(id));
   const scopedProposalCount = reviewIds.length;
   const draftCount = companyListings.filter((listing) => reviewDraftIds.has(listing.id)).length;
@@ -287,6 +289,15 @@ export function InventoryScreen({
     const result = await workspace.calculate(companyId, listingIds, action, listingVersion);
     if (result.ok) setLastCalculation({ scope: scopeKey, action, rows: result.value });
     return result.ok;
+  }
+  async function calculateInventoryScope() {
+    if (busy || calculating) return;
+    setCalculating(true);
+    try {
+      await calculate(scope, 'calculate');
+    } finally {
+      setCalculating(false);
+    }
   }
   async function togglePause(listing: Listing) {
     if (listing.paused) return calculate([listing.id], 'resume', listing.version);
@@ -680,7 +691,7 @@ export function InventoryScreen({
                 ? hiddenSelected
                   ? ` · ${hiddenSelected} hidden by filters`
                   : ' · selection takes priority'
-                : ' · all matching rows'}
+                : ' · none selected'}
               {selected.length > 0 && (
                 <>
                   {' '}
@@ -695,11 +706,12 @@ export function InventoryScreen({
           <div className="bulk-actions">
             <button
               className="button secondary compact"
-              disabled={!!busy || !scope.length || dirtyListings.length > 0}
-              onClick={() => void calculate(scope, 'calculate')}
+              disabled={!calculating && (!!busy || !scope.length || dirtyListings.length > 0)}
+              aria-disabled={calculating || undefined}
+              onClick={() => void calculateInventoryScope()}
             >
-              <Icon name="refresh" />
-              Calculate
+              <Icon name="refresh" className={calculating ? 'spin' : ''} />
+              {calculating ? 'Calculating…' : 'Calculate'}
             </button>
             <button
               className="button secondary compact"
@@ -723,10 +735,14 @@ export function InventoryScreen({
             </button>
             <button
               className="button secondary compact"
-              disabled={!!busy || !scope.length || dirtyListings.length > 0}
-              onClick={() => void calculate(scope, 'zero')}
+              disabled={!!busy || !selectedListingIds.length || dirtyListings.length > 0}
+              title="Prepare zero-stock drafts for the selected listings. Review before publishing."
+              onClick={() => void calculate(selectedListingIds, 'zero')}
             >
-              <span className="zero-symbol">0</span>Set to zero
+              <span className="zero-symbol" aria-hidden="true">
+                0
+              </span>
+              Set to zero
             </button>
             <button
               className="button primary compact"

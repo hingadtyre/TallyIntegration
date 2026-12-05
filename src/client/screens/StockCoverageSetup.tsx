@@ -231,6 +231,19 @@ export function StockCoverageSetup({
                 {companyName ?? 'this Tally company'}. Keep all tracked orders and recheck stock for
                 the {status.setupReview.orderCount} order items in the stock history.
               </p>
+              <h3>Changes since confirmation</h3>
+              {status.setupReview.changes?.length ? (
+                <ul>
+                  {status.setupReview.changes.map((change, index) => (
+                    <li key={index}>{change}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>
+                  The exact change is unavailable. Check the sellers, billing rules and mappings
+                  below against your retained sales.
+                </p>
+              )}
               <h3>Current billing setup</h3>
               <ul>
                 {status.setupReview.sellers.map((seller, i) => (

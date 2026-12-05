@@ -19,6 +19,27 @@ function ruleVersion(state: Snapshot, listing: Listing): string {
   return listing.tyreAdvertise100 ? base + '+advertise-100-v1' : base;
 }
 
+/** Explain a previously configured stock source that now needs the seller's attention. */
+export function stockMappingIssue(
+  state: Snapshot,
+  listing: Listing,
+  missingPickup = false,
+): string | undefined {
+  if (!listing.itemId || listing.sourceScope !== 'company' || !listing.location) return;
+  const changedPack =
+    listing.packSource === 'packages' &&
+    listing.packageCount != null &&
+    listing.packageCount !== listing.packSize;
+  if (listing.verified && !changedPack && !missingPickup) return;
+  const seller = state.accounts.find((account) => account.id === listing.accountId);
+  const destination = `${seller?.name ?? listing.accountId}, SKU ${listing.sku}, pickup ${listing.location}`;
+  if (changedPack)
+    return `The reported package count for ${destination} changed from ${listing.packSize} to ${listing.packageCount}. Review Set of in Inventory and confirm the Tally units per sale.`;
+  if (missingPickup || !listing.observedAt)
+    return `Flipkart has not verified ${destination}. Check that pickup in Flipkart and refresh this seller's listings in Stockbridge.`;
+  return `Review the stock mapping for ${destination} in Inventory. Confirm the pickup, Tally stock item and Set of.`;
+}
+
 export function requireStockSource(
   state: Snapshot,
   listing: Listing,
@@ -32,6 +53,8 @@ export function requireStockSource(
   if (!item || item.id !== listing.itemId || item.physical === null || !item.observedAt)
     throw new InputError('Refresh valid source stock before calculating.');
   if (item.keepBackPreviousUnit !== undefined) throw new InputError(keepBackUnitIssue, 409);
+  const mappingIssue = stockMappingIssue(state, listing);
+  if (mappingIssue) throw new InputError(mappingIssue);
   if (!listing.verified || !listing.packSize)
     throw new InputError('Verify the mapping and pack size first.');
   if (

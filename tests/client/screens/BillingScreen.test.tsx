@@ -188,6 +188,10 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
   assert.match(screen.getByRole('table', { name: 'Tracked orders' }).textContent!, /INV-4/);
   assert.ok(screen.getByText('Flipkart could not check Express orders.'));
   fireEvent.click(screen.getByRole('button', { name: 'Retry Express orders' }));
+  assert.equal(
+    screen.getByRole('button', { name: 'Refresh tracked orders' }).querySelector('.spin'),
+    null,
+  );
   assert.match(screen.getByRole('table', { name: 'Tracked orders' }).textContent!, /INV-4/);
   assert.equal(
     screen.getByRole<HTMLButtonElement>('button', { name: 'Checking Express orders…' }).disabled,
@@ -524,10 +528,20 @@ test('all filters use the same seller history, including older Smart orders, rev
       .getAllByRole<HTMLButtonElement>('button')
       .every((button) => button.disabled),
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
+  const refreshButton = screen.getByRole('button', { name: 'Refresh tracked orders' });
+  refreshButton.focus();
+  fireEvent.click(refreshButton);
+  assert.equal(screen.getByRole('button', { name: 'Refreshing tracked orders…' }), refreshButton);
+  assert.ok(refreshButton.querySelector('.spin'));
+  assert.equal(refreshButton.getAttribute('aria-disabled'), 'true');
+  assert.equal(document.activeElement, refreshButton);
+  fireEvent.click(refreshButton);
+  assert.equal(refreshes, 2);
   assert.ok(table().getByText('CONFLICT'));
   latest = { orders: [history.orders[0]], billed: [automatic] };
   await act(async () => pending.resolve(response({ saved: true })));
+  assert.equal(screen.getByRole('button', { name: 'Refresh tracked orders' }), refreshButton);
+  assert.equal(refreshButton.querySelector('.spin'), null);
   assert.ok(table().getByText('AUG-1'));
   assert.equal(table().queryByText('AUG-2'), null);
   assert.equal(refreshes, 2);
@@ -1288,6 +1302,7 @@ test('saving a billing-only date immediately checks all fulfilment types without
   const scope = { companyId: 'company', accountId: 'first' };
   const from = '2026-11-24T18:30:00.000Z';
   const groupReads: unknown[] = [];
+  const initialCheck = pendingResponse();
   let previewReads = 0;
   t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
@@ -1317,7 +1332,7 @@ test('saving a billing-only date immediately checks all fulfilment types without
         return response({ error: 'Recent seller-fulfilled preview unavailable.' }, 503);
       case '/api/billing/tracked-refresh':
         groupReads.push(body);
-        return response({ saved: true });
+        return initialCheck.promise;
       case '/api/billing/tracked-page': {
         if (!groupReads.length)
           return response({
@@ -1371,6 +1386,12 @@ test('saving a billing-only date immediately checks all fulfilment types without
     target: { value: '2026-11-25' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Save billing start date' }));
+  await screen.findByText('Checking Flipkart orders and Tally bills…');
+  assert.equal(
+    screen.getByRole('button', { name: 'Refresh tracked orders' }).querySelector('.spin'),
+    null,
+  );
+  await act(async () => initialCheck.resolve(response({ saved: true })));
   const tracked = within(await screen.findByRole('table', { name: 'Tracked orders' }));
   assert.ok(tracked.getByText('FBF-SALE'));
   assert.equal(document.activeElement, screen.getByRole('heading', { name: 'Tracked orders' }));
@@ -1611,6 +1632,62 @@ test('review displays an older saved Indian day and cancel restores it without s
   assert.deepEqual(requests, ['/api/billing/coverage']);
 });
 
+test('the saved billing setup row precedes the entire tracked orders section and remains available for empty results', async (t) => {
+  const inventory = initialState('demo', 'unused');
+  const trackingFrom = '2026-11-15T18:30:00.000Z';
+  const savedRule = { ...rule, field: 'narration', reference: 'orderItemId' };
+  const history: TrackedBillHistory = {
+    orders: [{ ...item, orderDate: item.orderDate!, status: 'unmatched', canFindBill: true }],
+    billed: [],
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/workspace'))
+      return response({ rule: savedRule, trackingFrom, report: null });
+    if (url.endsWith('/coverage')) return response({ from: trackingFrom, current: true });
+    assert.equal(url, '/api/billing/tracked-page');
+    return savedPage(history, JSON.parse(String(init?.body)));
+  });
+  render(
+    <BillingScreen
+      companyId={inventory.companies[0].id}
+      accountId={inventory.accounts[0].id}
+      inventory={inventory}
+      onSaveMapping={async () => assert.fail()}
+      onAccountChange={assert.fail}
+      onConnect={assert.fail}
+    />,
+  );
+
+  const table = await screen.findByRole('table', { name: 'Tracked orders' });
+  const summary = screen
+    .getByText(/Saved billing setup/, { selector: 'summary, summary *' })
+    .closest('summary')!;
+  const details = summary.closest('details')!;
+  const pageHeading = screen.getByRole('heading', { name: 'Order matching', level: 1 });
+  const orders = screen
+    .getByRole('heading', { name: 'Tracked orders', level: 2 })
+    .closest('section')!;
+  const search = screen.getByLabelText('Search by bill or order number');
+  assert.equal(details.open, false);
+  assert.ok(summary.textContent?.includes(savedRule.ledgerName));
+  assert.ok(pageHeading.compareDocumentPosition(details) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(details.nextElementSibling, orders);
+  assert.ok(orders.contains(table));
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  assert.ok(within(details).getByText('Narration'));
+  assert.ok(within(details).getByText('Order item ID'));
+  assert.ok(within(details).getByRole('button', { name: 'Change setup' }));
+  fireEvent.click(summary);
+  fireEvent.change(search, { target: { value: 'unknown bill' } });
+  const empty = await screen.findByText('No order items match your search.');
+  assert.equal(screen.queryByRole('table', { name: 'Tracked orders' }), null);
+  assert.ok(details.isConnected);
+  assert.ok(details.compareDocumentPosition(empty) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  fireEvent.click(summary);
+  assert.ok(within(details).getByRole('button', { name: 'Change setup' }));
+});
+
 test('refreshing tracked orders picks up a tracking date and starting stock changed in another tab', async (t) => {
   const original = '2026-11-19T18:30:00.000Z';
   const changed = '2026-11-22T18:30:00.000Z';
@@ -1774,6 +1851,12 @@ test('changing the company date refreshes tracked orders; the short preview runs
   fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
   await screen.findByText('CURRENT-ORDER');
   assert.deepEqual(periods, []);
+  const summary = screen
+    .getByText(/Saved billing setup/, { selector: 'summary, summary *' })
+    .closest('summary')!;
+  fireEvent.click(summary);
+  assert.ok(within(summary.closest('details')!).getByText('I match bills manually'));
+  assert.equal(within(summary.closest('details')!).queryByText('Order reference'), null);
   fireEvent.click(screen.getByRole('button', { name: 'Change setup' }));
   assert.equal(screen.queryByRole('table', { name: 'Tracked orders' }), null);
   fireEvent.change(screen.getByLabelText('Order period'), { target: { value: '7' } });

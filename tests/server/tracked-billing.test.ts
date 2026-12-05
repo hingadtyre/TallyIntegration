@@ -1443,6 +1443,46 @@ test('opening, paging and searching saved bill matches never fetch seller orders
   );
 });
 
+test('saved bill matches survive another company losing a pickup or disputing its package count', async (t) => {
+  const f = fixture(t);
+  f.store.updateMarketplace((market, state) => {
+    const companyId = 'tally:other';
+    state.companies.push({ ...state.companies[0], id: companyId, name: 'Other books' });
+    state.items.push({ ...state.items[0], id: 'other-tyre', companyId });
+    state.listings.push({
+      ...state.listings[0],
+      id: 'other-mapping',
+      sku: 'OTHER',
+      itemId: 'other-tyre',
+      packSource: 'packages',
+      packageCount: 2,
+      packageAvailable: true,
+    });
+    market.listings.push({ ...market.listings[0], id: 'other-offer', sku: 'OTHER' });
+  });
+  f.orders.set('standard', [f.sale('line-a')]);
+  f.bills.push(f.voucher('TALLY-100', 'line-a'));
+  await f.command('tracked-refresh');
+  const page = () => f.command('tracked-page', { search: 'line-a' }) as Promise<TrackedBillPage>;
+  const saved = await page();
+  assert.equal(saved.billed[0]?.bill.number, 'TALLY-100');
+  f.store.updateMarketplace((market) => {
+    market.listings.find((offer) => offer.id === 'other-offer')!.locations = [];
+  });
+  f.reopenLookup();
+  assert.deepEqual(await page(), saved);
+  f.store.update((state) => {
+    const mapping = state.listings.find((row) => row.id === 'other-mapping')!;
+    mapping.packageCount = 3;
+    mapping.verified = false;
+  });
+  assert.deepEqual(await page(), saved);
+  f.store.updateMarketplace((market) => {
+    market.listings.find((offer) => offer.id === 'remote-listing')!.locations = [];
+  });
+  assert.equal((await page()).hasSnapshot, false);
+});
+
 test('a failed shipment refresh retains the last verified status and the last complete check across restart', async (t) => {
   const f = fixture(t);
   const original = {

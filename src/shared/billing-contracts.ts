@@ -1,6 +1,18 @@
 export type BillField = 'reference' | 'number' | 'narration' | 'manual';
 export type OrderReference = 'orderId' | 'orderItemId' | 'invoiceNumber';
 
+export const fieldLabels: Record<BillField, string> = {
+  reference: 'Voucher reference',
+  number: 'Voucher number',
+  narration: 'Narration',
+  manual: 'I match bills manually',
+};
+export const referenceLabels: Record<OrderReference, string> = {
+  orderId: 'Order ID',
+  orderItemId: 'Order item ID',
+  invoiceNumber: 'Invoice number',
+};
+
 export const billingFulfilments = ['standard', 'selfShip', 'express', 'smart', 'fbf'] as const;
 export type BillingFulfilment = (typeof billingFulfilments)[number];
 

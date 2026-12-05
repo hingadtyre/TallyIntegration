@@ -16,6 +16,7 @@ export function ConnectionsScreen({
   onOpenMarketplaces?: () => void;
 }) {
   const { busy, refreshTally } = workspace;
+  const checkingTally = busy === 'Refreshing Tally';
   return (
     <>
       <div className="page-heading">
@@ -45,11 +46,14 @@ export function ConnectionsScreen({
           <div className="connection-actions">
             <button
               className="button primary"
-              disabled={!!busy}
-              onClick={() => void refreshTally()}
+              disabled={!!busy && !checkingTally}
+              aria-disabled={checkingTally || undefined}
+              onClick={() => {
+                if (!busy) void refreshTally();
+              }}
             >
-              <Icon name="refresh" />
-              Check & discover companies
+              <Icon name="refresh" className={checkingTally ? 'spin' : ''} />
+              {checkingTally ? 'Checking Tally…' : 'Check & discover companies'}
             </button>
             <button className="text-button" onClick={onOpenSettings}>
               Open Tally settings

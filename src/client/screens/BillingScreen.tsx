@@ -8,7 +8,7 @@ import type {
   TrackedBillOrder,
 } from '../../shared/billing-contracts.js';
 import { billingPreviewPeriod } from '../../shared/billing-contracts.js';
-import { CheckTime } from '../components.js';
+import { CheckTime, Icon } from '../components.js';
 import { formatIndiaDay } from '../format.js';
 import type { Snapshot } from '../../shared/contracts.js';
 import { errorMessage, requestJson } from '../api.js';
@@ -176,7 +176,7 @@ function BillingReview({
   const focusTrackedHeading = useRef(false);
   const previewRequest = useRef<AbortController | null>(null);
   const { rule, report, trackingFrom } = workspace;
-  const tracked = !!(trackingFrom && rule) && !setupOpen;
+  const tracked = !!trackingFrom && !!rule && !setupOpen;
   useEffect(() => {
     if (tracked && focusTrackedHeading.current) {
       trackedHeading.current?.focus();
@@ -418,6 +418,49 @@ function BillingReview({
     }
   }
   const shownRule = tracked ? rule : (report?.rule ?? rule);
+  const ruleDetails = shownRule && (
+    <dl className={tracked ? 'billing-rule-fields' : 'connection-details'}>
+      {!tracked && (
+        <div>
+          <dt>Sales bill ledger</dt>
+          <dd>{shownRule.ledgerName}</dd>
+        </div>
+      )}
+      <div>
+        <dt>Bill reference field</dt>
+        <dd>{fieldLabels[shownRule.field]}</dd>
+      </div>
+      {shownRule.field !== 'manual' && (
+        <div>
+          <dt>Order reference</dt>
+          <dd>{referenceLabels[shownRule.reference]}</dd>
+        </div>
+      )}
+    </dl>
+  );
+  function editBillingSetup() {
+    if (
+      coverageDirty &&
+      !window.confirm('Discard unsaved tracking changes and edit billing setup?')
+    )
+      return;
+    if (tracked) {
+      setWorkspace((previous) => ({ ...previous, report: null }));
+      setSetupOpen(true);
+    }
+    setEditing(true);
+    setError('');
+    setNotice('');
+  }
+  const changeSetupButton = (
+    <button
+      className={tracked ? 'button secondary compact' : 'text-button'}
+      disabled={locked}
+      onClick={editBillingSetup}
+    >
+      Change setup
+    </button>
+  );
   const previewAt =
     report && !periodChanged
       ? report.checkedAt
@@ -458,52 +501,64 @@ function BillingReview({
           {notice}
         </p>
       )}
-      {tracked && trackingFrom && (
-        <BillingResults
-          key={localTrackingDate}
-          trackingFrom={trackingFrom}
-          tracking={{
-            companyId,
-            accountId,
-            revision: trackingRevision,
-            views: trackedViews,
-            lastCompleteAt: workspace.lastTrackedCheckAt,
-            headingRef: trackedHeading,
-            onTrackingDateChanged: syncCheckedDate,
-            renderDateEditor: coverageSetup,
-            onFind: openBillFinder,
-            onRelease: (order, shipment) => void releaseTracked(order, shipment),
-            onReceive: (order) => void receiveTracked(order),
-            renderMapping: (order, disabled) => (
-              <TrackedListingMapping
-                order={order}
-                inventory={inventory}
-                companyId={companyId}
-                accountId={accountId}
-                busy={disabled}
-                onSaveMapping={onSaveMapping}
-                onMapped={() => {
-                  setError('');
-                  setNotice('Listing mapping saved for ' + order.orderItemId + '.');
-                  setTrackingRevision((value) => value + 1);
-                }}
-              />
-            ),
-          }}
-          busy={locked}
-        />
-      )}
-      <section className="panel settings-panel billing-panel">
-        <h2>
-          {tracked
-            ? 'Saved billing setup'
-            : editing
+      {tracked ? (
+        <>
+          <details className="panel saved-billing-setup">
+            <summary>
+              <strong>Saved billing setup</strong>
+              <span className="billing-ledger">
+                <small>Sales bill ledger</small> {rule.ledgerName}
+              </span>
+              <Icon name="chevron" />
+            </summary>
+            <div className="billing-rule-body">
+              {ruleDetails}
+              {changeSetupButton}
+            </div>
+          </details>
+          <BillingResults
+            key={localTrackingDate}
+            trackingFrom={trackingFrom}
+            tracking={{
+              companyId,
+              accountId,
+              revision: trackingRevision,
+              views: trackedViews,
+              lastCompleteAt: workspace.lastTrackedCheckAt,
+              headingRef: trackedHeading,
+              onTrackingDateChanged: syncCheckedDate,
+              renderDateEditor: coverageSetup,
+              onFind: openBillFinder,
+              onRelease: (order, shipment) => void releaseTracked(order, shipment),
+              onReceive: (order) => void receiveTracked(order),
+              renderMapping: (order, disabled) => (
+                <TrackedListingMapping
+                  order={order}
+                  inventory={inventory}
+                  companyId={companyId}
+                  accountId={accountId}
+                  busy={disabled}
+                  onSaveMapping={onSaveMapping}
+                  onMapped={() => {
+                    setError('');
+                    setNotice('Listing mapping saved for ' + order.orderItemId + '.');
+                    setTrackingRevision((value) => value + 1);
+                  }}
+                />
+              ),
+            }}
+            busy={locked}
+          />
+        </>
+      ) : (
+        <section className="panel settings-panel billing-panel">
+          <h2>
+            {editing
               ? 'Set up bill matching'
               : confirmed || !report
                 ? 'Saved billing setup'
                 : 'Review billing setup'}
-        </h2>
-        {!tracked && (
+          </h2>
           <label className="field billing-period">
             <span>Order period</span>
             <select
@@ -519,62 +574,46 @@ function BillingReview({
               <option value={30}>Last 30 days</option>
             </select>
           </label>
-        )}
-        {editing ? (
-          <BillingSetup
-            companyId={companyId}
-            accountId={accountId}
-            initialRule={shownRule}
-            onDirtyChange={setSetupDirty}
-            busy={locked}
-            onPreview={(draft) => preview(draft, days)}
-            onCancel={
-              setupOpen && trackingFrom
-                ? backToTracked
-                : shownRule
-                  ? () => {
-                      setEditing(false);
-                      setError('');
-                      if (rule && (!report || confirmed) && periodChanged) void preview(rule, days);
-                    }
-                  : undefined
-            }
-          />
-        ) : (
-          shownRule && (
-            <>
-              <dl className="connection-details">
-                <div>
-                  <dt>Sales bill ledger</dt>
-                  <dd>{shownRule.ledgerName}</dd>
-                </div>
-                <div>
-                  <dt>Bill reference field</dt>
-                  <dd>{fieldLabels[shownRule.field]}</dd>
-                </div>
-                {shownRule.field !== 'manual' && (
-                  <div>
-                    <dt>Order reference</dt>
-                    <dd>{referenceLabels[shownRule.reference]}</dd>
-                  </div>
+          {editing ? (
+            <BillingSetup
+              companyId={companyId}
+              accountId={accountId}
+              initialRule={shownRule}
+              onDirtyChange={setSetupDirty}
+              busy={locked}
+              onPreview={(draft) => preview(draft, days)}
+              onCancel={
+                setupOpen && trackingFrom
+                  ? backToTracked
+                  : shownRule
+                    ? () => {
+                        setEditing(false);
+                        setError('');
+                        if (rule && (!report || confirmed) && periodChanged)
+                          void preview(rule, days);
+                      }
+                    : undefined
+              }
+            />
+          ) : (
+            shownRule && (
+              <>
+                {ruleDetails}
+                {report && !confirmed && (
+                  <p>
+                    Review the preview below, then save these settings to use them for this seller.
+                  </p>
                 )}
-              </dl>
-              {!tracked && report && !confirmed && (
-                <p>
-                  Review the preview below, then save these settings to use them for this seller.
-                </p>
-              )}
-              <div className="billing-actions">
-                {!tracked && report && !confirmed && (
-                  <button
-                    className="button primary"
-                    disabled={locked || !visibleReport}
-                    onClick={() => void confirm()}
-                  >
-                    Confirm billing setup
-                  </button>
-                )}
-                {!tracked && (
+                <div className="billing-actions">
+                  {report && !confirmed && (
+                    <button
+                      className="button primary"
+                      disabled={locked || !visibleReport}
+                      onClick={() => void confirm()}
+                    >
+                      Confirm billing setup
+                    </button>
+                  )}
                   <button
                     className="button secondary"
                     aria-describedby="billing-preview-check-time"
@@ -583,51 +622,29 @@ function BillingReview({
                   >
                     Refresh preview
                   </button>
-                )}
-                <button
-                  className="text-button"
-                  disabled={locked}
-                  onClick={() => {
-                    if (
-                      coverageDirty &&
-                      !window.confirm('Discard unsaved tracking changes and edit billing setup?')
-                    )
-                      return;
-                    if (tracked) {
-                      setWorkspace((previous) => ({ ...previous, report: null }));
-                      setSetupOpen(true);
-                    }
-                    setEditing(true);
-                    setError('');
-                    setNotice('');
-                  }}
-                >
-                  Change setup
-                </button>
-                {setupOpen && trackingFrom ? (
-                  <button className="text-button" disabled={locked} onClick={backToTracked}>
-                    Back to tracked orders
-                  </button>
-                ) : (
-                  !tracked &&
-                  rule &&
-                  report &&
-                  !confirmed && (
-                    <button
-                      className="text-button"
-                      disabled={locked}
-                      onClick={() => {
-                        setWorkspace((previous) => ({ ...previous, report: null }));
-                        setError('');
-                        setNotice('');
-                        void preview(rule, days);
-                      }}
-                    >
-                      Return to saved setup
+                  {changeSetupButton}
+                  {setupOpen && trackingFrom ? (
+                    <button className="text-button" disabled={locked} onClick={backToTracked}>
+                      Back to tracked orders
                     </button>
-                  )
-                )}
-                {!tracked && (
+                  ) : (
+                    rule &&
+                    report &&
+                    !confirmed && (
+                      <button
+                        className="text-button"
+                        disabled={locked}
+                        onClick={() => {
+                          setWorkspace((previous) => ({ ...previous, report: null }));
+                          setError('');
+                          setNotice('');
+                          void preview(rule, days);
+                        }}
+                      >
+                        Return to saved setup
+                      </button>
+                    )
+                  )}
                   <span className="source-check-times" id="billing-preview-check-time">
                     <CheckTime
                       source="Order and bill preview"
@@ -641,12 +658,12 @@ function BillingReview({
                       }
                     />
                   </span>
-                )}
-              </div>
-            </>
-          )
-        )}
-      </section>
+                </div>
+              </>
+            )
+          )}
+        </section>
+      )}
       {rule && !tracked && !editing && !setupOpen && coverageSetup()}
       {!trackingFrom && !editing && (report || rule) && (
         <BillingListingMappings

@@ -43,15 +43,23 @@ import {
   writeReservationInputs,
   writeInventoryReservationCheck,
   retainUnchangedReservationItems,
+  captureReservationHistory,
   type InventoryReservationScope,
   type InventoryReservationSaveOptions,
 } from './storage/inventory-reservations.js';
 export type { InventoryReservationScope } from './storage/inventory-reservations.js';
 import { CURRENT_SCHEMA_VERSION } from './storage/schema.js';
-import { checkedOrder, readStockCoverage, writeStockCoverage } from './storage/stock-coverage.js';
+import {
+  checkedOrder,
+  readStockCoverage,
+  readStockSetupDetails,
+  writeStockCoverage,
+} from './storage/stock-coverage.js';
 import { recordActivity } from './activity.js';
 import { InputError } from './validation.js';
 import { conflictStockItems, mappedSaleItem, stockConfiguration } from './stock-configuration.js';
+import { describeStockSetup, type StockSetupDetails } from './stock-setup-review.js';
+import { carrySellerReceipts } from './storage/seller-receipts.js';
 import { affectedStockItems, bindHistoricalStockOrders } from './stock-availability.js';
 import { invalidateReservationDrafts } from './proposals.js';
 import { installDemoWorkspace } from './demo-workspace.js';
@@ -141,7 +149,10 @@ export class Store {
   }
 
   /** Persist the outbound intention and any Inventory pause in one commit. */
-  updateMarketplace<T>(change: (market: MarketplaceData, state: Snapshot) => T): T {
+  updateMarketplace<T>(
+    change: (market: MarketplaceData, state: Snapshot) => T,
+    afterWrite?: () => void,
+  ): T {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const state = readSnapshot(this.database);
@@ -151,12 +162,91 @@ export class Store {
         throw new Error('The workspace mode cannot be changed after creation.');
       writeSnapshot(this.database, state);
       writeMarketplace(this.database, market);
+      afterWrite?.();
       this.database.exec('COMMIT');
       return result;
     } catch (error) {
       this.database.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  /** The authenticated importer rejects a changed seller and requires overlapping
+   * listing identities when Flipkart first supplies the provider's seller ID. */
+  importCatalogue(
+    accountId: string,
+    sellerId: string | null,
+    change: (market: MarketplaceData, state: Snapshot) => void,
+  ): void {
+    const restore: Array<() => void> = [];
+    this.updateMarketplace(
+      (market, state) => {
+        const account = market.accounts.find((row) => row.id === accountId);
+        if (
+          !account ||
+          account.sellerId !== null ||
+          !sellerId ||
+          !market.listings.some((row) => row.accountId === accountId)
+        )
+          return change(market, state);
+
+        const billing = readBilling(this.database);
+        const identified = {
+          ...market,
+          accounts: market.accounts.map((row) =>
+            row.id === accountId ? { ...row, sellerId } : row,
+          ),
+          listings: market.listings.map((row) =>
+            row.accountId === accountId ? { ...row, sellerId } : row,
+          ),
+        };
+        const rules = billing.rules.filter((entry) => entry.accountId === accountId);
+        const baselines = new Map<
+          string,
+          Pick<ReturnType<typeof stockConfiguration>, 'signature' | 'mappingObservations'>
+        >();
+        for (const rule of rules) {
+          const scope = readInventoryReservationScope(this.database, rule.companyId);
+          if (!scope) continue;
+          const before = stockConfiguration(state, market, billing, rule.companyId);
+          if (scope.signature === before.signature) {
+            const expected = stockConfiguration(state, identified, billing, rule.companyId);
+            baselines.set(rule.companyId, expected);
+          }
+        }
+        change(market, state);
+        for (const { companyId } of rules) {
+          const current = stockConfiguration(state, market, billing, companyId);
+          carrySellerReceipts(this.database, current, accountId);
+          const expected = baselines.get(companyId);
+          if (current.signature !== expected?.signature) continue;
+          const changedItems = new Set<string>();
+          for (const listing of current.bindings)
+            if (
+              listing.itemId &&
+              current.items.get(listing.itemId)?.companyId === companyId &&
+              current.mappingObservations.get(listing.id) !==
+                expected.mappingObservations.get(listing.id)
+            )
+              changedItems.add(listing.itemId);
+          restore.push(
+            captureReservationHistory(
+              this.database,
+              companyId,
+              changedItems.size ? changedItems : undefined,
+            ),
+          );
+          this.database
+            .prepare(
+              'UPDATE stock_coverage SET signature = ?, setup_details = ? WHERE company_id = ?',
+            )
+            .run(current.signature, JSON.stringify(describeStockSetup(current)), companyId);
+        }
+      },
+      () => {
+        for (const restoreCompany of restore) restoreCompany();
+      },
+    );
   }
 
   backup(target: string): void {
@@ -274,7 +364,7 @@ export class Store {
               sibling.orderSyncPending = token;
         }
         retainUnchangedReservationItems(this.database, coverage.companyId, changedItems, () =>
-          writeStockCoverage(this.database, coverage),
+          writeStockCoverage(this.database, coverage, describeStockSetup(ctx)),
         );
       }
     });
@@ -511,10 +601,18 @@ export class Store {
     }
   }
 
-  saveStockCoverage(record: StockSyncCoverage, queue?: (state: Snapshot) => void): void {
+  readConfirmedStockSetup(companyId: string, signature: string): StockSetupDetails | undefined {
+    return readStockSetupDetails(this.database, companyId, signature);
+  }
+
+  saveStockCoverage(
+    record: StockSyncCoverage,
+    queue?: (state: Snapshot) => void,
+    details?: StockSetupDetails,
+  ): void {
     this.database.exec('BEGIN IMMEDIATE');
     try {
-      writeStockCoverage(this.database, record);
+      writeStockCoverage(this.database, record, details);
       if (queue) {
         const state = readSnapshot(this.database);
         queue(state);

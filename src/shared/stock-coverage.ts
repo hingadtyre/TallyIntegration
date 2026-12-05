@@ -146,6 +146,7 @@ export interface StockCoverageStatus {
   reviewNote?: string;
   setupReview?: {
     orderCount: number;
+    changes?: string[];
     sellers: { name: string; sellerId: string | null; rule?: BillingRule }[];
     mappings: {
       seller: string;

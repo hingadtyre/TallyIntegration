@@ -16,6 +16,7 @@ import type {
 } from '../../src/shared/contracts.js';
 import type { MarketplaceListing } from '../../src/shared/marketplace-contracts.js';
 import type { TrackedBillPage } from '../../src/shared/billing-contracts.js';
+import type { StockCoverageStatus } from '../../src/shared/stock-coverage.js';
 import {
   MarketplaceService,
   type AccountConnection,
@@ -133,7 +134,7 @@ function fixture(t: TestContext, mode: 'live' | 'demo' = 'live', billingSources?
     service.stop();
     await service.idle();
   });
-  async function add(seller = 'seller-a') {
+  async function add(seller = 'seller-a', reportedSellerId: string | null = seller) {
     const account = await service.add({
       marketplace: 'flipkart',
       name: seller,
@@ -145,7 +146,7 @@ function fixture(t: TestContext, mode: 'live' | 'demo' = 'live', billingSources?
       {
         id: 'listing-one',
         accountId: account.id,
-        sellerId: seller,
+        sellerId: reportedSellerId,
         productId: 'product-one',
         sku: 'SAME-SKU',
         title: 'Fixture tyre',
@@ -391,6 +392,7 @@ async function mappedInventory(
     packSize?: number;
     tyreFloor?: boolean;
     physical?: number;
+    reportedSellerId?: string | null;
     additionalStock?: TallyStockItem[];
     orderReader?: BillingSources['orders'];
     onLedgerRead?: () => void;
@@ -437,7 +439,7 @@ async function mappedInventory(
       },
     },
   });
-  const account = await f.add();
+  const account = await f.add('seller-a', options.reportedSellerId);
   const remote = f.remote.get('seller-a')![0];
   remote.packageCount = 2;
   await f.service.refresh(account.id);
@@ -517,6 +519,249 @@ async function mappedInventory(
       tallyOutage = value;
     },
   };
+}
+
+async function twoMappedItems(
+  t: TestContext,
+  options: { reportedSellerId?: string | null; packSource?: 'manual' | 'packages' } = {},
+) {
+  const otherStock = { externalId: 'other', name: 'Other tyres', unit: 'pieces', physical: 11 };
+  const packSize = options.packSource === 'packages' ? 2 : 1;
+  const s = await mappedInventory(t, options.packSource ?? 'manual', {
+    physical: 8,
+    packSize,
+    tyreFloor: false,
+    reportedSellerId: options.reportedSellerId,
+    additionalStock: [otherStock],
+    coverage: false,
+  });
+  const catalogue = s.f.remote.get('seller-a')!;
+  const sibling = {
+    ...s.remote,
+    id: 'same-item',
+    sku: 'SHARED',
+    locations: [{ ...s.remote.locations[0] }],
+  };
+  const other = {
+    ...s.remote,
+    id: 'other-item',
+    sku: 'OTHER',
+    locations: [{ ...s.remote.locations[0] }],
+  };
+  catalogue.push(sibling, other);
+  await s.f.service.refresh(s.account.id);
+  const state = s.service.snapshot();
+  const otherItem = state.items.find((row) => row.externalId === otherStock.externalId)!;
+  for (const [sku, pickup, item] of [
+    [s.remote.sku, 'warehouse-b', s.item],
+    [sibling.sku, 'warehouse-a', s.item],
+    [other.sku, 'warehouse-a', otherItem],
+  ] as const) {
+    const listing = state.listings.find((row) => row.sku === sku && row.location === pickup)!;
+    s.service.mapping({
+      itemId: item.id,
+      listingId: listing.id,
+      listingVersion: listing.version,
+      confirmPackEvidence: true,
+      packSize: 1,
+      packSource: 'manual',
+      sourceScope: 'company',
+      tyreFloor: false,
+    });
+  }
+  await s.enableCoverage();
+  const companyId = s.item.companyId;
+  const coverage = async () =>
+    (await s.f.service.billingCommand('/api/billing/coverage', {
+      companyId,
+      accountId: s.account.id,
+    })) as StockCoverageStatus;
+  s.service.automation(companyId, true);
+  await s.service.refresh();
+  const quantities = () =>
+    [s.remote, sibling, other].map((listing) => listing.locations[0]?.quantity);
+  assert.deepEqual(quantities(), [8 / packSize, 8, 11]);
+  const siblingId = state.listings.find((row) => row.sku === sibling.sku)!.id;
+  return { ...s, catalogue, coverage, otherStock, siblingId, quantities };
+}
+
+test('learning the seller ID on the same catalogue keeps both mapped items syncing through a new order', async (t) => {
+  const s = await twoMappedItems(t, { reportedSellerId: null });
+  assert.equal(
+    s.f.store.readMarketplace().accounts.find((row) => row.id === s.account.id)!.sellerId,
+    null,
+  );
+  const start = (await s.coverage()).from;
+  recordMappedSale(s);
+  for (const row of s.catalogue) row.sellerId = 'seller-a';
+  assert.equal((await s.f.service.refresh(s.account.id)).account.sellerId, 'seller-a');
+  const status = await s.coverage();
+  assert.equal(status.current, true, status.issue);
+  assert.equal(status.from, start);
+  s.otherStock.physical = 10;
+  await s.service.refresh();
+  assert.deepEqual(s.quantities(), [7, 7, 10]);
+  assert.equal(
+    s.f.store.readStockCoverage(s.item.companyId)!.orders[0].order.orderItemId,
+    s.orders[0].orderItemId,
+  );
+
+  for (const row of s.catalogue) row.sellerId = 'another-seller';
+  await assert.rejects(s.f.service.refresh(s.account.id), /different seller/);
+  assert.equal(
+    s.f.store.readMarketplace().accounts.find((row) => row.id === s.account.id)!.sellerId,
+    'seller-a',
+  );
+});
+
+test('a reported package change holds a shared sale until its conversion is verified', async (t) => {
+  const s = await twoMappedItems(t, { packSource: 'packages' });
+  const start = (await s.coverage()).from;
+  recordMappedSale(s);
+  const writesBefore = s.f.writes.length;
+  s.remote.packageCount = 3;
+  await s.f.service.refresh(s.account.id);
+  s.setPhysical(10);
+  s.otherStock.physical = 9;
+  const state = await s.service.refresh();
+  assert.equal((await s.coverage()).current, true);
+  assert.equal((await s.coverage()).from, start);
+  const sibling = state.listings.find((row) => row.id === s.siblingId)!;
+  assert.match(sibling.automationStatus!, /SAME-SKU, pickup warehouse-a changed from 2 to 3/);
+  assert.match(sibling.automationStatus!, /Review Set of/);
+  assert.deepEqual(s.quantities(), [4, 8, 9]);
+  assert.deepEqual(
+    s.f.writes.slice(writesBefore).map((write) => write.quantity),
+    [9],
+  );
+
+  const confirmPack = (size: number) => {
+    const listing = s.service.snapshot().listings.find((row) => row.id === s.listing.id)!;
+    s.service.mapping({
+      listingId: listing.id,
+      listingVersion: listing.version,
+      itemId: s.item.id,
+      confirmPackEvidence: true,
+      packSource: 'packages',
+      packSize: size,
+      sourceScope: 'company',
+      tyreFloor: false,
+    });
+  };
+  s.remote.packageCount = 2;
+  await s.f.service.refresh(s.account.id);
+  confirmPack(2);
+  assert.equal((await s.coverage()).current, true);
+  await s.service.refresh();
+  assert.deepEqual(s.quantities(), [4, 8, 9]);
+  s.remote.packageCount = 3;
+  await s.f.service.refresh(s.account.id);
+  confirmPack(3);
+  const changed = await s.coverage();
+  assert.equal(changed.from, start);
+  assert.equal(changed.current, false);
+  assert.ok(changed.setupReview);
+});
+
+test('a pickup lost during the last check before publishing holds the shared item on subsequent writes', async (t) => {
+  const s = await twoMappedItems(t);
+  const writesBefore = s.f.writes.length;
+  const start = (await s.coverage()).from;
+  recordMappedSale(s);
+  s.setPhysical(10);
+  s.otherStock.physical = 6;
+  s.remote.locations.shift();
+  // The stock worker learns about this omission from a single-listing read, before catalogue import.
+  await s.service.refresh();
+  assert.deepEqual(s.quantities().slice(1), [8, 6]);
+  const readback = s.f.store
+    .readMarketplace()
+    .listings.find((listing) => listing.id === s.remote.id)!;
+  assert.equal(
+    readback.locations.some((pickup) => pickup.id === s.listing.location),
+    false,
+  );
+  const retried = await s.service.refresh();
+  const sibling = retried.listings.find((row) => row.id === s.siblingId)!;
+  assert.match(sibling.automationStatus!, /SAME-SKU/);
+  assert.match(sibling.automationStatus!, /warehouse-a/);
+  assert.deepEqual(s.quantities().slice(1), [8, 6]);
+  assert.deepEqual(
+    s.f.writes.slice(writesBefore).map((write) => write.quantity),
+    [6],
+  );
+  assert.equal((await s.coverage()).from, start);
+});
+
+for (const change of ['missing pickup', 'changed package count'] as const) {
+  test(`a write to another pickup checks a ${change} for a shared sale before sending stock`, async (t) => {
+    const s = await twoMappedItems(t, {
+      packSource: change === 'changed package count' ? 'packages' : 'manual',
+    });
+    await s.service.pause(s.item.companyId, [s.listing.id], true);
+    recordMappedSale(s);
+    const warehouseB = s.remote.locations.find((pickup) => pickup.id === 'warehouse-b')!;
+    assert.equal(warehouseB.quantity, 8);
+    s.setPhysical(12);
+    s.otherStock.physical = 6;
+    if (change === 'missing pickup') s.remote.locations.shift();
+    else s.remote.packageCount = 3;
+    // The catalogue still reports the old facts. Only B's final detail read sees A's change.
+    for (let pass = 0; pass < 2; pass++) {
+      const state = await s.service.refresh();
+      assert.equal(warehouseB.quantity, 8);
+      assert.equal(s.quantities()[2], 6);
+      const sibling = state.listings.find(
+        (row) => row.sku === s.remote.sku && row.location === 'warehouse-b',
+      )!;
+      assert.match(sibling.automationStatus!, /SAME-SKU.*warehouse-a/);
+    }
+    assert.equal((await s.coverage()).current, true);
+  });
+}
+
+test('a write to another pickup can continue when no sale relies on the missing pickup', async (t) => {
+  const s = await twoMappedItems(t);
+  await s.service.pause(s.item.companyId, [s.listing.id], true);
+  const warehouseB = s.remote.locations.find((pickup) => pickup.id === 'warehouse-b')!;
+  s.remote.locations.shift();
+  s.setPhysical(12);
+  await s.service.refresh();
+  assert.equal(warehouseB.quantity, 12);
+});
+
+for (const missing of ['pickup', 'listing'] as const) {
+  test(`a missing mapped ${missing} holds only the stock shared with its unbilled order`, async (t) => {
+    const s = await twoMappedItems(t);
+    const start = (await s.coverage()).from;
+    const pickup = s.remote.locations[0];
+    if (missing === 'pickup') s.remote.locations.shift();
+    else s.catalogue.splice(s.catalogue.indexOf(s.remote), 1);
+    await s.f.service.refresh(s.account.id);
+    recordMappedSale(s);
+    s.setPhysical(10);
+    s.otherStock.physical = 9;
+    const writesBefore = s.f.writes.length;
+    const state = await s.service.refresh();
+    const status = await s.coverage();
+    assert.equal(status.current, true, status.issue);
+    assert.equal(status.from, start);
+    const sibling = state.listings.find((row) => row.id === s.siblingId)!;
+    assert.match(sibling.automationStatus!, /SAME-SKU/);
+    assert.match(sibling.automationStatus!, /warehouse-a/);
+    assert.deepEqual(s.quantities().slice(1), [8, 9]);
+    assert.deepEqual(
+      s.f.writes.slice(writesBefore).map((write) => write.quantity),
+      [9],
+    );
+
+    if (missing === 'pickup') s.remote.locations.unshift(pickup);
+    else s.catalogue.push(s.remote);
+    await s.f.service.refresh(s.account.id);
+    await s.service.refresh();
+    assert.deepEqual(s.quantities(), [9, 9, 9]);
+    assert.equal((await s.coverage()).from, start);
+  });
 }
 
 test('the order timer checks billing-only sellers with sync off, shares competing reads and serves saved pages during refresh', async (t) => {

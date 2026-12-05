@@ -6,6 +6,7 @@ import type {
   StockSyncCoverage,
 } from '../../shared/stock-coverage.js';
 import { InvalidStoredState } from './validation.js';
+import type { StockSetupDetails } from '../stock-setup-review.js';
 
 export function checkedOrder(
   value: unknown,
@@ -230,9 +231,43 @@ export function readStockCoverage(
   };
 }
 
+/** Explanatory details may be unavailable for a confirmation made by an older build. */
+export function readStockSetupDetails(
+  database: DatabaseSync,
+  companyId: string,
+  signature: string,
+): StockSetupDetails | undefined {
+  const row = database
+    .prepare('SELECT setup_details FROM stock_coverage WHERE company_id = ? AND signature = ?')
+    .get(companyId, signature);
+  if (typeof row?.setup_details !== 'string') return;
+  const details: StockSetupDetails | null = JSON.parse(row.setup_details);
+  if (
+    details?.signature === signature &&
+    Array.isArray(details.entries) &&
+    details.entries.every(
+      (entry) =>
+        typeof entry?.id === 'string' &&
+        typeof entry.label === 'string' &&
+        Array.isArray(entry.fields) &&
+        entry.fields.every(
+          (field) =>
+            typeof field?.name === 'string' &&
+            typeof field.value === 'string' &&
+            (field.display === undefined || typeof field.display === 'string'),
+        ),
+    )
+  )
+    return details;
+}
+
 /** Called inside the Store's write transaction. A later scan may omit an older
  * order. Only an explicit change to the reconciled start date replaces history. */
-export function writeStockCoverage(database: DatabaseSync, record: StockSyncCoverage): void {
+export function writeStockCoverage(
+  database: DatabaseSync,
+  record: StockSyncCoverage,
+  details?: StockSetupDetails,
+): void {
   const existing = database
     .prepare('SELECT from_at FROM stock_coverage WHERE company_id = ?')
     .get(record.companyId);
@@ -249,6 +284,13 @@ export function writeStockCoverage(database: DatabaseSync, record: StockSyncCove
   `,
     )
     .run(record.companyId, record.from, record.signature, record.checkedThrough);
+  if (details) {
+    if (details.signature !== record.signature)
+      throw new Error('The confirmed stock setup changed during review.');
+    database
+      .prepare('UPDATE stock_coverage SET setup_details = ? WHERE company_id = ?')
+      .run(JSON.stringify(details), record.companyId);
+  }
   const save = database.prepare(`
     INSERT INTO stock_coverage_orders(company_id, account_id, order_item_id, evidence) VALUES (?, ?, ?, ?)
     ON CONFLICT(company_id, account_id, order_item_id) DO UPDATE SET evidence = excluded.evidence

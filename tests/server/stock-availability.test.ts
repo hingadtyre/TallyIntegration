@@ -259,6 +259,33 @@ function returned(order: FlipkartBillingOrder): FlipkartBillingOrder {
   };
 }
 
+test('Calculate holds an omitted pickup and accepts the confirmed pickup for a first write', async (t) => {
+  const s = setup(t, [1, 1]);
+  for (const id of s.orders.keys()) s.orders.set(id, []);
+  s.confirm();
+  const calculate = () => s.f.service.calculateAvailable(s.companyId, ['map-0', 'map-1']);
+  s.f.store.updateMarketplace((market, state) => {
+    state.connection.tally = 'online';
+    const listing = state.listings.find((row) => row.id === 'map-0')!;
+    listing.observedAt = null;
+    listing.observed = null;
+    const offer = market.listings.find((row) => row.accountId === listing.accountId)!;
+    offer.locations = [{ id: 'other-pickup', status: 'ENABLED', quantity: 3 }];
+    listing.skuMappingId = offer.id;
+  });
+  const missing = await calculate();
+  assert.equal(missing.calculation[0].status, 'blocked');
+  assert.match(missing.calculation[0].reason!, /seller-0.*TYRE-PAIR.*warehouse-1/);
+  assert.equal(missing.calculation[1].status, 'ready');
+  assert.ok(!missing.proposals.some((draft) => draft.listingId === 'map-0'));
+
+  s.f.store.updateMarketplace((market) => {
+    market.listings.find((row) => row.accountId === 'seller-0')!.locations = [];
+  });
+  const firstWrite = await calculate();
+  assert.equal(firstWrite.calculation[0].status, 'ready');
+});
+
 test('the Inventory snapshot shows the saved catalogue check for each seller', (t) => {
   const s = setup(t, [1, 2]);
   const first = '2026-11-04T01:00:00.000Z';
@@ -537,6 +564,65 @@ for (const reverseBeforeReceipt of [true, false]) {
     assert.deepEqual(await s.receive(action.token), { saved: true });
   });
 }
+
+for (const missingPickup of [false, true])
+  test(`an authenticated seller ID keeps confirmed return and bill receipts with the pickup ${missingPickup ? 'missing during import' : 'available during import'}`, async (t) => {
+    const s = setup(t, [2]);
+    const seller = 'seller-0';
+    s.f.store.updateMarketplace((market) => {
+      market.accounts[0].sellerId = null;
+      market.listings[0].sellerId = null;
+    });
+    s.confirm();
+    s.setStock(10);
+    const original = s.orders.get(seller)![0];
+    s.orders.set(seller, [returned(original)]);
+    await s.available();
+    const action = (await s.returnRow()).returnReceipt!;
+    await s.receive(action.token);
+    const billed = { ...original, orderId: 'sale-billed', orderItemId: 'line-billed' };
+    const unbilled = { ...original, orderId: 'sale-unbilled', orderItemId: 'line-unbilled' };
+    s.orders.get(seller)!.push(billed, unbilled);
+    s.bills.set(seller, [{ ...s.bill(), reference: billed.orderId }]);
+    assert.equal((await s.available()).available, 8);
+    await s.track();
+    const scope = s.f.store.readInventoryReservationScope(s.companyId)!;
+    const inputs = s.f.store.readReservationInputs(s.companyId);
+    assert.equal(inputs[s.itemId][seller].units, 2);
+    const proofs = () => {
+      const rows = s.f.store.readStockCoverage(s.companyId)!.orders;
+      return [
+        rows.find((row) => row.order.orderItemId === 'line')!.order.sellableReturnToken,
+        rows.find((row) => row.order.orderItemId === 'line-billed')!.order.verifiedDeduction
+          ?.stockToken,
+      ];
+    };
+    const previous = proofs();
+    assert.ok(previous.every(Boolean));
+    s.f.store.importCatalogue(seller, 'known', (market) => {
+      market.accounts[0].sellerId = 'known';
+      market.listings[0].sellerId = 'known';
+      if (missingPickup) market.listings[0].locations = [];
+    });
+    assert.equal(s.coverage().current, true);
+    assert.ok(s.f.store.readInventoryReservationScope(s.companyId)!.generation > scope.generation);
+    assert.ok(proofs().every((token, i) => token && token !== previous[i]));
+    s.restoreService();
+    if (missingPickup) {
+      await assert.rejects(s.available(), /pickup|mapping|listing/i);
+      s.f.store.updateMarketplace((market) => {
+        market.listings[0].locations = [{ id: 'warehouse-1', status: 'ENABLED', quantity: 5 }];
+      });
+    } else {
+      assert.deepEqual(s.f.store.readReservationInputs(s.companyId), inputs);
+      s.source.unavailable = seller;
+      assert.equal((await s.available()).available, 8);
+      s.source.unavailable = '';
+    }
+    s.orders.set(seller, []);
+    assert.equal((await s.returnRow()).status, 'received');
+    assert.equal((await s.available()).available, 8);
+  });
 
 test('a bill first found during a return needs confirmation and its later reversal follows the Tally balance', async (t) => {
   const s = setup(t, [2]);
@@ -1737,6 +1823,64 @@ test('a first failed check preserves independently verified zeroes and blocks on
   );
 });
 
+for (const problem of ['pickup', 'package'] as const) {
+  test(`a disputed ${problem} keeps a saved seller sale with its shared item across an order outage`, async (t) => {
+    const s = setup(t, [2, 1, 1]);
+    const sale = s.orders.get('seller-0')![0];
+    for (const seller of s.orders.keys()) s.orders.set(seller, []);
+    const wheel = 'wheel';
+    s.f.store.updateMarketplace((market, state) => {
+      const source = state.listings[0];
+      source.packSource = 'packages';
+      source.packageAvailable = true;
+      source.packageCount = 2;
+      market.listings[0].packageCount = 2;
+      state.items.push({ ...state.items[0], id: wheel, externalId: wheel, physical: 7 });
+      state.listings[2].itemId = wheel;
+    });
+    s.otherStock.push({ externalId: wheel, name: 'Wheel', unit: 'ea', physical: 7 });
+    const start = s.confirm().from;
+    await s.scan();
+    assert.equal((await s.available()).available, 6);
+    s.f.store.updateMarketplace((market, state) => {
+      if (problem === 'pickup') market.listings[0].observedAt = null;
+      else {
+        market.listings[0].packageCount = 3;
+        state.listings[0].packageCount = 3;
+        state.listings[0].verified = false;
+      }
+    });
+    assert.equal(s.coverage().current, true);
+    const reason = /seller-0, SKU TYRE-PAIR, pickup warehouse-1/;
+    assert.equal(
+      (await s.available()).available,
+      6,
+      'a complete check with no sale allows a healthy sibling',
+    );
+    s.source.unavailable = 'seller-0';
+    await assert.rejects(s.available(), reason, 'an earlier zero cannot cover a missed sale');
+    assert.equal((await s.available({}, wheel)).available, 7);
+    s.f.store.saveBillingOrders(s.companyId, 'seller-0', 'standard', [sale]);
+    await assert.rejects(s.available(), reason);
+    assert.equal(
+      s.f.store.readStockCoverage(s.companyId)?.orders[0].order.orderItemId,
+      sale.orderItemId,
+    );
+    s.restoreService();
+    s.source.unavailable = '';
+    await assert.rejects(s.available(), reason, 'a later empty order read retains the known sale');
+    assert.equal((await s.available({}, wheel)).available, 7);
+    s.f.store.updateMarketplace((market, state) => {
+      market.listings[0].observedAt = new Date().toISOString();
+      market.listings[0].packageCount = 2;
+      state.listings[0].packageCount = 2;
+      state.listings[0].verified = true;
+    });
+    assert.equal((await s.available()).available, 4);
+    assert.equal(s.coverage().from, start);
+  });
+}
+
 test('a Tally or ledger outage retains the old deduction, adds a newly known order once and requires stable books to release it', async (t) => {
   const s = setup(t, [2]);
   const original = s.orders.get('seller-0')![0];
@@ -2681,6 +2825,11 @@ test('reviewing a changed setup keeps its date and sales, rechecks providers and
   const status = s.coverage();
   assert.equal(status.setupReview?.orderCount, 1);
   assert.equal(status.setupReview?.mappings[0].pack, 2);
+  assert.match(status.issue ?? '', /Set of changed from 1 to 2/);
+  assert.match(
+    status.setupReview?.changes?.join(' ') ?? '',
+    /TYRE-PAIR.*warehouse-1.*Set of changed from 1 to 2/,
+  );
   await assert.rejects(s.reviewSetup(stale), /latest setup/);
   await assert.rejects(s.reviewSetup(status.setupVersion, false), /Confirm/);
   s.orders.set('seller-0', []); // Shorter fresh search still retains the saved sale.
@@ -3006,6 +3155,10 @@ test('a first stock source waits for a pending setup review and counts archived 
   assert.equal(s.coverage().current, false);
   s.promote({ confirmTrackedOrderPack: true, keepPaused: true });
   assert.equal(s.coverage().current, false);
+  assert.match(
+    s.coverage().setupReview?.changes?.join(' ') ?? '',
+    /Bill field changed from Voucher reference to Voucher number/,
+  );
   assert.deepEqual(s.f.store.readStockCoverage(s.companyId), old);
   s.restoreService();
   const reviewed = await s.reviewSetup();

@@ -126,6 +126,7 @@ export function TrackedBillOrders({
     };
   }, [views, viewKey, view]);
   const locked = busy || !!checking;
+  const refreshing = checking === 'manual';
   const visibleOrders = saved?.orders;
   const matches = useMemo(
     () =>
@@ -147,11 +148,12 @@ export function TrackedBillOrders({
         <div className="tracked-orders-refresh">
           <button
             className="button secondary"
-            disabled={locked || (!saved && loading)}
-            onClick={() => void refresh()}
+            disabled={!refreshing && (locked || (!saved && loading))}
+            aria-disabled={refreshing || undefined}
+            onClick={() => void refresh('manual')}
           >
-            <Icon name="refresh" />
-            Refresh tracked orders
+            <Icon name="refresh" className={refreshing ? 'spin' : ''} />
+            {refreshing ? 'Refreshing tracked orders…' : 'Refresh tracked orders'}
           </button>
           <span className="source-check-times">
             <CheckTime
@@ -310,7 +312,9 @@ export function TrackedBillOrders({
           </button>
         )}
       </div>
-      {checking === 'all' && <p role="status">Checking Flipkart orders and Tally bills…</p>}
+      {(refreshing || checking === 'automatic') && (
+        <p role="status">Checking Flipkart orders and Tally bills…</p>
+      )}
       {reviewedOrder && <p role="status">Review saved for order item {reviewedOrder}.</p>}
       {loading && <p role="status">Loading saved orders…</p>}
       {error && <p role="alert">{error.message}</p>}

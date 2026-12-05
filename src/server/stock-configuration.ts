@@ -12,7 +12,7 @@ export function stockConfiguration(
   market: MarketplaceData,
   billing: BillingData,
   companyId: string,
-  signatureScope: 'company' | 'legacy-shared-seller' = 'company',
+  signatureScope: 'company' | 'legacy-company' | 'legacy-shared-seller' = 'company',
 ) {
   const company = requireCompany(state, companyId);
   const items = new Map(state.items.map((item) => [item.id, item]));
@@ -37,12 +37,15 @@ export function stockConfiguration(
   // stock, listing metadata and refresh times can change on every poll.
   const mappingKeys: string[] = [];
   const billingOnlyKeys: string[] = [];
+  const mappingObservations = new Map<string, string>();
+  const mappedOffers = new Map<string, typeof market.listings>();
   for (const l of bindings) {
     const item = items.get(l.itemId!)!;
-    const remote = (catalogue.get(JSON.stringify([l.accountId, l.sku])) ?? []).filter((r) =>
+    const offers = catalogue.get(JSON.stringify([l.accountId, l.sku])) ?? [];
+    const remote = offers.filter((r) =>
       l.skuMappingId ? r.id === l.skuMappingId : r.locations.some((loc) => loc.id === l.location),
     );
-    const key = JSON.stringify([
+    const source = [
       l.id,
       l.accountId,
       l.sku,
@@ -53,30 +56,85 @@ export function stockConfiguration(
       item?.unit,
       l.packSize,
       l.packSource,
+    ];
+    const legacyKey = JSON.stringify([
+      ...source,
       l.packConfirmedAt,
       l.sourceScope,
       l.verified,
       remote.map((r) => JSON.stringify([r.id, r.productId, r.sellerId])).sort(),
     ]);
-    if (billingOnlyMapping(l)) billingOnlyKeys.push(key);
-    else if (item?.companyId === company.id || signatureScope === 'legacy-shared-seller')
-      mappingKeys.push(key);
+    if (signatureScope === 'company') {
+      const identities = offers.filter((r) => !l.skuMappingId || r.id === l.skuMappingId);
+      mappedOffers.set(l.id, identities);
+      // Catalogue import retains absent offers. A pickup or package observation may
+      // disappear without changing the seller's stock source or units per sale.
+      mappingObservations.set(
+        l.id,
+        JSON.stringify([
+          l.id,
+          l.verified,
+          l.packConfirmedAt,
+          l.packSource === 'packages' && [l.packageAvailable, l.packageCount],
+          identities
+            .map((r) =>
+              JSON.stringify([
+                r.id,
+                r.sellerId,
+                !!r.observedAt,
+                r.locations.find((loc) => loc.id === l.location)?.status,
+                hasConfirmedPickup(l, r),
+              ]),
+            )
+            .sort(),
+        ]),
+      );
+      if (!billingOnlyMapping(l) && item?.companyId === company.id)
+        mappingKeys.push(
+          JSON.stringify([
+            ...source,
+            l.sourceScope,
+            identities.map((r) => JSON.stringify([r.id, r.productId])).sort(),
+          ]),
+        );
+    } else if (
+      !billingOnlyMapping(l) &&
+      (item?.companyId === company.id || signatureScope === 'legacy-shared-seller')
+    ) {
+      mappingKeys.push(legacyKey);
+    }
+    if (billingOnlyMapping(l)) billingOnlyKeys.push(legacyKey);
   }
   const signature = fingerprint([
-    ...(signatureScope === 'company' ? ['company-stock-v2'] : []),
+    ...(signatureScope === 'company'
+      ? ['company-stock-v3']
+      : signatureScope === 'legacy-company'
+        ? ['company-stock-v2']
+        : []),
     company.id,
     state.settings.tallyUrl,
     accounts.map((id) => [id, market.accounts.find((a) => a.id === id)?.sellerId]),
     rules.map((r) => JSON.stringify([r.accountId, r.ledgerId, r.field, r.reference])).sort(),
     mappingKeys.sort(),
   ]);
+  // Billing-only mappings can identify competing claims for a shared seller. Stock
+  // pickups supplied by another company cannot change the checks against these books.
+  const reviewBindings =
+    signatureScope === 'company'
+      ? bindings.filter(
+          (l) => items.get(l.itemId!)?.companyId === company.id || billingOnlyMapping(l),
+        )
+      : bindings;
   const reviewState = fingerprint([
+    ...(signatureScope === 'company'
+      ? [reviewBindings.map((l) => mappingObservations.get(l.id)!).sort()]
+      : []),
     billingOnlyKeys.sort(),
     billing.links
       .filter((link) => link.companyId === companyId || accounts.includes(link.accountId))
       .map((link) => JSON.stringify(link))
       .sort(),
-    bindings
+    reviewBindings
       .filter((l) => l.packSource === 'packages')
       .map((l) => JSON.stringify([l.id, l.packageAvailable, l.packageCount]))
       .sort(),
@@ -90,6 +148,8 @@ export function stockConfiguration(
     rules,
     items,
     bindings,
+    mappedOffers,
+    mappingObservations,
     signature,
     reviewState,
   };

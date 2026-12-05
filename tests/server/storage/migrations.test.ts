@@ -9,7 +9,10 @@ import { inspectPilotBackup } from '../../../src/server/restore.js';
 import { InvalidStoredState } from '../../../src/server/storage/validation.js';
 import { createSchema, CURRENT_SCHEMA_VERSION } from '../../../src/server/storage/schema.js';
 import { readSnapshot, writeSnapshot } from '../../../src/server/storage/records.js';
-import { readMarketplace } from '../../../src/server/storage/marketplace-records.js';
+import {
+  readMarketplace,
+  writeMarketplace,
+} from '../../../src/server/storage/marketplace-records.js';
 import { readBilling } from '../../../src/server/storage/billing-records.js';
 import {
   stockConfiguration,
@@ -23,6 +26,7 @@ import {
   writeReservationInputs,
 } from '../../../src/server/storage/inventory-reservations.js';
 import { queryFile, storageFixture as fixture } from '../../support/server-fixture.js';
+import { marketplaceData } from '../../support/marketplace-fixture.js';
 
 function legacyState(directory: string): Snapshot {
   const state = initialState('demo', join(directory, 'customer-backups'));
@@ -194,6 +198,97 @@ for (const sharedSeller of [false, true]) {
       signature: 'different-setup',
     });
     assert.equal(upgraded.readReservationInputs(company.id)[item.id], undefined);
+  });
+}
+
+for (const change of [
+  'seller',
+  'pickup',
+  'pickup and disputed package count',
+  'seller and new Set of',
+  'different seller',
+  'different listing',
+] as const) {
+  test(`schema 25 checks the original catalogue evidence before carrying forward a ${change} change`, (t) => {
+    const f = fixture(t);
+    const state = legacyState(f.directory);
+    const market = marketplaceData();
+    const offer = market.listings[0];
+    const listing = state.listings[0];
+    const company = state.items.find((item) => item.id === listing.itemId)!.companyId;
+    const from = '2026-11-01T18:30:00.000Z';
+    const checkedAt = '2026-11-02T06:00:00.000Z';
+    offer.sku = listing.sku;
+    offer.locations[0].id = listing.location;
+    market.changes = [];
+    listing.packSource = change === 'pickup and disputed package count' ? 'packages' : 'manual';
+    listing.packEvidence = 'Seller confirmed 1 Tally unit per sale.';
+    listing.packageCount = 1;
+    listing.sourceScope = 'company';
+    listing.packConfirmedAt = from;
+    if (change === 'seller' || change === 'seller and new Set of')
+      market.accounts[0].sellerId = offer.sellerId = null;
+    let confirmed: string;
+    queryFile(f.file, (db) => {
+      createSchema(db, 25);
+      db.exec('PRAGMA user_version = 25');
+      writeSnapshot(db, state);
+      writeMarketplace(db, market);
+      const ctx = stockConfiguration(
+        readSnapshot(db),
+        readMarketplace(db),
+        readBilling(db),
+        company,
+        'legacy-company',
+      );
+      confirmed = ctx.signature;
+      writeStockCoverage(db, {
+        companyId: company,
+        signature: confirmed,
+        from,
+        checkedThrough: checkedAt,
+        orders: [],
+      });
+      if (change === 'pickup' || change === 'pickup and disputed package count') {
+        offer.locations = [];
+        listing.verified = false;
+        if (change === 'pickup and disputed package count') {
+          listing.packageCount = 2;
+          listing.packEvidence = 'Reported package count changed from 1 to 2. Review Set of.';
+        }
+      } else if (change === 'different listing') offer.id = 'replacement';
+      else {
+        market.accounts[0].sellerId = offer.sellerId = 'known-seller';
+        if (change === 'seller and new Set of') listing.packSize = 4;
+      }
+      writeMarketplace(db, market);
+      writeSnapshot(db, state);
+    });
+    const store = f.open();
+    const ctx = stockConfiguration(
+      store.read(),
+      store.readMarketplace(),
+      store.readBilling(),
+      company,
+    );
+    const saved = store.readStockCoverage(company)!;
+    const recovered = change === 'seller' || change.startsWith('pickup');
+    assert.equal(store.read().listings[0].verified, change !== 'pickup and disputed package count');
+    assert.equal(saved.signature, recovered ? ctx.signature : confirmed!);
+    assert.equal(saved.from, from);
+    assert.equal(saved.checkedThrough, checkedAt);
+    const scope = store.readInventoryReservationScope(company)!;
+    if (recovered)
+      assert.ok(scope.generation > 0, 'changed observations require fresh reservations');
+    queryFile(f.file, (db) => {
+      const raw = db
+        .prepare('SELECT setup_details FROM stock_coverage WHERE company_id = ?')
+        .get(company)?.setup_details;
+      assert.equal(
+        typeof raw === 'string' ? JSON.parse(raw).signature : null,
+        recovered ? ctx.signature : null,
+      );
+    });
   });
 }
 

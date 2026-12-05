@@ -1,6 +1,6 @@
 import { marketplaceEditLimits } from '../shared/marketplace-contracts.js';
 import { randomUUID } from 'node:crypto';
-import { hasConfirmedPickup } from './marketplace-catalog.js';
+import { hasConfirmedPickup, hasObservedStockPickup } from './marketplace-catalog.js';
 import type { AutomationPreview, AutomationPreviewRow } from '../shared/automation.js';
 import type { Listing, Snapshot, StockItem } from '../shared/contracts.js';
 import type { MarketplaceListing } from '../shared/marketplace-contracts.js';
@@ -8,7 +8,7 @@ import { fingerprint } from './billing-matcher.js';
 import type { InventoryIntent } from './inventory-publication.js';
 import { automaticRetryAt, blocksListing } from './marketplace-publication.js';
 import type { MarketplaceService } from './marketplace-service.js';
-import { desiredStock, requireStockSource } from './proposals.js';
+import { desiredStock, requireStockSource, stockMappingIssue } from './proposals.js';
 import type { MarketplaceData } from './storage/marketplace-records.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany } from './validation.js';
@@ -65,11 +65,15 @@ export function checkAutomationDestination(
   item: StockItem,
   purpose: 'preview' | 'ongoing' = 'preview',
 ): MarketplaceListing {
+  const matches = catalog.listingsFor(listing);
+  if (!matches.some((remote) => hasObservedStockPickup(listing, remote))) {
+    const issue = stockMappingIssue(state, listing, true);
+    if (issue) waiting(issue);
+  }
   requireStockSource(state, listing, item, purpose === 'ongoing');
   if (state.mode === 'live' && listing.sourceScope !== 'company')
     waiting('Confirm which Tally stock supplies this location.');
   if (!sellerVerified) waiting('Refresh the seller account to verify its identity.');
-  const matches = catalog.listingsFor(listing);
   if (matches.length !== 1 || !matches[0].observedAt)
     waiting('Refresh the seller account to verify a unique listing for this SKU.');
   const remote = matches[0];
