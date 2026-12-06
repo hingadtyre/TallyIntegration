@@ -1,0 +1,143 @@
+.quotations {
+  max-width: 1080px;
+  margin: 0 auto;
+  color: var(--ink);
+}
+.quote-heading,
+.quote-actions,
+.quote-mode,
+.quote-selected li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.quote-heading {
+  margin: 0 0 16px;
+}
+.quote-heading h1,
+.quote-heading h2 {
+  margin: 0;
+}
+.quote-panel {
+  padding: clamp(16px, 3vw, 32px);
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.quote-panel h2 {
+  font-size: 1.25rem;
+}
+.quote-panel small {
+  color: var(--muted);
+}
+.quotations button,
+.quote-link {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  color: var(--teal-dark);
+  padding: 7px 12px;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.quotations .primary,
+.quote-link {
+  background: var(--teal);
+  color: white;
+  border-color: var(--teal);
+}
+.quotations button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.quote-fields,
+.quote-body {
+  border: 0;
+  padding: 0;
+  margin: 16px 0;
+  min-width: 0;
+}
+.quote-fields {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+}
+.quote-fields label,
+.quote-body > label {
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
+}
+.quotations input:not([type='checkbox']),
+.quotations textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 8px;
+  font: inherit;
+}
+.quote-panel textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+.quote-mode {
+  margin-top: 18px;
+}
+.quote-mode label {
+  font-weight: 600;
+}
+.quote-actions {
+  justify-content: flex-end;
+  margin: 16px 0;
+}
+.quote-scroll {
+  overflow: auto;
+}
+.quote-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+}
+.quote-table th,
+.quote-table td {
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+  vertical-align: middle;
+}
+.quote-table th {
+  font-size: var(--font-control);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.quote-table input {
+  min-width: 60px !important;
+}
+.quote-table td:first-child input {
+  min-width: 170px !important;
+}
+.quote-selected {
+  list-style: none;
+  padding: 0;
+}
+.quote-selected li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.quote-logo {
+  display: block;
+  max-width: 160px;
+  max-height: 80px;
+  margin-bottom: 8px;
+}
+.quote-preview {
+  border: 1px solid var(--line);
+  width: 100%;
+  height: 72vh;
+  margin-bottom: 8px;
+}

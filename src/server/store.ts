@@ -63,12 +63,14 @@ import { carrySellerReceipts } from './storage/seller-receipts.js';
 import { affectedStockItems, bindHistoricalStockOrders } from './stock-availability.js';
 import { invalidateReservationDrafts } from './proposals.js';
 import { installDemoWorkspace } from './demo-workspace.js';
+import { Quotations } from './quotations.js';
 
 /** SQLite owns records and transactions; callers receive a detached read model. */
 export class Store {
   readonly schemaVersion = CURRENT_SCHEMA_VERSION;
   readonly migrationBackupPath: string | null;
   private readonly database: DatabaseSync;
+  readonly quotations: Quotations;
 
   constructor(
     readonly file: string,
@@ -76,6 +78,7 @@ export class Store {
   ) {
     mkdirSync(dirname(file), { recursive: true });
     this.database = new DatabaseSync(file);
+    this.quotations = new Quotations(this.database);
     try {
       this.database.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
       this.migrationBackupPath = prepareDatabase(this.database, file, mode);

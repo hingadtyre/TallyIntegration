@@ -1,6 +1,6 @@
 # Stockbridge: customer setup and daily use
 
-**Version 0.1.0 pilot. Guide updated on 2026-11-28.**
+**Version 0.1.0 pilot. Guide updated on 2026-12-06.**
 
 Stockbridge reads a Tally company's stock and shows it in **Inventory**. Map a marketplace listing to a Tally item and confirm how many physical units make one sale. You can then publish a reviewed quantity or enable automatic updates for that company. In the live workspace, both actions can change stock at the selected destinations. Sample mode uses local sample data.
 
@@ -305,6 +305,14 @@ To change a schedule, enter its interval in seconds in **Settings** and choose *
 In **Order matching**, **Refresh tracked orders** shows the last complete comparison of the selected seller’s Flipkart orders with its Tally bills. **Refresh preview** shows when Stockbridge checked the selected preview setup and period. Beside **Refresh tracked listings**, the company-wide order cutoff tells you how far the company order check reached. Refreshing one seller’s list can leave that cutoff at its earlier time.
 
 Tally must be open with the relevant company loaded for fresh stock. Turning off the PC, sleeping it, signing out, closing Tally or stopping Stockbridge interrupts some or all of these checks. A restart of Windows does not automatically start this pilot; follow the daily startup steps below.
+
+## Prepare a quotation
+
+1. Open **Quotations** and select the Tally company. Confirm the printed business name on the first visit. Add a PNG or JPEG logo, address, contact details, GSTIN and default terms if needed. **Edit business details** updates the profile for future PDFs.
+2. Choose **New quotation**. Search and select any of the company's saved items, even while Tally is offline. Choose **Next: enter prices**, or **Add a manual row** to start without a saved item.
+3. Edit the descriptions and units, enter quantities and tax-inclusive unit prices, and use **Add row** for extra products or services. Enter party details, terms or a validity date as needed. The default shows a grand total. Choose **Show as alternatives** when the buyer will choose between options. Each option then shows its own price. Draft edits save automatically. **Save and close** returns to the list.
+4. Choose **Preview PDF**. Use **Back to edit** for corrections. **Issue quotation** keeps the exact preview as the company's numbered copy. Choose **Save PDF**, **Print**, or **Share** when the browser supports sharing files. You can also save the PDF and attach it yourself.
+5. Open an issued quotation to retrieve it again. **Duplicate as draft** starts a separately numbered quotation for revised prices. These actions use local workspace data and create no Tally transactions, reservations or marketplace updates.
 
 ## 7. Set up and verify backups
 

@@ -462,6 +462,7 @@ function writeStage(
   snapshot: Snapshot,
   marketplace: MarketplaceData,
   billing: BillingData,
+  backup: PilotBackupPreview,
 ): void {
   const database = new DatabaseSync(file);
   try {
@@ -471,6 +472,36 @@ function writeStage(
     writeSnapshot(database, snapshot);
     writeMarketplace(database, marketplace);
     writeBilling(database, billing);
+    if (backup.schemaVersion >= 27) {
+      const source = new DatabaseSync(backup.backupFile, { readOnly: true });
+      try {
+        for (const [table, columns] of [
+          ['quotation_profiles', ['company_id', 'version', 'profile']],
+          [
+            'quotations',
+            [
+              'company_id',
+              'id',
+              'number',
+              'date',
+              'version',
+              'details',
+              'issued',
+              'pdf',
+              'preview_key',
+            ],
+          ],
+        ] as const) {
+          const insert = database.prepare(
+            `INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`,
+          );
+          for (const row of source.prepare(`SELECT ${columns.join(',')} FROM ${table}`).iterate())
+            insert.run(...columns.map((column) => row[column]));
+        }
+      } finally {
+        source.close();
+      }
+    }
     // Reconcile starting stock and rebuild tracked bill checks after restore.
     // A backup can omit sales and changes to bill assignments since it was made.
     database.exec('COMMIT;');
@@ -575,6 +606,7 @@ export async function restorePilotBackup(options: {
       snapshot,
       marketplace,
       restoredBilling(source.billing, currentBilling, snapshot),
+      source.preview,
     );
     if (backupDigest(source.preview.backupFile) !== options.expectedSha256)
       throw new Error('The backup changed before replacement. Inspect it again.');

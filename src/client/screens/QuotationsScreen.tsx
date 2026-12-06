@@ -1,0 +1,313 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { StockItem } from '../../shared/contracts.js';
+import {
+  quotationNumber,
+  type Quotation,
+  type QuotationHome,
+  type QuotationProfile,
+} from '../../shared/quotation.js';
+import { errorMessage, requestJson } from '../api.js';
+import QuotationEditor from './QuotationEditor.js';
+import QuotationProfileForm from './QuotationProfileForm.js';
+
+interface Preview {
+  file: File;
+  key?: string;
+}
+type Page = 'home' | 'profile' | 'edit' | 'preview';
+const ignoreDirty = () => {};
+
+export default function QuotationsScreen({
+  companyId,
+  items,
+  onDirty = ignoreDirty,
+}: {
+  companyId: string;
+  items: StockItem[];
+  onDirty?: (value: boolean) => void;
+}) {
+  const [home, setHome] = useState<QuotationHome>();
+  const [quote, setQuote] = useState<Quotation>();
+  const [preview, setPreview] = useState<Preview>();
+  const [page, setPage] = useState<Page>('home');
+  const [busy, setBusy] = useState(false);
+  const creation = useRef<{ id: string; copyFrom?: string } | null>(null);
+  const [error, setError] = useState('');
+  const command = useCallback(
+    <T,>(action: string, params: object = {}) =>
+      requestJson<T>('/quotations/' + action, { companyId, ...params }),
+    [companyId],
+  );
+  const load = useCallback(async () => {
+    const result = await command<QuotationHome>('home');
+    setHome(result);
+    setPage(result.profileVersion ? 'home' : 'profile');
+  }, [command]);
+  useEffect(() => {
+    void load().catch((err) => setError(errorMessage(err)));
+  }, [load]);
+  async function run(work: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    try {
+      await work();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function showPdf(current: Quotation) {
+    const result = await command<{ pdf: string; key?: string }>(
+      current.issued ? 'issued-pdf' : 'preview',
+      { id: current.id, version: current.version },
+    );
+    const bytes = Uint8Array.from(atob(result.pdf), (c) => c.charCodeAt(0));
+    setPreview({
+      file: new File([bytes], quotationNumber(current.number) + '.pdf', {
+        type: 'application/pdf',
+      }),
+      key: result.key,
+    });
+    setQuote(current);
+    setPage('preview');
+  }
+  async function open(id: string) {
+    const current = await command<Quotation>('open', { id });
+    if (current.issued) await showPdf(current);
+    else {
+      setQuote(current);
+      setPage('edit');
+    }
+  }
+  async function create(copyFrom?: string) {
+    if (!creation.current || creation.current.copyFrom !== copyFrom)
+      creation.current = { id: crypto.randomUUID(), copyFrom };
+    const current = await command<Quotation>('new', creation.current);
+    creation.current = null;
+    setPreview(undefined);
+    setQuote(current);
+    setPage('edit');
+  }
+  async function close() {
+    await load();
+    setPreview(undefined);
+    setQuote(undefined);
+    setError('');
+  }
+  async function saveProfile(profile: QuotationProfile) {
+    const result = await command<Pick<QuotationHome, 'profile' | 'profileVersion'>>('profile', {
+      profile,
+      version: home!.profileVersion,
+    });
+    setHome({ ...home!, ...result });
+    setPage('home');
+  }
+  return (
+    <section className="quotations">
+      <div className="quote-heading">
+        <h1>Quotations</h1>
+        {home && page === 'home' && (
+          <button className="primary" disabled={busy} onClick={() => void run(() => create())}>
+            New quotation
+          </button>
+        )}
+      </div>
+      {error && (
+        <div className="message error" role="alert">
+          {error}
+          {!home && <button onClick={() => void run(load)}>Retry</button>}
+        </div>
+      )}
+      {!home && !error && <p role="status">Loading quotations…</p>}
+      {home && page === 'profile' && (
+        <QuotationProfileForm
+          profile={home.profile}
+          onSave={saveProfile}
+          onCancel={home.profileVersion ? () => setPage('home') : undefined}
+        />
+      )}
+      {home && page === 'home' && (
+        <div className="quote-panel">
+          <div className="quote-heading">
+            <h2>{home.profile.name}</h2>
+            <button disabled={busy} onClick={() => setPage('profile')}>
+              Edit business details
+            </button>
+          </div>
+          {!home.history.length ? (
+            <p>Your saved drafts and issued quotations will appear here.</p>
+          ) : (
+            <div className="quote-scroll">
+              <table className="quote-table">
+                <thead>
+                  <tr>
+                    <th>Quotation</th>
+                    <th>Prepared for</th>
+                    <th>Date</th>
+                    <th>Status</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {home.history.map((row) => (
+                    <tr key={row.id}>
+                      <td>{quotationNumber(row.number)}</td>
+                      <td>{row.party || 'General quotation'}</td>
+                      <td>{row.date}</td>
+                      <td>{row.issued ? 'Issued' : 'Draft'}</td>
+                      <td>
+                        <button
+                          disabled={busy}
+                          aria-label={'Open ' + quotationNumber(row.number)}
+                          onClick={() => void run(() => open(row.id))}
+                        >
+                          Open
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+      {page === 'edit' && quote && (
+        <QuotationEditor
+          key={quote.id}
+          quote={quote}
+          companyId={companyId}
+          items={items}
+          onClose={close}
+          onPreview={showPdf}
+          onDirty={onDirty}
+        />
+      )}
+      {page === 'preview' && quote && preview && (
+        <PdfPreview
+          key={quote.id}
+          quote={quote}
+          preview={preview}
+          busy={busy}
+          onEdit={() => {
+            setPreview(undefined);
+            setError('');
+            setPage('edit');
+          }}
+          onClose={() => void run(close)}
+          onDuplicate={() => void run(() => create(quote.id))}
+          onIssue={() =>
+            void run(async () => {
+              setQuote(
+                await command<Quotation>('issue', {
+                  id: quote.id,
+                  version: quote.version,
+                  key: preview.key,
+                }),
+              );
+            })
+          }
+        />
+      )}
+    </section>
+  );
+}
+
+function PdfPreview({
+  quote,
+  preview,
+  busy,
+  onEdit,
+  onClose,
+  onDuplicate,
+  onIssue,
+}: {
+  quote: Quotation;
+  preview: Preview;
+  busy: boolean;
+  onEdit: () => void;
+  onClose: () => void;
+  onDuplicate: () => void;
+  onIssue: () => void;
+}) {
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const frame = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(preview.file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [preview.file]);
+  const shareData = { files: [preview.file], title: quotationNumber(quote.number) };
+  const shareSupported = typeof navigator.canShare === 'function' && navigator.canShare(shareData);
+  return (
+    <section className="quote-panel">
+      <div className="quote-heading">
+        <div>
+          <small>{quote.issued ? 'Issued' : 'Step 3 of 3'}</small>
+          <h2>{quotationNumber(quote.number)} · PDF preview</h2>
+        </div>
+        <button disabled={busy} onClick={onClose}>
+          Quotation history
+        </button>
+      </div>
+      <div className="quote-actions">
+        {quote.issued ? (
+          <>
+            <a className="quote-link" href={url} download={preview.file.name}>
+              Save PDF
+            </a>
+            <button
+              onClick={() => {
+                try {
+                  frame.current?.contentWindow?.focus();
+                  frame.current?.contentWindow?.print();
+                } catch {
+                  window.open(url, '_blank', 'noopener');
+                }
+              }}
+            >
+              Print
+            </button>
+            {shareSupported && (
+              <button
+                onClick={async () => {
+                  try {
+                    await navigator.share(shareData);
+                  } catch (err) {
+                    if (!(err instanceof DOMException && err.name === 'AbortError'))
+                      setError('Sharing was unavailable. Save the PDF to attach it manually.');
+                  }
+                }}
+              >
+                Share
+              </button>
+            )}
+            <button disabled={busy} onClick={onDuplicate}>
+              Duplicate as draft
+            </button>
+          </>
+        ) : (
+          <>
+            <button disabled={busy} onClick={onEdit}>
+              Back to edit
+            </button>
+            <button className="primary" disabled={busy} onClick={onIssue}>
+              Issue quotation
+            </button>
+          </>
+        )}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {url && (
+        <>
+          <iframe className="quote-preview" title="Quotation PDF" ref={frame} src={url} />
+          <a href={url} target="_blank" rel="noreferrer">
+            Open PDF in a new tab
+          </a>
+        </>
+      )}
+    </section>
+  );
+}

@@ -30,6 +30,7 @@ import {
   upgradeBillingLinks,
   createStockCoverageSchema,
   createStockSetupDetails,
+  createQuotationTables,
   addCompanyStockIssue,
   addProposalIssue,
   addItemKeepBack,
@@ -321,11 +322,12 @@ export function prepareDatabase(
       if (version < 22) upgradeBillingLinks(database);
       if (version < 23) createReservationInputs(database);
       if (version < 24) createTrackedBillHistory(database);
-      createStockSetupDetails(database);
+      if (version < 26) createStockSetupDetails(database);
+      createQuotationTables(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     if (version >= 24) {
-      migrateCompanyStockSignatures(database, state, version);
+      if (version < 26) migrateCompanyStockSignatures(database, state, version);
       return;
     }
     // The old-schema reader converted holds to pauses with their drafts and queued work.

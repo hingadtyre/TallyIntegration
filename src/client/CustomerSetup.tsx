@@ -303,6 +303,14 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           support for its outcome.
         </p>
       </details>
+      <details>
+        <summary>Prepare a quotation PDF</summary>
+        <p>
+          Open Quotations, select the company and save its business details. Start a quotation with
+          saved Tally items or a manual row. Enter prices including tax. Choose Show as alternatives
+          for individually priced options. Preview and issue the PDF to save, print or share it.
+        </p>
+      </details>
       <p>
         <a
           href="https://help.tallysolutions.com/building-tunnel-based-connectivity-for-tallyprime-integrations/"

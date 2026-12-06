@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 26;
+export const CURRENT_SCHEMA_VERSION = 27;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -27,7 +27,8 @@ export function createSchema(
     | 23
     | 24
     | 25
-    | 26 = CURRENT_SCHEMA_VERSION,
+    | 26
+    | 27 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -147,6 +148,22 @@ export function createSchema(
   if (version >= 23) createReservationInputs(database);
   if (version >= 24) createTrackedBillHistory(database);
   if (version >= 26) createStockSetupDetails(database);
+  if (version >= 27) createQuotationTables(database);
+}
+
+export function createQuotationTables(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS quotation_profiles (
+      company_id TEXT PRIMARY KEY, version INTEGER NOT NULL, profile TEXT NOT NULL CHECK(json_valid(profile))
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS quotations (
+      company_id TEXT NOT NULL, id TEXT NOT NULL, number INTEGER NOT NULL,
+      date TEXT NOT NULL, version INTEGER NOT NULL, details TEXT NOT NULL CHECK(json_valid(details)),
+      issued INTEGER NOT NULL DEFAULT 0 CHECK(issued IN (0,1)), pdf BLOB, preview_key TEXT,
+      PRIMARY KEY(company_id,id), UNIQUE(company_id,number),
+      CHECK(issued = 0 OR (pdf IS NOT NULL AND preview_key IS NOT NULL))
+    ) STRICT;
+  `);
 }
 
 export function createStockSetupDetails(database: DatabaseSync): void {

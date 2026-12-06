@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './components.js';
 import { useWorkspace } from './useWorkspace.js';
 import { InventoryScreen } from './screens/InventoryScreen.js';
@@ -14,10 +14,12 @@ import { BillingScreen } from './screens/BillingScreen.js';
 
 import type { TrackedOrderViews } from './screens/useTrackedOrderPage.js';
 
+const QuotationsScreen = lazy(() => import('./screens/QuotationsScreen.js'));
 const screens = {
   inventory: 'Inventory',
   marketplaces: 'Marketplaces',
   billing: 'Order matching',
+  quotations: 'Quotations',
   activity: 'Activity',
   connections: 'Connections',
   settings: 'Settings',
@@ -38,6 +40,7 @@ export function App() {
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [unsavedInventory, setUnsavedInventory] = useState(false);
   const [unsavedBilling, setUnsavedBilling] = useState(false);
+  const [unsavedQuotation, setUnsavedQuotation] = useState(false);
   const [inventoryReset, setInventoryReset] = useState(0);
   const [marketplaceTarget, setMarketplaceTarget] = useState<MarketplaceInventoryTarget | null>(
     null,
@@ -74,6 +77,12 @@ export function App() {
   const companyItems = state.items.filter((item) => item.companyId === companyId);
   const workspaceScreen = screen === 'settings' || screen === 'connections';
   function canSwitch(changingCompanyOrSeller: boolean) {
+    if (
+      screen === 'quotations' &&
+      unsavedQuotation &&
+      !window.confirm('Quotation edits are still saving. Leave the editor?')
+    )
+      return false;
     const discardInventory = changingCompanyOrSeller && unsavedInventory;
     const discardBilling = screen === 'billing' && unsavedBilling;
     if (!discardInventory && !discardBilling) return true;
@@ -325,6 +334,20 @@ export function App() {
               selectScreen('inventory', 'listingId' in target);
             }}
           />
+          {screen === 'quotations' && (
+            <Suspense fallback={<p role="status">Opening Quotations…</p>}>
+              {company ? (
+                <QuotationsScreen
+                  key={companyId}
+                  companyId={companyId}
+                  items={companyItems}
+                  onDirty={setUnsavedQuotation}
+                />
+              ) : (
+                <p>Add a Tally company in Connections to start preparing quotations.</p>
+              )}
+            </Suspense>
+          )}
           {screen === 'billing' && (
             <BillingScreen
               trackedViews={trackedViews}

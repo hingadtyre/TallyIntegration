@@ -27,6 +27,12 @@ A distinct set of business records maintained in Tally, containing its own stock
 A product recorded within a particular Tally company. Identical names in different companies do not establish that they represent the same physical stock.
 _Avoid_: Tally listing
 
+**Quotation**:
+A seller's offer of goods or services at stated prices, issued for a **Tally company**. It can be addressed to a named party or issued as a general quotation.
+
+**Quotation line**:
+One good or service offered on a **quotation**, with its own description, quantity, unit and tax-inclusive unit price. Its wording can come from a **stock item** or from the seller.
+
 **Marketplace**:
 A selling platform, such as Flipkart, on which a seller offers products.
 _Avoid_: Using a platform name as a synonym for marketplace.

@@ -10,6 +10,8 @@ A fresh live workspace has no company or seller account in its selectors. Tally 
 
 ## Current milestone
 
+**Quotations** creates tax-inclusive PDF quotations from each company's saved Tally items and manual lines. Choose a grand total or show individual alternatives. Drafts, business details and issued PDFs stay in the local workspace. [Prepare a quotation](docs/customer-setup.md#prepare-a-quotation)
+
 Inventory retains each item's last verified available stock, unbilled reservations by seller and order cutoff across navigation and restart. Below **Refresh inventory**, separate lines show when Stockbridge last read the company’s Tally stock, refreshed the selected seller’s listings and verified company-wide reservations. On the first visit after restart, the saved figures stay visible while Stockbridge checks again. Scheduled order checks, Refresh inventory and stock verification during Calculate and Publish update the affected items. [Using Inventory](docs/customer-setup.md)
 
 If a Tally stock or seller order check fails, Calculate, reviewed Publish and automatic sync can use the last successful input for that item. An offline sale that brings Tally to 14 tyres still leaves 10 available when four are reserved for Flipkart. Orders from responding sellers continue to count. Open **reserved** to see the seller quantities and the source times used in a calculation with saved inputs. [Reservation and publication rules](docs/adr/0010-reuse-stock-inputs-after-a-failed-refresh.md)

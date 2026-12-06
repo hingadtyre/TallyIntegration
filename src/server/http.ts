@@ -74,12 +74,15 @@ function requireRuntimeAuthorization(request: IncomingMessage, token: string): v
   }
 }
 
-async function readJsonObject(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonObject(
+  request: IncomingMessage,
+  limit = 100_000,
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 100_000) throw new InputError('Request too large.', 413);
+    if (size > limit) throw new InputError('Request too large.', 413);
     chunks.push(chunk);
   }
   try {
@@ -235,7 +238,7 @@ export function createApp(
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.flixcart.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.flixcart.com; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
     );
     let path = '/';
     try {
@@ -279,6 +282,15 @@ export function createApp(
           await readJsonObject(request);
           response.once('finish', () => runtime.requestStop());
           return sendJson(response, 200, { stopping: true, instanceId: runtime.health.instanceId });
+        }
+        if (path.startsWith('/api/quotations/')) {
+          const action = path.slice('/api/quotations/'.length);
+          const limit = action === 'profile' ? 750_000 : action === 'save' ? 2_000_000 : 100_000;
+          return sendJson(
+            response,
+            200,
+            await service.store.quotations.command(action, await readJsonObject(request, limit)),
+          );
         }
         const input = await readJsonObject(request);
         if (path.startsWith('/api/billing/')) {
