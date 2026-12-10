@@ -1,6 +1,6 @@
 ---
 name: branch-creation
-description: "Create a Git feature branch from the configured base branch. Use when starting work, creating a new branch, or when the user asks to branch from main. Branch names use the dahinger-<workdesc> format by default."
+description: "Create a Git feature branch from the configured base branch. Use when starting work or creating a new branch. Branch names use the dahinger-<workdesc> format by default."
 argument-hint: "[work description]"
 user-invocable: true
 ---
@@ -11,7 +11,7 @@ Create a new work branch from the base branch configured in [branch-settings.yml
 
 ## Procedure
 
-1. Read `base_branch` and `branch_prefix` from [branch-settings.yml](./branch-settings.yml). The defaults are `main` and `dahinger-`.
+1. Read `base_branch` and `branch_prefix` from [branch-settings.yml](./branch-settings.yml).
 2. Obtain the work description from the user if it was not supplied as the skill argument.
 3. Convert the work description into a concise lowercase kebab-case slug:
    - Remove punctuation and unsupported characters.
@@ -31,6 +31,6 @@ Create a new work branch from the base branch configured in [branch-settings.yml
 
 ## Configuration
 
-Edit [branch-settings.yml](./branch-settings.yml) whenever the base branch or naming prefix should change. `main` is the default base branch.
+Edit [branch-settings.yml](./branch-settings.yml) whenever the base branch or naming prefix should change.
 
 Do not delete, reset, force-switch, or overwrite existing branches. If the generated branch already exists, stop and ask for a different work description.

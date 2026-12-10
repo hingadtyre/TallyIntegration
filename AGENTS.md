@@ -2,7 +2,7 @@
 
 ### Starting new work
 
-Before the first edit for each new task, create and switch to a local feature branch using the base and prefix in [branch settings](.agents/skills/branch-creation/branch-settings.yml). A request to start new work authorizes this step. Continue follow-up fixes and review on the same task branch. Publish a branch only when the user asks.
+Before the first edit for each new task, create and switch to a local feature branch from `release/0.2.0` by default, using the prefix in [branch settings](.agents/skills/branch-creation/branch-settings.yml). A request to start new work authorizes this step. Continue follow-up fixes and review on the same task branch. Publish a branch only when the user asks.
 
 ### Implementation and documentation
 
