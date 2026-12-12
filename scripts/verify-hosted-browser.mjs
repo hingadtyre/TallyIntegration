@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { log } from 'node:console';
+import { chromium } from 'playwright-core';
+import { certificatePin } from './hosted-dev-tools.mjs';
+
+export async function verifyHostedDashboard({ origin, cert, endpoint, password, startWorker }) {
+  const browser = await chromium.launch({
+    channel: 'chrome',
+    headless: true,
+    args: ['--ignore-certificate-errors-spki-list=' + certificatePin(cert)],
+  });
+  const errors = [];
+  async function signIn(page) {
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(origin);
+    await page.getByLabel('Username').fill('shop');
+    await page.getByLabel('Password').fill(password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  }
+  try {
+    const page = await browser.newPage();
+    await signIn(page);
+    await page.getByRole('heading', { name: 'Designated Tally computer' }).waitFor();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByLabel('Connection address').fill(endpoint);
+    const saved = page.waitForResponse(
+      (res) => res.url() === origin + '/api/settings' && res.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+    assert.equal((await saved).status(), 200);
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
+    await page.getByRole('button', { name: 'Use this Tally computer' }).click();
+    await page.getByText('Computer connected.', { exact: false }).waitFor();
+    await startWorker();
+    await page.getByRole('button', { name: 'Check & discover companies', exact: true }).click();
+    await page.getByRole('button', { name: 'Inventory', exact: true }).click();
+    await page.getByText('Test tyre', { exact: true }).first().waitFor();
+    const phone = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    await signIn(phone);
+    await phone.getByText('Test tyre', { exact: true }).first().waitFor();
+    await page.getByRole('button', { name: 'Marketplaces', exact: true }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    log(
+      'Chrome verified sign-in, settings, source approval, stock discovery, separate mobile-sized session, marketplace navigation and sign-out.',
+    );
+  } finally {
+    await browser.close();
+  }
+}

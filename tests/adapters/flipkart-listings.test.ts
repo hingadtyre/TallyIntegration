@@ -6,6 +6,7 @@ import {
   FlipkartListingsClient,
 } from '../../src/adapters/flipkart-listings.js';
 import type { MarketplaceListing } from '../../src/shared/marketplace-contracts.js';
+import { HostedListingsClient } from '../../src/hosted/marketplace.js';
 
 const token = 'private-test-bearer-token';
 const now = Date.parse('2026-11-18T12:00:00.000Z');
@@ -34,6 +35,19 @@ const listing: MarketplaceListing = {
   observedAt: '2026-11-17T12:00:00.000Z',
   version: 7,
 };
+
+test('a hosted rehearsal blocks stock and price changes before either request reaches Flipkart', async (t) => {
+  const transport = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Unexpected outbound request');
+  });
+  const client = new HostedListingsClient(() => false);
+  await assert.rejects(
+    client.updateStock(token, listing, 'warehouse-1', 4),
+    /publishing is paused/,
+  );
+  await assert.rejects(client.updatePrice(token, listing, 2000, 1700), /publishing is paused/);
+  assert.equal(transport.mock.callCount(), 0);
+});
 
 function searchRow(index: number) {
   return {

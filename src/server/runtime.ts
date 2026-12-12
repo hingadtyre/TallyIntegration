@@ -1,3 +1,7 @@
+import { HostedListingsClient } from '../hosted/marketplace.js';
+import { hostedFromEnvironment } from '../hosted/workspace.js';
+import { FlipkartBillingClient } from '../adapters/flipkart-billing.js';
+import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createOwnershipServer, type Server as OwnershipServer } from 'node:net';
@@ -61,15 +65,35 @@ export async function acquireWorkspaceOwnership(
   mkdirSync(dataDirectory, { recursive: true });
   const canonicalDirectory = realpathSync.native(dataDirectory);
   requireLocalAbsolutePath(canonicalDirectory);
+  // Linux containers have separate socket namespaces but share the workspace volume.
+  if (process.platform === 'linux') {
+    const lock = new DatabaseSync(join(canonicalDirectory, mode + '.owner.sqlite'));
+    try {
+      lock.exec('BEGIN EXCLUSIVE');
+    } catch (error) {
+      lock.close();
+      if ((error as { errcode?: number }).errcode === 5)
+        throw new WorkspaceInUseError(
+          'This workspace already has a running publisher or restore.',
+          { cause: error },
+        );
+      throw error;
+    }
+    let released = false;
+    return {
+      dataDirectory: canonicalDirectory,
+      async release() {
+        if (!released) {
+          released = true;
+          lock.close();
+        }
+      },
+    };
+  }
   const identity =
     process.platform === 'win32' ? canonicalDirectory.toLowerCase() : canonicalDirectory;
   const key = createHash('sha256').update(`${identity}\0${mode}`).digest('hex');
-  const address =
-    process.platform === 'win32'
-      ? `\\\\.\\pipe\\stockbridge-${key}`
-      : process.platform === 'linux'
-        ? `\0stockbridge-${key}`
-        : null;
+  const address = process.platform === 'win32' ? `\\\\.\\pipe\\stockbridge-${key}` : null;
   if (address === null)
     throw new Error('Stockbridge workspace ownership currently supports Windows and Linux.');
   const owner = createOwnershipServer((connection) => connection.destroy());
@@ -129,8 +153,9 @@ export async function startRuntime(
     mode?: WorkspaceMode;
     dataDirectory?: string;
     port?: number;
+    loopbackOnly?: boolean;
   } = {},
-): Promise<{ record: RuntimeRecord; stop(): Promise<void> }> {
+): Promise<{ record: RuntimeRecord; port: number; stop(): Promise<void> }> {
   const mode = options.mode ?? 'live';
   const port = options.port ?? (mode === 'demo' ? 4311 : liveDashboardPort());
   const paths = resolveRuntimePaths(options.dataDirectory ?? process.env.STOCKBRIDGE_DATA_DIR);
@@ -152,6 +177,7 @@ export async function startRuntime(
     instanceId,
     publishingEnabled: true,
   };
+  let hosted: ReturnType<typeof hostedFromEnvironment>;
   let store: Store | undefined;
   let service: InventoryService | undefined;
   let flipkart: FlipkartConnection | undefined;
@@ -173,6 +199,7 @@ export async function startRuntime(
   async function cleanup(): Promise<void> {
     try {
       try {
+        hosted?.bridge.close();
         service?.stop();
         marketplaces?.stop();
         if (!marketplaces) flipkart?.stop();
@@ -189,6 +216,7 @@ export async function startRuntime(
           await waitForPendingWork();
         } finally {
           store?.close();
+          hosted?.close();
         }
       } finally {
         try {
@@ -206,17 +234,34 @@ export async function startRuntime(
 
   try {
     store = new Store(join(owner.dataDirectory, `${mode}.sqlite`), mode);
+    hosted = hostedFromEnvironment(owner.dataDirectory, paths.appRoot);
+    health.publishingEnabled = !hosted?.readOnly;
     const workspaceStore = store;
     flipkart = new FlipkartConnection(owner.dataDirectory, mode, {
+      credentialStore: hosted?.credentials(owner.dataDirectory),
       onChecked: (at, failed) =>
         workspaceStore.recordConnectionCheck('flipkart-primary', at, failed),
     });
     marketplaces = new MarketplaceService(store, owner.dataDirectory, {
       legacyConnection: flipkart,
+      credentials: hosted?.credentials,
+      client: hosted
+        ? new HostedListingsClient(() => !hosted!.readOnly && !workspaceStore.cutoverManifest())
+        : undefined,
+      billingSources: hosted
+        ? { tally: hosted.bridge.reader, orders: new FlipkartBillingClient() }
+        : undefined,
     });
     await marketplaces.initialize();
     if (mode === 'demo') store.installDemoWorkspace();
-    service = new InventoryService(store, { diagnostics, marketplaces });
+    service = new InventoryService(store, {
+      diagnostics,
+      marketplaces,
+      hosted: hosted
+        ? () => ({ needsComputer: !hosted!.bridge.status().active, readOnly: hosted!.readOnly })
+        : undefined,
+      createTallyReader: hosted?.bridge.reader,
+    });
     app = createApp(
       service,
       paths.webRoot,
@@ -235,11 +280,12 @@ export async function startRuntime(
       },
       flipkart,
       marketplaces,
+      hosted,
     );
     const server = app;
     await new Promise<void>((accept, reject) => {
       server.once('error', reject);
-      server.listen(port, '127.0.0.1', () => {
+      server.listen(port, hosted && !options.loopbackOnly ? '0.0.0.0' : '127.0.0.1', () => {
         server.off('error', reject);
         accept();
       });
@@ -250,7 +296,7 @@ export async function startRuntime(
     const record: RuntimeRecord = {
       ...health,
       pid: process.pid,
-      url: `http://127.0.0.1:${address.port}`,
+      url: hosted?.origin.origin ?? `http://127.0.0.1:${address.port}`,
       token,
     };
     const temporaryFile = join(owner.dataDirectory, `${mode}.runtime.${instanceId}.tmp`);
@@ -270,7 +316,7 @@ export async function startRuntime(
       void stop().catch((shutdownError) => diagnostics.error('shutdown', shutdownError));
       process.exitCode = 1;
     });
-    return { record, stop };
+    return { record, port: address.port, stop };
   } catch (error) {
     await stop();
     if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {

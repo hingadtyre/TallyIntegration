@@ -1,0 +1,22 @@
+services:
+  stockbridge:
+    image: ${STOCKBRIDGE_IMAGE:?Choose a versioned Stockbridge image}
+    restart: unless-stopped
+    init: true
+    environment:
+      STOCKBRIDGE_READ_ONLY: ${STOCKBRIDGE_READ_ONLY:-0}
+      STOCKBRIDGE_HOSTED_ORIGIN: https://${SHOP_DOMAIN:?Set the customer hostname}
+    ports:
+      - '127.0.0.1:${SHOP_PORT:?Choose a unique local port}:4310'
+    volumes:
+      - workspace:/workspace
+      - ${MIGRATION_DIR:?Set an absolute backup import path}:/imports:ro
+    secrets:
+      - workspace_key
+    security_opt:
+      - no-new-privileges:true
+secrets:
+  workspace_key:
+    file: ${WORKSPACE_KEY_FILE:?Set a unique 32-byte key file}
+volumes:
+  workspace:

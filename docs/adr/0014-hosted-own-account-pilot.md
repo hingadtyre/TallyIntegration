@@ -1,0 +1,7 @@
+# Pilot hosted Stockbridge with the provider's own seller account
+
+Pilot the hosted workspace with HingadTyre's own Flipkart seller account so order checks and reservations can continue while the shop PC is off. Use the [partner authorization route](0003-provider-managed-flipkart-authorization.md) before serving independent sellers. The provider provisions one username and password per customer workspace, and the seller can continue mapping listings on subsequent sign-ins.
+
+Keep the existing [stock calculation and publication rules](0010-reuse-stock-inputs-after-a-failed-refresh.md), including eligible Tally-driven increases, seller-configured polling intervals and normal retries. The dashboard requires internet access. During a shop internet outage the hosted service can still check Flipkart and use previously verified Tally inputs under those rules.
+
+For the move from local to hosted, stop the local publisher and take a final verified backup that records which companies and listing locations were syncing. Restore the workspace with hosted publishing off, reconnect the intended accounts, and refresh Tally and Flipkart for each participating company and seller. Show the seller which destinations are ready to resume, which were already paused, and which need review. One confirmation resumes previously active destinations that pass the current checks. Preserve intentional pauses, keep unresolved destinations under review, and make the hosted workspace the sole publisher.

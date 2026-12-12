@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict';
+import { URL } from 'node:url';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  createWriteStream,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  existsSync,
+  rmSync,
+} from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { get, request } from 'node:https';
+import { createServer } from 'node:net';
+import { createLocalProxy, createTallyFixture, generateCertificate } from './hosted-dev-tools.mjs';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import process from 'node:process';
+import { once } from 'node:events';
+import { log } from 'node:console';
+import { setTimeout as delay } from 'node:timers/promises';
+import { TallyClient } from '../dist/src/adapters/tally.js';
+import { startRuntime } from '../dist/src/server/runtime.js';
+import { openAccess, provision } from '../dist/src/hosted/access.js';
+
+const composeCheck = process.argv.includes('--compose');
+if (composeCheck) {
+  const engine = spawnSync('docker', ['info', '--format', '{{.OSType}}'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (engine.status !== 0 || engine.stdout.trim() !== 'linux') {
+    throw new Error(
+      'Start a local Docker engine in Linux container mode before running the Compose check.',
+    );
+  }
+}
+const root = mkdtempSync(join(tmpdir(), 'stockbridge-connector-check-'));
+const artifact = resolve(
+  process.argv.slice(2).find((arg) => !arg.startsWith('--')) ??
+    'releases/Stockbridge-Connector.zip',
+);
+const workerFolder = join(root, 'extracted'),
+  shop = join(root, 'workspace');
+const pc = join(root, 'pc');
+const tally = createTallyFixture();
+const project = 'stockbridge-dev-check-' + randomBytes(8).toString('hex');
+const checkEnv = join(root, 'shop.env');
+const composeEnv = { ...process.env };
+for (const name of [
+  'SHOP_DOMAIN',
+  'SHOP_PORT',
+  'WORKSPACE_KEY_FILE',
+  'MIGRATION_DIR',
+  'STOCKBRIDGE_IMAGE',
+  'STOCKBRIDGE_READ_ONLY',
+])
+  delete composeEnv[name];
+function compose(args, input) {
+  return execFileSync(
+    'docker',
+    [
+      'compose',
+      '-p',
+      project,
+      '--env-file',
+      checkEnv,
+      '-f',
+      'deployment/hosted/compose.yaml',
+      '-f',
+      'deployment/hosted/compose.dev.yaml',
+      ...args,
+    ],
+    {
+      env: composeEnv,
+      input,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'inherit'],
+      encoding: 'utf8',
+    },
+  );
+}
+let containerStarted = false;
+let tls, runtime, worker;
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+async function stopWorker() {
+  if (!worker || worker.exitCode !== null || worker.signalCode !== null) return;
+  const done = once(worker, 'exit');
+  worker.kill();
+  await done;
+}
+try {
+  for (const f of [workerFolder, shop, join(pc, 'Stockbridge Connector')])
+    mkdirSync(f, { recursive: true });
+  const key = join(root, 'tls.key'),
+    cert = join(root, 'ca.pem');
+  generateCertificate(key, cert);
+  const port = await listen(tally);
+  const endpoint = 'http://127.0.0.1:' + port + '/';
+  const fixtureReader = new TallyClient(endpoint);
+  const [company] = await fixtureReader.listCompanies();
+  const [ledger] = await fixtureReader.listLedgers(company);
+  assert.equal(ledger.name, 'Test seller');
+  assert.deepEqual(
+    await fixtureReader.readSalesBills(company, ledger.externalId, '2026-01-01', '2026-01-02'),
+    [],
+  );
+  let containerPort;
+  tls = createLocalProxy(key, cert, () => containerPort ?? runtime.port);
+  const origin = 'https://127.0.0.1:' + (await listen(tls));
+  const secret = join(root, 'secret');
+  writeFileSync(secret, randomBytes(32));
+  Object.assign(process.env, {
+    STOCKBRIDGE_HOSTED_ORIGIN: origin,
+    STOCKBRIDGE_SECRET_FILE: secret,
+    STOCKBRIDGE_CONNECTOR_ZIP: artifact,
+    STOCKBRIDGE_READ_ONLY: '1',
+  });
+  const password = randomBytes(18).toString('hex');
+  async function startBackend(first) {
+    if (!composeCheck) {
+      if (first) {
+        const access = openAccess(shop);
+        provision(access, 'shop', password);
+        access.close();
+      }
+      runtime = await startRuntime({ port: 0, dataDirectory: shop, loopbackOnly: true });
+      return;
+    }
+    if (first) {
+      const probe = createServer();
+      containerPort = await listen(probe);
+      await new Promise((done) => probe.close(done));
+      const envPath = (p) => "'" + p.split(sep).join('/').replaceAll("'", "\\'") + "'";
+      writeFileSync(
+        checkEnv,
+        [
+          'STOCKBRIDGE_IMAGE=stockbridge:dev',
+          'SHOP_DOMAIN=' + new URL(origin).host,
+          'SHOP_PORT=' + containerPort,
+          'WORKSPACE_KEY_FILE=' + envPath(secret),
+          'MIGRATION_DIR=' + envPath(shop),
+        ].join('\n'),
+      );
+      containerStarted = true;
+    }
+    compose(['up', first ? '--build' : '--force-recreate', '-d']);
+    let ready = false;
+    for (let i = 0; i < 60; i++) {
+      if (
+        await api('/').then(
+          (s) => typeof s === 'string' && s.includes('Sign in'),
+          () => false,
+        )
+      ) {
+        ready = true;
+        break;
+      }
+      await delay(500);
+    }
+    if (!ready) throw new Error('The container did not serve the hosted login over HTTPS.');
+    if (first)
+      compose(
+        [
+          'exec',
+          '-T',
+          'stockbridge',
+          'node',
+          '--input-type=module',
+          '-e',
+          "import {openAccess,provision} from './dist/src/hosted/access.js'; import {readFileSync} from 'node:fs'; const db=openAccess('/workspace'); try { provision(db,'shop',readFileSync(0,'utf8')); } finally { db.close(); }",
+        ],
+        password,
+      );
+  }
+  let cookie = '';
+  await startBackend(true);
+  await assert.rejects(api('/hosted/connector.zip'), /Sign in/);
+  const env = {
+    ...process.env,
+    NODE_EXTRA_CA_CERTS: cert,
+    STOCKBRIDGE_CONNECTOR_ALLOWED_ENDPOINT: endpoint,
+  };
+  function launch(command, profile) {
+    return spawn(join(workerFolder, 'node.exe'), [join(workerFolder, 'connector.mjs'), command], {
+      env: { ...env, LOCALAPPDATA: profile },
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  }
+  async function api(path, body, form = false) {
+    return new Promise((accept, reject) => {
+      const data = body === undefined ? undefined : form ? body : JSON.stringify(body);
+      const req = request(
+        {
+          hostname: '127.0.0.1',
+          port: new URL(origin).port,
+          ca: readFileSync(cert),
+          method: data === undefined ? 'GET' : 'POST',
+          path,
+          headers: {
+            host: new URL(origin).host,
+            origin,
+            cookie,
+            'x-stockbridge-request': '1',
+            'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json',
+          },
+        },
+        (res) => {
+          let result = '';
+          res.on('data', (chunk) => {
+            result += chunk;
+          });
+          res.on('end', () => {
+            if (res.headers['set-cookie']) cookie = res.headers['set-cookie'][0].split(';')[0];
+            if (res.statusCode >= 400) reject(new Error(result));
+            else
+              accept(
+                res.headers['content-type']?.includes('text/html')
+                  ? result
+                  : result
+                    ? JSON.parse(result)
+                    : null,
+              );
+          });
+        },
+      );
+      req.on('error', reject);
+      req.end(data);
+    });
+  }
+  await api('/hosted/login', 'username=shop&password=' + password, true);
+  assert.equal((await api('/api/health')).publishingEnabled, false);
+  assert.match(await api('/'), /<script[^>]+src=/);
+  const download = join(root, 'downloaded.zip');
+  const response = await new Promise((accept, reject) => {
+    get(
+      origin + '/hosted/connector.zip',
+      { ca: readFileSync(cert), headers: { cookie } },
+      accept,
+    ).on('error', reject);
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers['content-type'], 'application/zip');
+  await pipeline(response, createWriteStream(download));
+  const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  assert.equal(hash(download), hash(artifact));
+  execFileSync('tar.exe', ['-xf', download, '-C', workerFolder]);
+  assert.ok(
+    existsSync(join(workerFolder, 'Install.cmd')) && existsSync(join(workerFolder, 'Install.ps1')),
+  );
+  async function register(profile) {
+    const setup = launch('register', profile);
+    let err = '';
+    setup.stderr.on('data', (b) => {
+      err += b;
+    });
+    const registered = once(setup, 'exit');
+    setup.stdin.end(JSON.stringify({ origin, username: 'shop', password, endpoint }));
+    assert.equal((await registered)[0], 0, err);
+  }
+  await register(pc);
+  async function startWorker(profile = pc) {
+    worker = launch('run', profile);
+    worker.stdin.end();
+    for (let i = 0; i < 120; i++) {
+      if ((await api('/api/hosted')).online) return;
+      await delay(250);
+    }
+    throw new Error('Installed connector did not check in.');
+  }
+  if (process.argv.includes('--browser')) {
+    const { verifyHostedDashboard } = await import('./verify-hosted-browser.mjs');
+    await verifyHostedDashboard({ origin, cert, endpoint, password, startWorker });
+  } else {
+    await api('/api/settings', { changes: { tallyUrl: endpoint } });
+    const candidate = (await api('/api/hosted')).candidate;
+    await api('/api/hosted/activate', { id: candidate.id, companies: ['fixture'] });
+    await startWorker();
+  }
+  const refreshed = await api('/api/refresh', {});
+  assert.ok(refreshed.items.some((i) => i.externalId === 'item' && i.physical === 12));
+  await stopWorker();
+  if (composeCheck) compose(['stop', 'stockbridge']);
+  else await runtime.stop();
+  cookie = '';
+  await startBackend(false);
+  await api('/hosted/login', 'username=shop&password=' + password, true);
+  const offline = await api('/api/refresh', {});
+  assert.equal(offline.connection.tally, 'offline');
+  assert.equal(offline.items.find((i) => i.externalId === 'item').physical, 12);
+  await startWorker();
+  assert.equal((await api('/api/refresh', {})).connection.tally, 'online');
+  const replacement = join(root, 'replacement-pc');
+  mkdirSync(join(replacement, 'Stockbridge Connector'), { recursive: true });
+  await register(replacement);
+  const registered = await api('/api/hosted');
+  assert.notEqual(registered.active.id, registered.candidate.id);
+  assert.ok(registered.online);
+  const oldWorkerExit = once(worker, 'exit', { signal: globalThis.AbortSignal.timeout(15000) });
+  await api('/api/hosted/activate', { id: registered.candidate.id, companies: ['fixture'] });
+  assert.equal((await oldWorkerExit)[0], 0);
+  await startWorker(replacement);
+  const replaced = await api('/api/refresh', {});
+  assert.equal(replaced.connection.tally, 'online');
+  assert.equal(replaced.items.find((i) => i.externalId === 'item').physical, 12);
+  await api('/api/hosted/logout', {});
+  await assert.rejects(api('/api/state'), /Sign in/);
+  log(
+    'Verified authenticated connector download, sign-in, approved Tally source, fixture stock, offline retention, restart, reconnection, computer replacement and sign-out.',
+  );
+} finally {
+  await stopWorker();
+  for (const s of [tls, tally])
+    if (s?.listening) {
+      s.closeAllConnections();
+      await new Promise((r) => s.close(r));
+    }
+  await runtime?.stop();
+  if (containerStarted) compose(['down', '--volumes']);
+  rmSync(root, { recursive: true, force: true });
+}

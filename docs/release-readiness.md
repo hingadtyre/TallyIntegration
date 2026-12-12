@@ -1,8 +1,25 @@
 # First-customer release readiness
 
+For the hosted 0.2.0 pilot, use the [deployment and supervised cutover guide](hosted-pilot.md). Customer acceptance requires running the overnight order, designated PC replacement, and reconciliation checks against the seller’s installation.
+
 **Decision on 20 November 2026. Hold general customer release. Use the Windows pilot for supervised acceptance with the seller's own account and Tally books.**
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
+
+## Hosted 0.2.0 customer acceptance
+
+On 12 December 2026, a Windows-hosted rehearsal with simulated Tally passed Chrome sign-in, first-time computer approval, stock discovery, Inventory, Marketplaces navigation and sign-out. The packaged connector also passed authenticated download, offline stock retention, server restart and reconnection. The browser check exposed a sign-in failure caused by the referrer policy on the login page. The hosted page now preserves the origin on same-origin form submissions and checks it against the configured workspace. A second, mobile-sized browser session also displayed the inventory. The full suite passed 914 tests, and a separate regression check confirmed that rehearsal stock and price updates make zero network calls. The new Windows pilot ZIP passed 25 extracted-package checks (receipt: `releases/verify-pilot-NP1pKY/verification.json`). Docker Compose resolved the development build, read-only setting, key, port and workspace volume. Linux container execution and customer acceptance remain open.
+
+Use the [local hosted workflow](hosted-development.md) with fixture data before the [supervised seller rehearsal](hosted-pilot.md). Record the tested image version, seller, selected Tally company and observed results in the pilot record. Keep credentials out of that record.
+
+| Check                | Acceptance evidence required before live cutover                                                                                                                                                                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider deployment  | On the intended Linux host, the public HTTPS address serves the correct shop, sign-in works and the workspace survives container replacement. Verify restoration of a consistent backup and the separately preserved key into a rehearsal project.                                                                              |
+| Seller setup         | On the designated Windows PC, install the connector under the seller's Windows account and confirm that it starts at sign-in. From a second device verify the selected company, physical quantity and last successful read. Exercise explicit PC replacement and confirm the previous registration loses authority.             |
+| Dashboard actions    | With the seller, check a known item, mapping, quotation and paused pickup. Review a manual adjustment and confirm an intentional pause persists. Use read-only rehearsal until the seller authorizes live updates.                                                                                                              |
+| Orders and billing   | Verify seller identity, a known listing, pickup and order using the seller's approved access. With the Tally PC offline, check the next order poll and reservation. On reconnection match the bill and verify the sale counts once. Perform a supervised eligible update and read it back from Flipkart during live acceptance. |
+| Migration            | Stop the original publisher, take its final verified backup, import into a fresh workspace, reconnect and review. Resume only eligible previously active locations. Keep unresolved rows and intentional pauses held.                                                                                                           |
+| Independent customer | Confirm the provider's approved partner application and the seller's consent flow before independent-seller onboarding. The current own-account pilot uses [seller-owned self-access](adr/0004-seller-owned-flipkart-self-access.md).                                                                                           |
 
 ## First sales and stock setup reviews on 5 December 2026
 

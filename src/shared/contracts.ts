@@ -206,6 +206,9 @@ export interface ConnectionStatus {
   nextPoll: string | null;
 }
 export interface Snapshot {
+  hosted?: boolean;
+  needsComputer?: boolean;
+  hostedReadOnly?: boolean;
   inventoryReservations?: Record<string, InventoryReservationCheck>;
   mode: 'live' | 'demo';
   publishingEnabled: boolean;

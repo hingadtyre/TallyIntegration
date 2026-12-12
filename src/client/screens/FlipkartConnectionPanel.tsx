@@ -189,7 +189,7 @@ function LiveFlipkartConnection() {
           <label className="field">
             <span>Application Secret</span>
             <input ref={applicationSecret} type="password" required autoComplete="new-password" />
-            <small>Protected on this Windows computer. Excluded from database backups.</small>
+            <small>Protected in this workspace. Excluded from database backups.</small>
           </label>
           <button className="button primary" type="submit">
             <Icon name="check" />
@@ -205,9 +205,9 @@ function LiveFlipkartConnection() {
         </fieldset>
       </form>
       <p>
-        Waiting for Flipkart approval? Save credentials for later keeps them protected on this PC
-        without contacting Flipkart. It replaces any previously saved credentials. After approval,
-        use Check saved access to verify them.
+        Waiting for Flipkart approval? Save credentials for later keeps them protected in this
+        workspace without contacting Flipkart. It replaces any previously saved credentials. After
+        approval, use Check saved access to verify them.
       </p>
       <div className="flipkart-connection-actions">
         <button

@@ -62,6 +62,7 @@ export type AccountConnection = Pick<
   'status' | 'save' | 'connect' | 'check' | 'disconnect' | 'getAccessToken' | 'stop' | 'idle'
 >;
 interface MarketplaceDependencies {
+  credentials?: (dir: string) => import('./flipkart-credentials.js').FlipkartCredentialStore;
   billingSources?: BillingSources;
   client?: ListingTransport;
   createConnection?: (accountId: string) => AccountConnection;
@@ -235,6 +236,7 @@ export class MarketplaceService {
         this.connections.set(
           id,
           new FlipkartConnection(directory, this.mode, {
+            credentialStore: this.dependencies.credentials?.(directory),
             onChecked: (at, failed) => this.store.recordConnectionCheck(id, at, failed),
           }),
         );

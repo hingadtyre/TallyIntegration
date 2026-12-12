@@ -49,6 +49,13 @@ export function App() {
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const company =
     state?.companies.find((value) => value.id === selectedCompanyId) ?? state?.companies[0];
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (state && !opened.current) {
+      opened.current = true;
+      if (state.needsComputer) setScreen('connections');
+    }
+  }, [state]);
   const openingCheck = useOpeningReservationCheck(
     company,
     screen === 'inventory',
@@ -186,12 +193,14 @@ export function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="local-indicator">
-            <span className="status-dot" /> Local workspace
+            <span className="status-dot" /> {state.hosted ? 'Hosted workspace' : 'Local workspace'}
           </div>
           <p>
             {state.mode === 'demo'
               ? 'Sample data · separate database'
-              : 'Your inventory stays on this computer.'}
+              : state.hosted
+                ? 'Tally reads use your designated computer.'
+                : 'Your inventory stays on this computer.'}
           </p>
         </div>
       </aside>
@@ -248,6 +257,11 @@ export function App() {
           </div>
         </header>
         <main className="main-content">
+          {state.hostedReadOnly && (
+            <p className="message" role="status">
+              Pilot rehearsal. Marketplace stock and price writes are disabled.
+            </p>
+          )}
           {error && (
             <div className="message error" role="alert">
               <Icon name="info" />

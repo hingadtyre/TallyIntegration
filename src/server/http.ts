@@ -1,3 +1,4 @@
+import type { HostedWorkspace } from '../hosted/workspace.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -74,7 +75,7 @@ function requireRuntimeAuthorization(request: IncomingMessage, token: string): v
   }
 }
 
-async function readJsonObject(
+export async function readJsonObject(
   request: IncomingMessage,
   limit = 100_000,
 ): Promise<Record<string, unknown>> {
@@ -94,7 +95,7 @@ async function readJsonObject(
   }
 }
 
-function sendJson(response: ServerResponse, status: number, data: unknown): void {
+export function sendJson(response: ServerResponse, status: number, data: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   response.end(JSON.stringify(data));
 }
@@ -229,22 +230,25 @@ export function createApp(
   runtime?: RuntimeControl,
   flipkart?: MarketplaceConnection,
   marketplaces?: MarketplaceService,
+  hosted?: HostedWorkspace,
 ) {
   return createServer(async (request, response) => {
     const started = Date.now();
     const requestId = randomUUID();
     response.setHeader('X-Request-Id', requestId);
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Referrer-Policy', 'no-referrer');
+    // Hosted HTML form submissions need their same-origin Origin header in browsers.
+    response.setHeader('Referrer-Policy', hosted ? 'same-origin' : 'no-referrer');
     response.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.flixcart.com; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
     );
     let path = '/';
     try {
-      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(request.headers.host ?? ''))
+      if (!hosted && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(request.headers.host ?? ''))
         throw new InputError('Local access only.', 403);
       path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      if (hosted && (await hosted.handle(request, response, path, service))) return;
       if (path.startsWith('/api/')) {
         if (path.startsWith('/api/marketplaces')) {
           if (!marketplaces)
@@ -276,7 +280,7 @@ export function createApp(
           return;
         }
         if (request.method !== 'POST') throw new InputError('Route not found.', 404);
-        requireDashboardRequest(request);
+        if (!hosted) requireDashboardRequest(request);
         if (path === '/api/runtime/stop' && runtime) {
           requireRuntimeAuthorization(request, runtime.stopToken);
           await readJsonObject(request);
@@ -315,6 +319,7 @@ export function createApp(
       if (request.method !== 'GET') throw new InputError('Route not found.', 404);
       await sendAsset(response, webRoot, path);
     } catch (error) {
+      if (response.headersSent || response.destroyed) return;
       const missingAsset =
         !path.startsWith('/api/') &&
         error instanceof Error &&

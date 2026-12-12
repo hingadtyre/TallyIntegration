@@ -1,0 +1,240 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { request } from 'node:http';
+import { openAccess, provision, HostedCredentialProtector } from '../../src/hosted/access.js';
+import { HostedBridge } from '../../src/hosted/bridge.js';
+import { startRuntime } from '../../src/server/runtime.js';
+import { TallyIdentityError } from '../../src/adapters/tally.js';
+import { Store } from '../../src/server/store.js';
+
+test('only the authenticated dashboard and designated connector can reach a hosted workspace', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stockbridge-hosted-test-'));
+
+  const key = join(dir, 'key'),
+    zip = join(dir, 'installer.zip');
+  writeFileSync(key, randomBytes(32));
+  writeFileSync(zip, 'installer fixture');
+  const origin = 'https://pilot.example.test';
+  const env = {
+    STOCKBRIDGE_HOSTED_ORIGIN: origin,
+    STOCKBRIDGE_SECRET_FILE: key,
+    STOCKBRIDGE_CONNECTOR_ZIP: zip,
+    STOCKBRIDGE_READ_ONLY: '1',
+  };
+  for (const [k, v] of Object.entries(env)) {
+    const old = process.env[k];
+    process.env[k] = v;
+    t.after(() => {
+      if (old === undefined) delete process.env[k];
+      else process.env[k] = old;
+    });
+  }
+  const users = openAccess(dir);
+  provision(users, 'shop', 'sample-password-123');
+  const runtime = await startRuntime({ port: 0, dataDirectory: dir });
+  t.after(async () => {
+    await runtime.stop();
+    users.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const call = (path: string, headers: Record<string, string> = {}, body?: string) =>
+    new Promise<{ status: number; text: string; cookie?: string; referrerPolicy?: string }>(
+      (resolve, reject) => {
+        const req = request(
+          {
+            hostname: '127.0.0.1',
+            port: runtime.port,
+            path,
+            method: body === undefined ? 'GET' : 'POST',
+            headers: { host: 'pilot.example.test', ...headers },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (data) => chunks.push(data));
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode!,
+                text: Buffer.concat(chunks).toString(),
+                cookie: res.headers['set-cookie']?.[0],
+                referrerPolicy: res.headers['referrer-policy'] as string | undefined,
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      },
+    );
+  const signIn = await call('/');
+  assert.match(signIn.text, /Sign in/);
+  assert.equal(signIn.referrerPolicy, 'same-origin');
+  assert.equal((await call('/api/state')).status, 401);
+  const login = await call(
+    '/hosted/login',
+    { origin, 'content-type': 'application/x-www-form-urlencoded' },
+    'username=shop&password=sample-password-123',
+  );
+  assert.equal(login.status, 303);
+  assert.match(login.cookie!, /Secure; HttpOnly/);
+  const headers = {
+    cookie: login.cookie!.split(';')[0],
+    origin,
+    'content-type': 'application/json',
+    'x-stockbridge-request': '1',
+  };
+  assert.equal(JSON.parse((await call('/api/state', headers)).text).hosted, true);
+  assert.equal(JSON.parse((await call('/api/health', headers)).text).publishingEnabled, false);
+  assert.equal(
+    (await call('/api/hosted/activate', { ...headers, origin: 'https://different.example' }, '{}'))
+      .status,
+    403,
+  );
+  const token = randomBytes(32).toString('hex');
+  const company = { externalId: 'guid-A', name: 'Shop' };
+  assert.equal(
+    (
+      await call(
+        '/connector/register',
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          username: 'shop',
+          password: 'sample-password-123',
+          protocol: 1,
+          label: 'Office PC',
+          companies: [company],
+          token,
+        }),
+      )
+    ).status,
+    200,
+  );
+  assert.equal((await call('/api/state', { authorization: 'Bearer ' + token })).status, 401);
+  const status = JSON.parse((await call('/api/hosted', headers)).text);
+  assert.equal(status.active, null);
+  assert.equal(
+    (
+      await call(
+        '/api/hosted/activate',
+        headers,
+        JSON.stringify({ id: status.candidate.id, companies: [company.externalId] }),
+      )
+    ).status,
+    200,
+  );
+  // Simulate a balance already imported from the original PC.
+  const store = new Store(join(dir, 'live.sqlite'), 'live');
+  try {
+    const companyId = 'tally:' + company.externalId;
+    const at = new Date().toISOString();
+    store.update((s) => {
+      s.connection.tally = 'online';
+      s.connection.lastChecked = at;
+      s.companies.push({
+        id: companyId,
+        name: company.name,
+        automation: false,
+        source: 'tally',
+        lastSuccess: at,
+      });
+      s.items.push({
+        id: 'item',
+        companyId,
+        externalId: 'item',
+        name: 'Tyre',
+        brand: '',
+        unit: 'nos',
+        physical: 12,
+        keepBackUnits: 0,
+        lowStockThreshold: 5,
+        observedAt: at,
+        version: 3,
+      });
+    });
+    const replacement = new HostedBridge(users);
+    replacement.register(randomBytes(32).toString('hex'), 'Replacement PC', [company]);
+    const candidateId = replacement.status().candidate!.id;
+    const activate = (companies: string[]) =>
+      call('/api/hosted/activate', headers, JSON.stringify({ id: candidateId, companies }));
+    assert.equal((await activate([])).status, 409);
+    assert.equal(store.read().items[0].observedAt, at);
+    assert.equal((await activate([company.externalId])).status, 200);
+    const replaced = store.read();
+    assert.equal(replaced.connection.tally, 'not-checked');
+    assert.equal(replaced.companies[0].lastSuccess, null);
+    assert.equal(replaced.items[0].physical, 12);
+    assert.equal(replaced.items[0].observedAt, null);
+    assert.equal(replaced.items[0].version, 4);
+  } finally {
+    store.close();
+  }
+  assert.equal((await call('/hosted/connector.zip', headers)).text, 'installer fixture');
+  provision(users, 'shop', 'reset-password-123');
+  assert.equal((await call('/api/state', headers)).status, 401);
+});
+
+test('Tally reads, including billing, are scoped to the selected computer and company', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stockbridge-bridge-test-'));
+  const db = openAccess(dir),
+    bridge = new HostedBridge(db);
+  t.after(() => {
+    bridge.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const a = { name: 'Alpha', externalId: 'A' },
+    b = { name: 'Beta', externalId: 'B' };
+  const token = randomBytes(32).toString('hex'),
+    next = randomBytes(32).toString('hex');
+  bridge.register(token, 'PC A', [a, b]);
+  bridge.activate(bridge.status().candidate!.id, ['A'], []);
+  const reader = bridge.reader('http://127.0.0.1:9000');
+  await assert.rejects(reader.readStock(a), /unavailable/);
+  let poll = bridge.poll(token, 1);
+  const discovery = reader.listCompanies();
+  let job = await poll;
+  assert.equal(job?.read.kind, 'companies');
+  bridge.finish(token, job!.id, [a, b], undefined, false);
+  assert.deepEqual(await discovery, [a]);
+  await assert.rejects(reader.readStock(b), TallyIdentityError);
+  const bills = reader.readSalesBills(a, 'ledger', '2026-12-01', '2026-12-10');
+  job = await bridge.poll(token, 1);
+  assert.equal(job?.read.kind, 'bills');
+  bridge.finish(token, job!.id, [], undefined, false);
+  assert.deepEqual(await bills, []);
+  const activeRead = reader.readStock(a);
+  await bridge.poll(token, 1);
+  bridge.register(next, 'PC B', [b]);
+  assert.throws(() => bridge.activate(bridge.status().candidate!.id, ['B'], ['A']), /existing/);
+  bridge.register(next, 'Replacement', [a]);
+  bridge.activate(bridge.status().candidate!.id, ['A'], ['A']);
+  await assert.rejects(activeRead, TallyIdentityError);
+  await assert.rejects(bridge.poll(token, 1), /not registered/);
+  await assert.rejects(bridge.poll(next, 0), /current Windows/);
+  assert.equal(bridge.status().needsUpdate, true);
+  poll = bridge.poll(next, 1);
+  const stock = reader.readStock(a);
+  job = await poll;
+  bridge.finish(
+    next,
+    job!.id,
+    [{ externalId: 'item', name: 'Tyre', unit: 'pcs', physical: 12 }],
+    undefined,
+    false,
+  );
+  assert.equal((await stock)[0].physical, 12);
+});
+test('hosted marketplace credentials are bound to both the shop secret and seller context', async () => {
+  const protector = new HostedCredentialProtector(randomBytes(32));
+  const context = Buffer.from('seller-A');
+  const value = Buffer.from('fixture credential');
+  const encrypted = await protector.protect(value, context);
+  assert.deepEqual(await protector.unprotect(encrypted, context), value);
+  await assert.rejects(protector.unprotect(encrypted, Buffer.from('seller-B')));
+  await assert.rejects(
+    new HostedCredentialProtector(randomBytes(32)).unprotect(encrypted, context),
+  );
+});

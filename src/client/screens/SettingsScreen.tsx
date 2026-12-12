@@ -132,20 +132,21 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
             <Icon name="box" />
             <div>
               <h2>Backups</h2>
-              <p>Save a verified copy of this app's local database.</p>
+              <p>Save a verified copy of the workspace database.</p>
             </div>
           </div>
           <label className="field">
             <span>Backup folder</span>
             <input
-              disabled={busy === 'Saving settings'}
+              disabled={!!state.hosted || busy === 'Saving settings'}
               required
               value={settings.backupFolder}
               onChange={(event) => edit('backupFolder', event.target.value)}
             />
             <small>
-              Enter a full folder path, such as C:\Stockbridge Backups. Save settings to apply a
-              change. Existing backups stay in their original folder.
+              {state.hosted
+                ? 'The provider manages this workspace’s backup folder.'
+                : 'Enter a full backup folder path. Save settings to apply a change. Existing backups stay in their original folder.'}
             </small>
           </label>
           <div className="backup-actions">

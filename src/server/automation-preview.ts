@@ -208,7 +208,10 @@ export class AutomationReviews {
     };
   }
 
-  private async check(companyId: unknown): Promise<CheckedPreview> {
+  checkCutover(companyId: string, active: Set<string>) {
+    return this.check(companyId, active);
+  }
+  private async check(companyId: unknown, cutover?: Set<string>): Promise<CheckedPreview> {
     const input = this.capture(companyId);
     const rows: AutomationPreviewRow[] = [];
     const trials = new Map<string, ReviewedTrial>();
@@ -237,10 +240,11 @@ export class AutomationReviews {
         reason: null,
       };
       rows.push(row);
-      if (listing.paused) {
+      if (listing.paused && !cutover?.has(listing.id)) {
         row.reason = 'Paused by the seller. No automatic update will be sent.';
         continue;
       }
+      row.status = 'waiting';
       try {
         if (!this.market)
           waiting('Marketplace stock publication is unavailable in this workspace.');
@@ -259,13 +263,15 @@ export class AutomationReviews {
         const observed = checkLocation(listing, current);
         row.observed = observed;
         let quantity = desiredStock(input.state, listing, 'current', undefined, item);
-        if (checkOrders && (listing.orderProposalPending || quantity > 0)) {
+        if (checkOrders && (cutover || listing.orderProposalPending || quantity > 0)) {
           if (!availableReads.has(item.id))
             availableReads.set(
               item.id,
               this.market.availableStock(input.company.id, item.id, batch, 'preview'),
             );
           const evidence = await availableReads.get(item.id)!;
+          if (cutover && evidence.fallback)
+            waiting('Refresh current stock and orders before resuming this location.');
           guards.add(evidence.verify);
           quantity = desiredStock(input.state, listing, 'current', evidence.available, item);
         }

@@ -27,6 +27,8 @@ Use the repository docs as implementation inputs and keep affected guidance curr
 
 ## During the change
 
+In hosted operator instructions, give each Docker Compose command in full with the target shop’s literal project name (`-p`), matching settings file (`--env-file`), and shared Compose file (`-f`). Use this form in examples and operator handoffs so the customer is visible before execution.
+
 - Update the existing authoritative document and affected user-facing guidance alongside the implementation. Add a new document only when it has a distinct purpose and a discovery link from an existing entry point.
 - Review documentation impact for each meaningful change; edit only affected documents. An internal fix that preserves documented behavior may need no documentation change.
 - Keep approved, implemented, locally tested and live-verified states distinct. A settings field, successful mock test or API example does not establish a working customer integration. Promote a capability in the current-status docs only when the implementation and required verification support that claim.

@@ -1,3 +1,4 @@
+import { saveCutover } from '../hosted/cutover.js';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -519,6 +520,7 @@ export async function restorePilotBackup(options: {
   dataDirectory: string;
   expectedSha256: string;
   confirmReplace: boolean;
+  hostedCutover?: boolean;
 }): Promise<{
   restored: true;
   mode: WorkspaceMode;
@@ -601,13 +603,50 @@ export async function restorePilotBackup(options: {
     const marketplace = restoredMarketplace(source.marketplace, currentMarketplace);
     const snapshot = restoredSnapshot(source.snapshot, current, marketplace);
     requirePreservedStockRestrictions(snapshot, current);
-    writeStage(
-      stage,
-      snapshot,
-      marketplace,
-      restoredBilling(source.billing, currentBilling, snapshot),
-      source.preview,
-    );
+    if (options.hostedCutover) {
+      if (
+        options.mode !== 'live' ||
+        source.preview.schemaVersion !== CURRENT_SCHEMA_VERSION ||
+        current.companies.length ||
+        currentMarketplace.accounts.length ||
+        currentMarketplace.changes.length ||
+        !source.snapshot.companies.length
+      )
+        throw new Error(
+          'Hosted migration requires a current live backup with companies and a fresh destination workspace.',
+        );
+      // Preserve the complete sales, reservation, quotation and reconciliation history.
+      const original = new DatabaseSync(source.preview.backupFile, { readOnly: true });
+      try {
+        backupDatabase(original, stage);
+      } finally {
+        original.close();
+      }
+      const staged = new DatabaseSync(stage);
+      try {
+        staged.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+        snapshot.settings = {
+          ...source.snapshot.settings,
+          backupFolder: current.settings.backupFolder,
+        };
+        writeSnapshot(staged, snapshot);
+        writeMarketplace(staged, marketplace);
+        saveCutover(staged, source.snapshot);
+        staged.exec('COMMIT');
+        readCheckedSnapshot(staged, options.mode);
+      } finally {
+        staged.close();
+      }
+      syncFile(stage);
+    } else {
+      writeStage(
+        stage,
+        snapshot,
+        marketplace,
+        restoredBilling(source.billing, currentBilling, snapshot),
+        source.preview,
+      );
+    }
     if (backupDigest(source.preview.backupFile) !== options.expectedSha256)
       throw new Error('The backup changed before replacement. Inspect it again.');
     database.close();

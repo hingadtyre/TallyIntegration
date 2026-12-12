@@ -67,6 +67,36 @@ import { Quotations } from './quotations.js';
 
 /** SQLite owns records and transactions; callers receive a detached read model. */
 export class Store {
+  cutoverManifest(): import('../hosted/cutover.js').CutoverManifest | null {
+    if (
+      !this.database
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_cutover'")
+        .get()
+    )
+      return null;
+    const row = this.database.prepare('SELECT manifest FROM hosted_cutover WHERE id=1').get();
+    return row ? JSON.parse(String(row.manifest)) : null;
+  }
+  finishCutover(id: string, ready: Set<string>) {
+    this.update((state) => {
+      const plan = this.cutoverManifest();
+      if (plan?.id !== id) throw new Error('Migration already completed or replaced.');
+      const companies = new Set<string>();
+      const items = new Map(state.items.map((i) => [i.id, i]));
+      for (const listing of state.listings) {
+        if (!ready.has(listing.id) || !plan.active.includes(listing.id)) continue;
+        const item = items.get(listing.itemId ?? '');
+        if (!item || !plan.companies.includes(item.companyId))
+          throw new Error('Migration mapping changed.');
+        listing.paused = false;
+        listing.version++;
+        listing.syncPendingItemVersion = item.version;
+        companies.add(item.companyId);
+      }
+      for (const company of state.companies) company.automation = companies.has(company.id);
+      this.database.exec('DELETE FROM hosted_cutover WHERE id=1');
+    });
+  }
   readonly schemaVersion = CURRENT_SCHEMA_VERSION;
   readonly migrationBackupPath: string | null;
   private readonly database: DatabaseSync;

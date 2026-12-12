@@ -1,3 +1,4 @@
+import { HostedConnections } from './HostedConnections.js';
 import type { Snapshot } from '../../shared/contracts.js';
 import type { Workspace } from '../useWorkspace.js';
 import { CheckTime, Icon } from '../components.js';
@@ -22,9 +23,14 @@ export function ConnectionsScreen({
       <div className="page-heading">
         <div>
           <h1>Connections</h1>
-          <p>Check Tally on this computer or open a Seller account.</p>
+          <p>
+            {state.hosted
+              ? 'Check the designated Tally computer or open a seller account.'
+              : 'Check Tally on this computer or open a Seller account.'}
+          </p>
         </div>
       </div>
+      {state.hosted && <HostedConnections />}
       <div className="connection-grid">
         <section className="panel connection-card">
           <div className="connection-card-top">
@@ -42,7 +48,10 @@ export function ConnectionsScreen({
             </span>
           </div>
           <h2>Tally</h2>
-          <p>Read stock items from the companies loaded on this computer.</p>
+          <p>
+            Read stock items from the companies loaded on{' '}
+            {state.hosted ? 'the designated Tally computer' : 'this computer'}.
+          </p>
           <div className="connection-actions">
             <button
               className="button primary"
@@ -112,12 +121,14 @@ export function ConnectionsScreen({
           </button>
         </section>
       </div>
-      <CustomerSetup onOpenSettings={onOpenSettings} />
+      {!state.hosted && <CustomerSetup onOpenSettings={onOpenSettings} />}
       <section className="panel setup-panel">
         <h2>If Tally does not connect</h2>
         <ol>
           <li>
-            <strong>Keep Tally open on this computer.</strong>
+            <strong>
+              Keep Tally open on {state.hosted ? 'the designated computer' : 'this computer'}.
+            </strong>
             <span>Load the company you want to check before trying discovery again.</span>
           </li>
           <li>
@@ -141,7 +152,8 @@ export function ConnectionsScreen({
           </li>
         </ol>
         <button className="text-button" onClick={() => onOpenSettings()}>
-          Manage local connection settings <Icon name="arrow" />
+          {state.hosted ? 'Manage connection settings' : 'Manage local connection settings'}{' '}
+          <Icon name="arrow" />
         </button>
       </section>
     </>

@@ -7,7 +7,7 @@ const usage = [
   'Inspect first:',
   '  node scripts/restore-pilot.mjs inspect --backup <absolute.sqlite> --mode live|demo',
   'Replace only after inspecting:',
-  '  node scripts/restore-pilot.mjs restore --backup <absolute.sqlite> --mode live|demo --data-dir <absolute folder> --expected-sha256 <digest from inspect> --confirm-replace',
+  '  node scripts/restore-pilot.mjs restore --backup <absolute.sqlite> --mode live|demo --data-dir <absolute folder> --expected-sha256 <digest from inspect> --confirm-replace [--hosted-cutover]',
 ].join('\n');
 
 try {
@@ -20,12 +20,19 @@ try {
     const allowed =
       command === 'inspect'
         ? new Set(['--backup', '--mode'])
-        : new Set(['--backup', '--mode', '--data-dir', '--expected-sha256', '--confirm-replace']);
+        : new Set([
+            '--backup',
+            '--mode',
+            '--data-dir',
+            '--expected-sha256',
+            '--confirm-replace',
+            '--hosted-cutover',
+          ]);
     while (args.length) {
       const key = args.shift();
       if (!allowed.has(key) || values.has(key))
         throw new Error(`Unknown or repeated argument: ${key}.\n${usage}`);
-      if (key === '--confirm-replace') values.set(key, true);
+      if (key === '--confirm-replace' || key === '--hosted-cutover') values.set(key, true);
       else {
         const value = args.shift();
         if (!value || value.startsWith('--'))
@@ -54,6 +61,7 @@ try {
             dataDirectory,
             expectedSha256,
             confirmReplace: true,
+            hostedCutover: values.get('--hosted-cutover') === true,
           }),
           null,
           2,

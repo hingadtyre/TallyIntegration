@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { saveCutover, CutoverReview } from '../../src/hosted/cutover.js';
+import { queryFile } from '../support/server-fixture.js';
 import { test, type TestContext } from 'node:test';
 import {
   FlipkartListingError,
@@ -1395,6 +1397,28 @@ test('company preview and trial use calculated stock, preserve drafts, and requi
     s.f.writes.map((w) => w.quantity),
     [6],
   );
+});
+
+test('hosted migration rechecks a reviewed destination and resumes it once without replaying its old stock', async (t) => {
+  const s = await mappedInventory(t);
+  const before = s.f.store.read();
+  before.companies.find((c) => c.id === s.item.companyId)!.automation = true;
+  queryFile(s.f.store.file, (db) => saveCutover(db, before));
+  s.f.store.update((state) => {
+    for (const l of state.listings) l.paused = true;
+  });
+  const migration = new CutoverReview();
+  const first = await migration.preview(s.service);
+  assert.equal(first.rows.find((r) => r.listingId === s.listing.id)?.status, 'ready');
+  s.remote.locations[0].quantity = 1;
+  await assert.rejects(migration.confirm(s.service, first.id), /changed/);
+  assert.equal(s.f.store.read().listings.find((l) => l.id === s.listing.id)?.paused, true);
+  const reviewed = await migration.preview(s.service);
+  await migration.confirm(s.service, reviewed.id);
+  assert.equal(s.f.store.read().companies.find((c) => c.id === s.item.companyId)?.automation, true);
+  assert.equal(s.f.store.read().listings.find((l) => l.id === s.listing.id)?.paused, false);
+  assert.equal(s.f.writes.length, 0);
+  await assert.rejects(migration.confirm(s.service, reviewed.id), /again/);
 });
 
 test('a trial refuses changed stock and uncertain updates; company approval includes hidden sellers and waiting rows', async (t) => {

@@ -1,0 +1,9 @@
+services:
+  stockbridge:
+    image: stockbridge:dev
+    pull_policy: never
+    build:
+      context: ../..
+      dockerfile: deployment/hosted/Dockerfile
+    environment:
+      STOCKBRIDGE_READ_ONLY: '1'

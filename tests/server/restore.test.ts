@@ -106,6 +106,36 @@ function restoreOptions(f: ReturnType<typeof fixture>) {
   };
 }
 
+test('hosted cutover preserves tracked history and original sync choices through one confirmation', async (t) => {
+  const f = fixture(t);
+  const company = f.saved.companies[0].id;
+  customizeBackup(f.backupFile, (db) =>
+    db
+      .prepare(
+        'INSERT INTO stock_coverage(company_id,from_at,signature,checked_through) VALUES(?,?,?,NULL)',
+      )
+      .run(company, '2026-12-01T18:30:00.000Z', 'setup'),
+  );
+  await restorePilotBackup({ ...restoreOptions(f), hostedCutover: true });
+  const migrated = new Store(f.destination, 'live');
+  try {
+    assert.equal(migrated.readStockCoverage(company)?.signature, 'setup');
+    const plan = migrated.cutoverManifest()!;
+    const active = f.saved.listings.find((l) => !l.paused && l.itemId)!;
+    const paused = f.saved.listings.find((l) => l.paused)!;
+    assert.ok(plan.active.includes(active.id));
+    assert.ok(!plan.active.includes(paused.id));
+    assert.ok(migrated.read().listings.every((l) => l.paused));
+    migrated.finishCutover(plan.id, new Set([active.id]));
+    assert.equal(migrated.read().listings.find((l) => l.id === active.id)?.paused, false);
+    assert.equal(migrated.read().listings.find((l) => l.id === paused.id)?.paused, true);
+    assert.equal(migrated.cutoverManifest(), null);
+    assert.throws(() => migrated.finishCutover(plan.id, new Set([active.id])));
+  } finally {
+    migrated.close();
+  }
+});
+
 // Prepare a matching database and manifest when a scenario needs custom backup records.
 function customizeBackup(file: string, edit: (database: DatabaseSync) => void) {
   queryFile(file, edit);

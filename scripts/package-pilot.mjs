@@ -271,6 +271,7 @@ function packagePilot() {
     'package-lock.json',
     'scripts/windows-launcher.mjs',
     'scripts/restore-pilot.mjs',
+    'scripts/cutover-backup.mjs',
   ]) {
     mkdirSync(dirname(join(folder, file)), { recursive: true });
     copyFileSync(join(root, file), join(folder, file), constants.COPYFILE_EXCL);

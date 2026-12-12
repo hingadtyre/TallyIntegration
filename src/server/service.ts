@@ -52,6 +52,7 @@ import {
 export { InputError } from './validation.js';
 
 interface InventoryDependencies {
+  hosted?: () => { needsComputer: boolean; readOnly: boolean };
   marketplaces?: MarketplaceService;
   diagnostics?: Diagnostics;
   createTallyReader?: TallyReaderFactory;
@@ -212,7 +213,7 @@ export class InventoryService {
 
   constructor(
     readonly store: Store,
-    dependencies: InventoryDependencies = {},
+    private readonly dependencies: InventoryDependencies = {},
   ) {
     this.diagnostics =
       dependencies.diagnostics ?? new Diagnostics(join(dirname(store.file), 'diagnostics.ndjson'));
@@ -272,7 +273,13 @@ export class InventoryService {
 
   snapshot(): Snapshot {
     const state = this.store.read();
-    state.publishingEnabled = !!this.marketplaces;
+    if (this.dependencies.hosted) {
+      state.hosted = true;
+      const hosted = this.dependencies.hosted();
+      state.needsComputer = hosted.needsComputer;
+      if (hosted.readOnly) state.hostedReadOnly = true;
+    }
+    state.publishingEnabled = !!this.marketplaces && !state.hostedReadOnly;
     const market = this.store.readMarketplace();
     const catalog = indexAutomationCatalog(market);
     for (const row of state.listings) {
@@ -803,7 +810,7 @@ export class InventoryService {
       createdAt: new Date().toISOString(),
       rows,
       ...(selected.length > rows.length && { matchedCount: selected.length - rows.length }),
-      publishingEnabled: !!this.marketplaces,
+      publishingEnabled: state.publishingEnabled,
     };
     const reviewedIds = new Set(rows.map((row) => row.listingId));
     for (const [key, value] of this.reviews)
@@ -1320,14 +1327,23 @@ export class InventoryService {
     return this.settings({ ...current, ...changes });
   }
 
+  tallySourceChanged() {
+    this.stockRefresh.sourceChanged();
+    this.inventoryVisits.clear();
+    for (const listing of this.store.read().listings)
+      this.marketplaces?.supersedeInventoryReview(listing.id);
+  }
   settings(input: unknown): Snapshot {
+    if (
+      this.dependencies.hosted &&
+      (!input ||
+        typeof input !== 'object' ||
+        !('backupFolder' in input) ||
+        input.backupFolder !== this.store.read().settings.backupFolder)
+    )
+      throw new InputError('The provider manages the hosted backup folder.', 403);
     const sourceChanged = saveSettings(this.store, input);
-    if (sourceChanged) {
-      this.stockRefresh.sourceChanged();
-      this.inventoryVisits.clear();
-      for (const listing of this.store.read().listings)
-        this.marketplaces?.supersedeInventoryReview(listing.id);
-    }
+    if (sourceChanged) this.tallySourceChanged();
     this.polling.settingsChanged();
     this.catalogPolling.settingsChanged();
     this.orderPolling.settingsChanged();

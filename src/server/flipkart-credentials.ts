@@ -225,7 +225,7 @@ export class ProtectedFlipkartCredentialStore implements FlipkartCredentialStore
       }
     } catch {
       throw new FlipkartCredentialError(
-        'Saved Flipkart credentials could not be unlocked. Reconnect using the intended Windows account.',
+        'Saved Flipkart credentials could not be unlocked. Reconnect the seller in its original workspace.',
       );
     }
   }

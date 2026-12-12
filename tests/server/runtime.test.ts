@@ -208,7 +208,7 @@ test('health identifies this instance and authenticated shutdown removes only it
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), {
     application: 'stockbridge',
-    version: '0.1.0',
+    version: runtime.record.version,
     mode: 'demo',
     instanceId: runtime.record.instanceId,
     publishingEnabled: true,

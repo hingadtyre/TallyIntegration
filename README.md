@@ -8,6 +8,10 @@ A fresh live workspace has no company or seller account in its selectors. Tally 
 
 **Use this build for a supervised seller pilot.** Stockbridge verified and reversed a direct stock update on one live Flipkart location. Enabling routine automatic sync still requires checking the seller's own Tally balances, ledger entries and unbilled orders. The [release-readiness audit](docs/release-readiness.md) records the remaining product and distribution requirements.
 
+## Hosted pilot
+
+The hosted pilot runs one workspace per shop and reads Tally through a designated Windows connector. For local testing, see the [hosted development shop](docs/hosted-development.md). For customer deployment, see [hosted setup, migration and per-shop upgrades](docs/hosted-pilot.md).
+
 ## Current milestone
 
 **Quotations** creates tax-inclusive PDF quotations from each company's saved Tally items and manual lines. Choose a grand total or show individual alternatives. Drafts, business details and issued PDFs stay in the local workspace. [Prepare a quotation](docs/customer-setup.md#prepare-a-quotation)

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { validateTallyUrl } from '../adapters/tally.js';
-import type { Settings } from '../shared/contracts.js';
+import type { Settings, Snapshot } from '../shared/contracts.js';
 import { recordActivity } from './activity.js';
 import type { Store } from './store.js';
 import { InputError, requireText, requireWholeNumber } from './validation.js';
@@ -48,30 +48,31 @@ function validateSettings(value: unknown): Settings {
   return settings;
 }
 
+export function invalidateTallyObservations(state: Snapshot, message: string): void {
+  state.connection.tally = 'not-checked';
+  state.connection.lastChecked = null;
+  state.connection.message = message;
+  // A selected-company refresh must not validate another company's old-source stock.
+  const tallyCompanies = state.companies.filter((company) => company.source === 'tally');
+  const tallyCompanyIds = new Set(tallyCompanies.map((company) => company.id));
+  for (const company of tallyCompanies) {
+    company.lastSuccess = null;
+    company.stockIssue = 'not-checked';
+  }
+  for (const item of state.items) {
+    if (!tallyCompanyIds.has(item.companyId)) continue;
+    if (item.observedAt !== null) item.version++;
+    item.observedAt = null;
+  }
+  for (const draft of state.proposals) draft.itemVersion = -1;
+}
+
 export function saveSettings(store: Store, input: unknown): boolean {
   const settings = validateSettings(input);
   return store.update((state) => {
     const sourceChanged = validateTallyUrl(state.settings.tallyUrl) !== settings.tallyUrl;
-    if (sourceChanged) {
-      state.connection.tally = 'not-checked';
-      state.connection.lastChecked = null;
-      state.connection.message = 'Tally address changed. Refresh required.';
-      // A selected-company refresh must not validate another company's old-source stock.
-      const tallyCompanies = state.companies.filter((company) => company.source === 'tally');
-      const tallyCompanyIds = new Set(tallyCompanies.map((company) => company.id));
-      for (const company of tallyCompanies) {
-        company.lastSuccess = null;
-        company.stockIssue = 'not-checked';
-      }
-      for (const item of state.items) {
-        if (!tallyCompanyIds.has(item.companyId)) continue;
-        if (item.observedAt !== null) item.version++;
-        item.observedAt = null;
-      }
-      state.proposals.forEach((draft) => {
-        draft.itemVersion = -1;
-      });
-    }
+    if (sourceChanged)
+      invalidateTallyObservations(state, 'Tally address changed. Refresh required.');
     state.settings = settings;
     recordActivity(state, 'settings-saved', 'Local connection, refresh and backup settings saved.');
     return sourceChanged;

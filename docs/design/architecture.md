@@ -254,6 +254,12 @@ The [interview evidence](inventory-sync.md#official-source-findings) records off
 
 ## Future migration and delivery milestones
 
+The [hosted pilot decision](../adr/0014-hosted-own-account-pilot.md) records the intended first seller, workspace sign-in and stock behavior for the next release.
+
+For the hosted implementation and provider deployment, see the [hosted pilot guide](../hosted-pilot.md).
+
+The [customer hosting decision](../adr/0015-isolate-hosted-customer-workspaces.md) defines workspace isolation, the local connector and customer-managed replacement of the designated Tally computer.
+
 Keep the dashboard behind the backend API and connectors/storage behind module boundaries. Later, the backend can move to a server and SQLite can migrate to a server database such as PostgreSQL. A local Tally connector then communicates over authenticated HTTPS. This requires validated data conversion, query/transaction/job adaptation, secure access, offline recovery testing and a controlled cutover with one active publishing owner; it is not a database-URL switch.
 
 1. **Consolidated review - complete:** architecture and dashboard layout approved on 2026-11-07.

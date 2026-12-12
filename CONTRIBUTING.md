@@ -70,6 +70,12 @@ Marketplace account/listing screens are in `src/client/screens/MarketplacesScree
 
 Example: four physical tyres can supply two pairs. The agreed advertising rule proposes five for that pair listing. A manual draft of one stages one pair for publication. After successful Publish the destination is paused, so the next Tally refresh leaves the seller's quantity in place.
 
+## Hosted pilot development
+
+For a persistent local test shop with HTTPS, simulated Tally and the packaged connector, follow [hosted development on Windows](docs/hosted-development.md). It covers both Linux containers and the Windows-native fallback.
+
+The [hosted pilot guide](docs/hosted-pilot.md) covers each shop’s Compose deployment, login, credential key and migration. Run `npm run verify`, then `npm run package:connector` and `npm run test:connector` on Windows x64. The connector check uses the extracted ZIP, a temporary HTTPS workspace and a local Tally fixture. It leaves the user’s installed connector and scheduled tasks alone.
+
 ## Preserve the business rules
 
 Read [GLOSSARY](GLOSSARY.md) for names and [the approved architecture](docs/design/architecture.md) for decisions. In particular:

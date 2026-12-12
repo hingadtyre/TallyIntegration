@@ -1,0 +1,206 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { HostedBridge } from './bridge.js';
+import { HostedCredentialProtector, openAccess, WorkspaceLogin } from './access.js';
+import { ProtectedFlipkartCredentialStore } from '../server/flipkart-credentials.js';
+import { InputError } from '../server/validation.js';
+import type { InventoryService } from '../server/service.js';
+import { readJsonObject, sendJson } from '../server/http.js';
+import { connectorProtocol } from '../shared/connector.js';
+import { CutoverReview } from './cutover.js';
+import { invalidateTallyObservations } from '../server/settings.js';
+
+const loginPage =
+  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in | Stockbridge</title><style>body{font:17px system-ui;background:#f5f7f5;color:#20382e;margin:0}main{max-width:24rem;margin:12vh auto;padding:2rem;background:white;border-radius:12px}label,input,button{display:block;width:100%;box-sizing:border-box}input,button{font:inherit;padding:.65rem;margin:.3rem 0 1rem}button{background:#18533c;color:white;border:0;border-radius:6px}</style><main><h1>Stockbridge</h1><form method="post" action="/hosted/login"><label>Username<input name="username" autocomplete="username" required></label><label>Password<input type="password" name="password" autocomplete="current-password" required></label><button>Sign in</button></form></main></html>';
+
+export class HostedWorkspace {
+  readonly origin: URL;
+  readonly readOnly = process.env.STOCKBRIDGE_READ_ONLY === '1';
+  private readonly db;
+  private readonly login: WorkspaceLogin;
+  readonly bridge: HostedBridge;
+  private readonly protector: HostedCredentialProtector;
+  private readonly cutover = new CutoverReview();
+  constructor(
+    origin: string,
+    directory: string,
+    keyFile: string,
+    private readonly installer: string,
+  ) {
+    this.origin = new URL(origin);
+    if (this.origin.protocol !== 'https:' || this.origin.origin !== origin)
+      throw new Error('Set the exact public HTTPS workspace origin.');
+    this.protector = new HostedCredentialProtector(readFileSync(keyFile));
+    if (!statSync(installer).isFile())
+      throw new Error('Install the connector download before starting the workspace.');
+    this.db = openAccess(directory);
+    this.login = new WorkspaceLogin(this.db);
+    this.bridge = new HostedBridge(this.db);
+  }
+  credentials = (dir: string) => new ProtectedFlipkartCredentialStore(dir, this.protector);
+  close() {
+    this.bridge.close();
+    this.db.close();
+  }
+  async handle(req: IncomingMessage, res: ServerResponse, path: string, service: InventoryService) {
+    if (req.headers.host !== this.origin.host) throw new InputError('Unknown workspace.', 403);
+    if (req.headers.origin && req.headers.origin !== this.origin.origin)
+      throw new InputError('Unknown page origin.', 403);
+    res.setHeader('Cache-Control', 'no-store');
+    if (path === '/hosted/login' && req.method === 'POST') {
+      if (
+        req.headers.origin !== this.origin.origin ||
+        !req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')
+      )
+        throw new InputError('Use the workspace sign-in page.', 403);
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 4096) throw new InputError('Sign-in request too large.', 413);
+        chunks.push(chunk);
+      }
+      const form = new URLSearchParams(Buffer.concat(chunks).toString());
+      try {
+        this.login.verify(form.get('username'), form.get('password'));
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        res.writeHead(error.status, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(loginPage.replace('<form', '<p role="alert">' + error.message + '</p><form'));
+        return true;
+      }
+      res.setHeader(
+        'Set-Cookie',
+        '__Host-stockbridge=' + this.login.issue() + '; Path=/; Secure; HttpOnly; SameSite=Strict',
+      );
+      res.writeHead(303, { Location: '/' });
+      res.end();
+      return true;
+    }
+    if (path.startsWith('/connector/') && req.method === 'POST') {
+      if (!req.headers['content-type']?.startsWith('application/json'))
+        throw new InputError('JSON required.');
+      const token = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
+      if (path !== '/connector/register') this.bridge.authorized(token);
+      const body = await readJsonObject(
+        req,
+        path === '/connector/result' ? 20 * 1024 * 1024 : 128 * 1024,
+      );
+      if (path === '/connector/register') {
+        this.login.verify(body.username, body.password);
+        if (body.protocol !== connectorProtocol)
+          throw new InputError('Install the current connector.', 426);
+        this.bridge.register(body.token, body.label, body.companies);
+      } else if (path === '/connector/poll') {
+        sendJson(res, 200, { job: await this.bridge.poll(token, body.protocol) });
+        return true;
+      } else if (path === '/connector/result') {
+        this.bridge.finish(token, body.id, body.rows, body.error, body.identity);
+      } else throw new InputError('Unknown connector action.', 404);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (!this.login.signedIn(req.headers.cookie)) {
+      if (req.method === 'GET' && path === '/') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(loginPage);
+        return true;
+      }
+      res.setHeader('X-Stockbridge-Sign-In', 'required');
+      throw new InputError('Sign in to this workspace.', 401);
+    }
+    if (
+      req.method === 'POST' &&
+      (req.headers.origin !== this.origin.origin ||
+        req.headers['x-stockbridge-request'] !== '1' ||
+        !req.headers['content-type']?.startsWith('application/json'))
+    )
+      throw new InputError('Use the signed-in dashboard.', 403);
+    if (path === '/api/runtime/stop') throw new InputError('Provider access required.', 403);
+    if (path === '/hosted/connector.zip' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': 'attachment; filename="Stockbridge-Connector.zip"',
+      });
+      await pipeline(createReadStream(this.installer), res);
+      return true;
+    }
+    if (path === '/api/hosted' && req.method === 'GET') {
+      sendJson(res, 200, { ...this.bridge.status(), cutover: !!service.store.cutoverManifest() });
+      return true;
+    }
+    if (path.startsWith('/api/hosted/') && req.method === 'POST') {
+      const body = await readJsonObject(req);
+      switch (path) {
+        case '/api/hosted/activate': {
+          const state = service.store.read();
+          const required = state.companies
+            .filter(
+              (c) =>
+                c.source === 'tally' &&
+                (c.lastSuccess || state.items.some((i) => i.companyId === c.id)),
+            )
+            .map((c) => c.id.slice(6));
+          this.bridge.activate(body.id, body.companies, required, () => {
+            service.store.update((snapshot) =>
+              invalidateTallyObservations(snapshot, 'Tally computer designated. Refresh required.'),
+            );
+            this.cutover.invalidate();
+            service.tallySourceChanged();
+          });
+          break;
+        }
+        case '/api/hosted/logout':
+          this.login.logout(req.headers.cookie);
+          res.setHeader(
+            'Set-Cookie',
+            '__Host-stockbridge=; Max-Age=0; Secure; HttpOnly; SameSite=Strict; Path=/',
+          );
+          break;
+        case '/api/hosted/cutover':
+          sendJson(res, 200, await this.cutover.preview(service));
+          return true;
+        case '/api/hosted/confirm':
+          if (this.readOnly)
+            throw new InputError('This rehearsal workspace cannot resume publishing.', 409);
+          await this.cutover.confirm(service, body.id);
+          break;
+        default:
+          throw new InputError('Unknown action.', 404);
+      }
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (
+      req.method === 'POST' &&
+      service.store.cutoverManifest() &&
+      ![
+        '/api/refresh',
+        '/api/inventory/refresh',
+        '/api/marketplaces/refresh',
+        '/api/marketplaces/connection',
+        '/api/flipkart/connect',
+        '/api/flipkart/save',
+        '/api/flipkart/check',
+      ].includes(path)
+    )
+      throw new InputError(
+        'Finish the hosted migration review before editing this workspace.',
+        409,
+      );
+    return false;
+  }
+}
+export function hostedFromEnvironment(directory: string, appRoot: string) {
+  const origin = process.env.STOCKBRIDGE_HOSTED_ORIGIN;
+  return origin
+    ? new HostedWorkspace(
+        origin,
+        directory,
+        process.env.STOCKBRIDGE_SECRET_FILE ?? '/run/secrets/workspace_key',
+        process.env.STOCKBRIDGE_CONNECTOR_ZIP ?? join(appRoot, 'connector.zip'),
+      )
+    : undefined;
+}

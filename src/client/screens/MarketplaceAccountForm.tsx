@@ -113,7 +113,7 @@ export function MarketplaceAccountForm({
                     type="password"
                     autoComplete="new-password"
                   />
-                  <small>Protected on this computer and excluded from database backups.</small>
+                  <small>Protected in this workspace and excluded from database backups.</small>
                 </label>
               </>
             )}
@@ -138,8 +138,8 @@ export function MarketplaceAccountForm({
           </fieldset>
           {!demo && (
             <p className="marketplace-help">
-              Save without verification stores these credentials locally. Use Check connection on
-              the account later to verify access and import listings.
+              Save without verification stores these credentials in the workspace. Use Check
+              connection on the account later to verify access and import listings.
             </p>
           )}
         </form>

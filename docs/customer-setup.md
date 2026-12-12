@@ -1,6 +1,8 @@
 # Stockbridge: customer setup and daily use
 
-**Version 0.1.0 pilot. Guide updated on 2026-12-06.**
+**Version 0.2.0 pilot. Guide updated on 2026-12-11.**
+
+If your provider gives you a hosted workspace URL, sign in there from any device. In **Connections**, download the Windows connector on the designated Tally PC. Extract the ZIP, run **Install.cmd** and confirm the computer and companies in the dashboard. Later logins open the same workspace. Use **Replace Tally computer** when moving the books. Database backups and Flipkart credentials for a hosted workspace are managed on the server. The local Windows installation steps below apply to the standalone pilot.
 
 Stockbridge reads a Tally company's stock and shows it in **Inventory**. Map a marketplace listing to a Tally item and confirm how many physical units make one sale. You can then publish a reviewed quantity or enable automatic updates for that company. In the live workspace, both actions can change stock at the selected destinations. Sample mode uses local sample data.
 
