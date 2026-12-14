@@ -1,12 +1,14 @@
 # First-customer release readiness
 
-For the hosted 0.2.0 pilot, use the [deployment and supervised cutover guide](hosted-pilot.md). Customer acceptance requires running the overnight order, designated PC replacement, and reconciliation checks against the seller’s installation.
+HingadTyre is the customer for the hosted 0.2.0 pilot. The [hosted customer guide](hosted-pilot.md) covers setup, day-to-day management and supervised cutover. Customer acceptance requires running the overnight order, designated PC replacement, and reconciliation checks against the seller’s installation.
 
 **Decision on 20 November 2026. Hold general customer release. Use the Windows pilot for supervised acceptance with the seller's own account and Tally books.**
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
 
 ## Hosted 0.2.0 customer acceptance
+
+Release commit `519a3a8` produced `releases/Stockbridge-Hosted-0.2.0-519a3a8-linux-amd64-2026-12-14T18-16-58-613Z.oci.tar` (SHA-256 `936adf08fc2f44432fae306d808e181c38d726142b62ad0ed0844d52e1aa0aef`). Local archive checks verified the `stockbridge:0.2.0-519a3a8` tag, six Linux AMD64 image layers, dashboard, server and five connector files. Northflank rollout and physical-phone acceptance of this release are unverified. Follow the [HingadTyre deployment steps](hosted-pilot.md#deploy-a-release-to-hingadtyre-on-northflank).
 
 On 14 December 2026, a signed-in review of the deployed HingadTyre workspace covered all seven main screens at desktop and phone widths. A desktop-width reload from Settings reopened Connections. In the repaired local build, Chrome kept Settings across both phone-to-desktop and desktop-to-phone reloads. The hosted browser rehearsal also checked the sign-in form, sidebar width, Connections card spacing, the Quotations empty state and navigation to Connections. A separate demo check covered quotation creation and PDF preview at desktop and phone widths. The project verification passed 916 tests. Physical-phone and post-deployment checks of this build remain open.
 

@@ -1,18 +1,44 @@
-# Hosted Stockbridge pilot
+# Set up and manage a hosted Stockbridge customer
+
+HingadTyre is a Stockbridge pilot customer. Its dashboard runs on Northflank, and its Tally books stay on the shop’s Windows PC. Shop staff use the same HTTPS address on a phone or computer. The provider manages the hosted service, its backups and its software version. Other customers follow the same setup with their own service, workspace, address, key and login.
+
+## Set up the customer’s hosted workspace
+
+The provider does this once when onboarding a shop. HingadTyre already has its Northflank service and workspace. To update that installation, go straight to the [release update procedure](#deploy-a-release-to-hingadtyre-on-northflank).
+
+1. **Create the shop’s service.** Deploy the tested Stockbridge image under a customer-specific name, such as `hingadtyre`. Expose the application’s HTTP port `4310` through the shop’s HTTPS address and set `STOCKBRIDGE_HOSTED_ORIGIN` to that exact HTTPS origin.
+2. **Connect the shop’s storage and key.** Mount a dedicated persistent volume at `/workspace`. For HingadTyre the volume is `hingadtyre-workspace`. Give the service its own 32-byte workspace key at `/run/secrets/workspace_key` and keep a recovery copy separately. The volume holds the shop’s records, login and encrypted marketplace credentials across service updates.
+3. **Hand over the first login.** In the new service’s private interactive shell, run `node scripts/hosted-user.mjs hingadtyre`, substituting the new shop’s username for `hingadtyre`. This creates the workspace login and prints a generated password. Give the shop its HTTPS address, username and password privately. Running this command again resets the password and invalidates existing sessions. Routine updates use the existing login.
+
+If the shop already runs Stockbridge on its Tally PC, follow the [migration procedure](#move-the-existing-seller) before turning on hosted publishing.
 
 ## Shop setup
 
-Sign in at your shop’s HTTPS address using the username and password supplied by your provider. Phones and other computers use the same address. On the designated Windows x64 PC, open Tally and load the intended companies. From **Connections**, download the Windows connector. Extract the ZIP, run **Install.cmd** under the Windows account that uses Tally, and enter the workspace address and credentials. If Windows marks the downloaded ZIP as blocked, verify the provider’s SHA-256 first, then use the file’s Properties to unblock it before extraction. In Connections, select the loaded companies and confirm **Use this Tally computer**. Choose **Check & discover companies**. For a custom Tally port, use the same address in Settings and in the installer.
+1. On the designated Windows x64 PC, open Tally and load the shop’s companies. Sign in to the shop’s HTTPS address with the login supplied by the provider.
+2. In **Connections**, choose **Download Windows connector**. If Windows has blocked the ZIP, verify its SHA-256 against the provider’s checksum, then unblock it in the file’s Properties. Extract the ZIP and run **Install.cmd** under the Windows account that uses Tally. Enter the workspace address and login. For a custom Tally port, use the same Tally address in Settings and in the installer.
+3. Return to **Connections**, select the loaded companies and choose **Use this Tally computer**, then **Check & discover companies**. Open **Inventory** and check a known stock item against Tally.
+4. To connect HingadTyre’s own Flipkart account, open **Marketplaces → Add account**, enter that seller’s application credentials and choose **Verify and save**. [Flipkart account setup](customer-setup.md)
 
-The connector runs under that Windows account at sign-in and reconnects after network interruptions. Its credential is protected by Windows for that user. The hosted server keeps checking Flipkart after the shop PC shuts down. In Inventory, use the source times to see when Tally and marketplace orders were last checked. A signed-in phone can refresh, map listings, prepare quotations, pause locations and manage marketplace stock under the usual verification rules.
+## Manage the customer’s workspace
 
-To change PCs, install the connector on the replacement with the same books loaded, then choose **Replace Tally computer** in Connections. Open the confirmation only for the PC you recognize. The old connector loses access and stops polling when the workspace rejects its credential. Stockbridge keeps the last known balances and marks them stale. Refresh stock from the new PC before using those balances to update a marketplace. To register again after an expired registration, run `Install.cmd -Reconnect`. Updating the connector on the existing PC uses **Install.cmd** and retains its credential. Connections identifies the designated PC and flags an incompatible connector.
+**Daily shop use.** Staff can open Inventory from a phone or computer and check when Stockbridge last read Tally stock and checked marketplace orders. The connector starts when its Windows user signs in and reconnects after network interruptions. Windows protects the connector credential for that user. While the PC is off, the dashboard retains the last stock reading and the hosted service can continue its configured Flipkart order checks. Staff can also map listings, prepare quotations and pause locations from the dashboard.
 
-For development on your PC, use the [local hosted shop](hosted-development.md) with simulated Tally and marketplace writes disabled.
+**Change the shop’s Tally PC.** Install the connector on the replacement with the same books loaded, then choose **Replace Tally computer** in Connections. Open the confirmation only for the PC you recognize. The old connector loses access and stops polling when the workspace rejects its credential. Stockbridge keeps the last known balances and marks them stale. Refresh stock from the new PC before using those balances to update a marketplace. To register again after an expired registration, run `Install.cmd -Reconnect`. Updating the connector on the existing PC uses **Install.cmd** and retains its credential. Connections identifies the designated PC and flags an incompatible connector.
+
+**Maintain the hosted service.** The provider backs up the customer’s workspace and key, updates the existing service and checks that the shop can still sign in and see its records. Follow the [shop backup instructions](#operate-one-shop) and the [Northflank update procedure for HingadTyre](#deploy-a-release-to-hingadtyre-on-northflank). To rehearse changes on your PC, use the [local hosted shop](hosted-development.md) with simulated Tally and marketplace writes disabled.
+
+## Deploy a release to HingadTyre on Northflank
+
+Use the existing `hingadtyre` service. The release build prints the image name and tag, followed by the full archive path in `releases/`. For example, `stockbridge:2026-12-15T09-30-00-125Z-0.2.0-519a3a8` has **Image name** `stockbridge` and **Image tag** `2026-12-15T09-30-00-125Z-0.2.0-519a3a8`. Northflank can read these values from inside the archive. Renaming an older `.oci.tar` leaves the original tag inside it. For build commands and previously verified archives, see [Provider deployment](#provider-deployment) and the [release record](release-readiness.md#hosted-020-customer-acceptance).
+
+1. **Before uploading**, open `hingadtyre` in Northflank, note its project and running image tag, and check its deployment setting. If it follows **Latest** with continuous deployment enabled, a new image can go live as soon as it is ready. Confirm you have a verified backup of the `hingadtyre-workspace` volume mounted at `/workspace` and a separate recovery copy of its matching workspace key. [Shop backup instructions](#operate-one-shop)
+2. In that same project, go to **Config & data → Images → Import image → Upload Archive** and choose the `.oci.tar` printed by the build. Check that the detected image name and tag match the build output, or enter them if the fields are empty. Click **Upload image**, keep the page open until the transfer finishes, and wait for the image to show **Ready**. [Northflank image imports](https://northflank.com/docs/v1/application/build/import-container-images#upload-an-archive)
+3. **For a manual rollout**, open **hingadtyre → Overview → Edit image source**. Select **Northflank**, choose `stockbridge` and the exact release tag, then click **Update & rollout restart**. If automatic deployment already selected that tag, go straight to the service checks. [Northflank service updates](https://northflank.com/docs/v1/application/build/import-container-images#deploy-and-update-an-image)
+4. Wait for the **service** to show **Ready** with the intended tag. Open its existing HTTPS address, sign in, and check a known company in Inventory. For the `519a3a8` release, also open **Settings** on a phone and enable **Desktop site**. Settings should stay open with the desktop sidebar visible. From **Connections**, download the Windows connector and confirm File Explorer shows `Install.cmd` at the root of the ZIP.
 
 ## Provider deployment
 
-Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding requires the partner authorization route. Each customer has one Compose project on the Linux host, an HTTPS hostname, a dedicated loopback port, a persistent volume, a separate secret, and a pinned image. The existing local Windows pilot continues to run without hosted configuration.
+Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding requires the partner authorization route. For a self-managed Linux host, give each customer one Compose project, an HTTPS hostname, a dedicated loopback port, a persistent volume, a separate secret, and a pinned image. The existing local Windows pilot continues to run without hosted configuration.
 
 1. From the repository on Windows x64 with the pinned Node 24 runtime under `.tools`, run `npm ci`, `npm run verify`, `npm run package:connector`, and `npm run test:connector`. Supply the generated `releases/Stockbridge-Connector.zip` to the Linux image build and make its SHA-256 available to the pilot seller.
 2. Build one image per release from the repository root and give each release its own tag. Each shop selects that image through `STOCKBRIDGE_IMAGE`, so a rollout uses the same build you tested. Example for Bash on the Linux host:
@@ -21,7 +47,7 @@ Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding re
    docker build -f deployment/hosted/Dockerfile -t stockbridge:0.2.0 .
    ```
 
-   For a provider that imports an image archive, run `npm run package:hosted` from the same checkout with the verified connector ZIP in `releases/`. Select a Docker Buildx builder with [OCI export support](https://docs.docker.com/build/exporters/oci-docker/), such as one using the `docker-container` driver. The command builds the hosted Dockerfile for Linux AMD64 and prints the image tag and archive path. Each filename ends with the UTC build timestamp, including milliseconds, for example `Stockbridge-Hosted-0.2.0-65acb24-linux-amd64-2026-12-14T09-30-00-125Z.oci.tar`. A working tree with uncommitted changes adds `-dirty` after the Git revision. Import the completed archive from `releases/` using the provider’s image import.
+   For a provider that imports an image archive, run `npm run package:hosted` from the same checkout with the verified connector ZIP in `releases/`. Select a Docker Buildx builder with [OCI export support](https://docs.docker.com/build/exporters/oci-docker/), such as one using the `docker-container` driver. The command builds the hosted Dockerfile for Linux AMD64. The tag starts with the UTC build time to the millisecond, followed by the version and Git revision. The filename contains that same tag, for example `Stockbridge-Hosted-2026-12-15T09-30-00-125Z-0.2.0-519a3a8-linux-amd64.oci.tar`. A working tree with uncommitted changes adds `-dirty` after the Git revision.
 
    On a Windows x64 development PC with Python 3.11+, the pinned Node 24 runtime and the original pilot image, this command works offline after dependency installation:
 
@@ -85,7 +111,7 @@ Use a **separate copy of the local backup** for rehearsal. Rehearse in a separat
 
 Take verified workspace backups and copy them off the host. For full hosted recovery also protect the access database, the separately encrypted marketplace credential files, and the per-shop key. Capture the volume consistently with the app stopped; restore to an isolated project with publishing disabled first. Keep a single running publisher for the workspace. A machine or disk failure on the shared server can affect every shop.
 
-For a hosted upgrade, back up the target shop, make the tested release image available on the host, and set `STOCKBRIDGE_IMAGE` in that shop’s settings file to the new tag. For HingadTyre, apply the update from the repository root in Bash:
+For a Docker Compose upgrade, back up the target shop, make the tested release image available on the host, and set `STOCKBRIDGE_IMAGE` in that shop’s settings file to the new tag. For a self-managed HingadTyre installation, apply the update from the repository root in Bash:
 
 ```sh
 docker compose -p hingadtyre --env-file /srv/stockbridge/hingadtyre/shop.env -f deployment/hosted/compose.yaml up -d

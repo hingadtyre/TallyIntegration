@@ -22,14 +22,15 @@ const revision = git('rev-parse', 'HEAD');
 const source = revision.slice(0, 7) + (git('status', '--porcelain') ? '-dirty' : '');
 const created = new Date().toISOString();
 const timestamp = created.replace(/[:.]/g, '-');
-const name = `Stockbridge-Hosted-${version}-${source}-linux-amd64-${timestamp}.oci.tar`;
+const imageTag = `${timestamp}-${version}-${source}`;
+const name = `Stockbridge-Hosted-${imageTag}-linux-amd64.oci.tar`;
 if (args[0] === '--print-name') {
   log(name);
 } else {
   mkdirSync('releases', { recursive: true });
   const staging = mkdtempSync('releases/.hosted-export-');
   const archive = join(staging, 'image.oci.tar');
-  const tag = `stockbridge:${version}-${source}`;
+  const tag = `stockbridge:${imageTag}`;
   try {
     const run = { stdio: 'inherit', windowsHide: true };
     if (reuseRuntime) {
