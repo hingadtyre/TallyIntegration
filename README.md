@@ -10,7 +10,7 @@ A fresh live workspace has no company or seller account in its selectors. Tally 
 
 ## Hosted pilot
 
-The hosted pilot runs one workspace per shop and reads Tally through a designated Windows connector. For local testing, see the [hosted development shop](docs/hosted-development.md). For customer deployment, see [hosted setup, migration and per-shop upgrades](docs/hosted-pilot.md).
+The hosted pilot runs one workspace per shop and reads Tally through a designated Windows connector. On a Windows development PC, `npm run demo:hosted` builds and opens a local test shop. Use `npm run dev:hosted` to see updates as you edit. See the [hosted development shop](docs/hosted-development.md) for setup and [hosted setup, migration and per-shop upgrades](docs/hosted-pilot.md) for customer deployment.
 
 ## Current milestone
 
@@ -61,6 +61,8 @@ In **Inventory**, choose a summary card to show all Tally stock items, mapped li
 The arrow beside a mapped listing’s SKU opens its public Flipkart product page in a new tab. Existing installations pick up these links on their next successful listing refresh.
 
 The sidebar starts collapsed at every screen size. Use the arrow below the Stockbridge logo to expand or collapse it. The collapsed view shows navigation icons, with labels on wider screens. On narrow screens, navigation expands over the page and closes after selecting a screen. Toggling the sidebar preserves the current screen and its unsaved inputs.
+
+When a phone browser reloads Stockbridge to switch between mobile and desktop site, the same screen, Tally company and seller reopen in that tab. Save edits before switching browser modes.
 
 **Marketplaces supports direct stock, MRP and selling-price edits with each editor's Apply action. In live mode, applying a change can update the seller’s Flipkart listing.** Accounts have independent credentials, seller binding, listing observations and outcomes. Refresh imports all five documented listing states and location stock; search and filters cover the complete last successful import. Tally setup is not required for this view. Settlement opens Seller Hub because a supported listing-settlement API has not been established.
 

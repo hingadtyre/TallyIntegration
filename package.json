@@ -19,11 +19,14 @@
     "test:hosted-compose": "node scripts/verify-connector.mjs --compose",
     "test:connector": "node scripts/verify-connector.mjs",
     "package:connector": "node scripts/package-connector.mjs",
+    "package:hosted": "node scripts/package-hosted.mjs",
     "package:pilot": "npm run verify && node scripts/package-pilot.mjs",
     "test:pilot": "node scripts/verify-pilot.mjs",
     "restore:pilot": "tsc -p tsconfig.json && node scripts/restore-pilot.mjs",
     "start": "node dist/src/server/main.js",
     "demo": "node dist/src/server/main.js --demo",
+    "demo:hosted": "npm run build && npm run package:connector && node scripts/hosted-dev.mjs launch",
+    "dev:hosted": "node scripts/watch-hosted-dev.mjs",
     "demo:stop": "node scripts/stop-demo.mjs"
   },
   "dependencies": {

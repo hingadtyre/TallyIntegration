@@ -99,7 +99,7 @@ export default function QuotationEditor({
   }
   const amounts = details.lines.map(linePaise);
   return (
-    <section className="quote-panel">
+    <section className="panel settings-panel">
       <div className="quote-heading">
         <div>
           <small>
@@ -107,13 +107,18 @@ export default function QuotationEditor({
           </small>
           <h2>{step === 1 ? 'Select items' : 'Edit quotation'}</h2>
         </div>
-        <button disabled={busy} onClick={() => void leave(false)}>
+        <button className="button secondary" disabled={busy} onClick={() => void leave(false)}>
           Save and close
         </button>
       </div>
       {error && (
         <p className="message error" role="alert">
-          {error} {draft.dirty && <button onClick={() => void save()}>Retry save</button>}
+          {error}{' '}
+          {draft.dirty && (
+            <button className="text-button" onClick={() => void save()}>
+              Retry save
+            </button>
+          )}
         </p>
       )}
       <fieldset disabled={busy} className="quote-body">
@@ -138,7 +143,11 @@ export default function QuotationEditor({
                 {details.lines.map((line, i) => (
                   <li key={i}>
                     {line.description || 'Manual item'}{' '}
-                    <button aria-label={`Remove item ${i + 1}`} onClick={() => remove(i)}>
+                    <button
+                      className="text-button"
+                      aria-label={`Remove item ${i + 1}`}
+                      onClick={() => remove(i)}
+                    >
                       Remove
                     </button>
                   </li>
@@ -147,6 +156,7 @@ export default function QuotationEditor({
             )}
             <div className="quote-actions">
               <button
+                className="button secondary"
                 onClick={() => {
                   addLine();
                   setStep(2);
@@ -156,7 +166,7 @@ export default function QuotationEditor({
                 Add a manual row
               </button>
               <button
-                className="primary"
+                className="button primary"
                 disabled={!details.lines.length}
                 onClick={() => setStep(2)}
               >
@@ -167,16 +177,16 @@ export default function QuotationEditor({
         ) : (
           <>
             <div className="quote-fields">
-              <label>
-                Prepared for (optional)
+              <label className="field">
+                <span>Prepared for (optional)</span>
                 <input
                   maxLength={2000}
                   value={details.party}
                   onChange={(e) => edit({ ...details, party: e.target.value })}
                 />
               </label>
-              <label>
-                Valid until (optional)
+              <label className="field">
+                <span>Valid until (optional)</span>
                 <input
                   type="date"
                   value={details.validUntil}
@@ -195,8 +205,8 @@ export default function QuotationEditor({
                     ['reference', 'Reference'],
                   ] as const
                 ).map(([key, label]) => (
-                  <label key={key}>
-                    {label}
+                  <label key={key} className="field">
+                    <span>{label}</span>
                     <input
                       maxLength={2000}
                       value={details[key]}
@@ -207,7 +217,7 @@ export default function QuotationEditor({
               </div>
             </details>
             <div className="quote-mode">
-              <label>
+              <label className="checkbox-label">
                 <input
                   type="checkbox"
                   checked={details.alternatives}
@@ -217,8 +227,8 @@ export default function QuotationEditor({
               </label>
               <small>Prices include tax.</small>
             </div>
-            <div className="quote-scroll">
-              <table className="quote-table">
+            <div className="table-scroll">
+              <table className="billing-table quote-lines" aria-label="Quotation items">
                 <thead>
                   <tr>
                     {[
@@ -238,20 +248,26 @@ export default function QuotationEditor({
                     <tr key={i}>
                       {(['description', 'quantity', 'unit', 'price'] as const).map((field) => (
                         <td key={field}>
-                          <input
-                            aria-label={`${field} for row ${i + 1}`}
-                            maxLength={field === 'price' || field === 'quantity' ? 12 : 2000}
-                            inputMode={
-                              field === 'quantity' || field === 'price' ? 'decimal' : 'text'
-                            }
-                            value={line[field]}
-                            onChange={(e) => changeLine(i, field, e.target.value)}
-                          />
+                          <div className="field">
+                            <input
+                              aria-label={`${field} for row ${i + 1}`}
+                              maxLength={field === 'price' || field === 'quantity' ? 12 : 2000}
+                              inputMode={
+                                field === 'quantity' || field === 'price' ? 'decimal' : 'text'
+                              }
+                              value={line[field]}
+                              onChange={(e) => changeLine(i, field, e.target.value)}
+                            />
+                          </div>
                         </td>
                       ))}
                       <td>{amounts[i] === null ? '–' : quoteMoney(amounts[i]!)}</td>
                       <td>
-                        <button aria-label={`Remove row ${i + 1}`} onClick={() => remove(i)}>
+                        <button
+                          className="text-button"
+                          aria-label={`Remove row ${i + 1}`}
+                          onClick={() => remove(i)}
+                        >
                           Remove
                         </button>
                       </td>
@@ -261,7 +277,11 @@ export default function QuotationEditor({
               </table>
             </div>
             <div className="quote-heading">
-              <button disabled={details.lines.length >= 200} onClick={() => addLine()}>
+              <button
+                className="button secondary compact"
+                disabled={details.lines.length >= 200}
+                onClick={() => addLine()}
+              >
                 Add row
               </button>
               {!details.alternatives && (
@@ -273,8 +293,8 @@ export default function QuotationEditor({
                 </strong>
               )}
             </div>
-            <label>
-              Terms (optional)
+            <label className="field">
+              <span>Terms (optional)</span>
               <textarea
                 maxLength={2000}
                 value={details.terms}
@@ -282,8 +302,10 @@ export default function QuotationEditor({
               />
             </label>
             <div className="quote-actions">
-              <button onClick={() => setStep(1)}>Back to items</button>
-              <button className="primary" onClick={() => void leave(true)}>
+              <button className="button secondary" onClick={() => setStep(1)}>
+                Back to items
+              </button>
+              <button className="button primary" onClick={() => void leave(true)}>
                 Preview PDF
               </button>
             </div>

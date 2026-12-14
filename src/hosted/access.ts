@@ -26,15 +26,25 @@ export function openAccess(directory: string) {
   return db;
 }
 
-export function provision(db: DatabaseSync, username: string, password: string) {
+export function provision(
+  db: DatabaseSync,
+  username: string,
+  password: string,
+  { onlyIfMissing = false } = {},
+) {
   if (!username.trim() || username.length > 128 || password.length < 12 || password.length > 256)
     throw new Error('Use a username and a password of 12 to 256 characters.');
   const salt = randomBytes(16);
   const verifier = scryptSync(password, salt, 32);
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare('INSERT OR REPLACE INTO owner VALUES(1,?,?,?)').run(username.trim(), salt, verifier);
-    db.exec('DELETE FROM sessions; DELETE FROM computers WHERE active=0; COMMIT');
+    const statement = onlyIfMissing
+      ? 'INSERT INTO owner VALUES(1,?,?,?) ON CONFLICT(id) DO NOTHING'
+      : 'INSERT OR REPLACE INTO owner VALUES(1,?,?,?)';
+    const result = db.prepare(statement).run(username.trim(), salt, verifier);
+    if (result.changes) db.exec('DELETE FROM sessions; DELETE FROM computers WHERE active=0');
+    db.exec('COMMIT');
+    return Boolean(result.changes);
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;

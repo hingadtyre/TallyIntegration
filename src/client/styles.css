@@ -1763,6 +1763,46 @@ small {
   padding: 25px;
 }
 
+.hosted-connector {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.connector-candidate,
+.connector-migration {
+  min-width: 0;
+  margin: 20px 0 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.connector-candidate legend {
+  padding-inline: 4px;
+  font-weight: 650;
+}
+
+.connector-candidate .checkbox-label {
+  min-height: 36px;
+  font-size: var(--font-body);
+}
+
+.connector-candidate input {
+  flex-shrink: 0;
+}
+
+.connector-candidate .button {
+  margin-top: 10px;
+}
+
+.connector-migration .button {
+  white-space: normal;
+}
+
+.hosted-connector > .message {
+  margin: 16px 0 0;
+}
+
 .connection-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3727,7 +3767,8 @@ small {
 }
 @media (min-width: 961px) {
   .app-shell {
-    --sidebar-rail-width: 96px;
+    --sidebar-rail-width: 104px;
+    --sidebar-rail-padding: 7px;
   }
   .sidebar-collapsed .nav-item {
     flex-direction: column;

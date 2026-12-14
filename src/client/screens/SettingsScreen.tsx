@@ -41,7 +41,11 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
             <Icon name="connections" />
             <div>
               <h2>Tally connection</h2>
-              <p>The local address configured in Tally.</p>
+              <p>
+                {state.hosted
+                  ? 'The Tally address on the designated computer.'
+                  : 'The local address configured in Tally.'}
+              </p>
             </div>
           </div>
           <label className="field">

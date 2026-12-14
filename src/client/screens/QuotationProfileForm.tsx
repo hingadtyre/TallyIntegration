@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { errorMessage } from '../api.js';
+import { Icon } from '../components.js';
 import type { QuotationProfile } from '../../shared/quotation.js';
 
 async function readLogo(file: File) {
@@ -34,7 +35,7 @@ export default function QuotationProfileForm({
   const [error, setError] = useState('');
   return (
     <form
-      className="quote-panel"
+      className="panel settings-panel"
       onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
@@ -48,8 +49,13 @@ export default function QuotationProfileForm({
         }
       }}
     >
-      <h2>Business details</h2>
-      <p>Used on quotations for this company. You can update these details later.</p>
+      <div className="section-intro">
+        <Icon name="quotations" />
+        <div>
+          <h2>Business details</h2>
+          <p>Used on quotations for this company. You can update these details later.</p>
+        </div>
+      </div>
       <fieldset disabled={busy} className="quote-fields">
         {(
           [
@@ -61,8 +67,8 @@ export default function QuotationProfileForm({
             ['terms', 'Default terms'],
           ] as const
         ).map(([key, label]) => (
-          <label key={key}>
-            {label}
+          <label key={key} className="field">
+            <span>{label}</span>
             {key === 'address' || key === 'terms' ? (
               <textarea
                 maxLength={2000}
@@ -80,8 +86,8 @@ export default function QuotationProfileForm({
             )}
           </label>
         ))}
-        <label>
-          Company logo (optional)
+        <label className="field">
+          <span>Company logo (optional)</span>
           <input
             type="file"
             accept="image/png,image/jpeg"
@@ -104,7 +110,11 @@ export default function QuotationProfileForm({
         {value.logo && (
           <div>
             <img className="quote-logo" src={value.logo} alt="Company logo" />
-            <button type="button" onClick={() => setValue({ ...value, logo: '' })}>
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => setValue({ ...value, logo: '' })}
+            >
               Remove logo
             </button>
           </div>
@@ -117,11 +127,12 @@ export default function QuotationProfileForm({
       )}
       <div className="quote-actions">
         {onCancel && (
-          <button type="button" disabled={busy} onClick={onCancel}>
+          <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
             Cancel
           </button>
         )}
-        <button className="primary" disabled={busy}>
+        <button className="button primary" disabled={busy}>
+          <Icon name="check" />
           Save business details
         </button>
       </div>

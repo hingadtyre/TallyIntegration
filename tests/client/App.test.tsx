@@ -815,6 +815,28 @@ test('collapsing and expanding navigation preserves filters, the selected screen
   );
 });
 
+test('reloading a workspace keeps its screen, company and seller for this history entry', async (t) => {
+  const state = initialState('demo', 'unused');
+  state.needsComputer = true;
+  const seller = { ...state.accounts[0], id: 'other', name: 'Other seller' };
+  state.accounts.push(seller);
+  t.mock.method(globalThis, 'fetch', async () => response(state));
+  const first = render(<App />);
+  await screen.findByRole('heading', { name: 'Connections', level: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
+  fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: 'demo-b' } });
+  fireEvent.click(screen.getByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart Other seller' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  first.unmount();
+
+  render(<App />);
+  await screen.findByRole('heading', { name: 'Settings', level: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Tally company').value, 'demo-b');
+  assert.equal(screen.getByLabelText<HTMLInputElement>('Seller account').value, seller.name);
+});
+
 test('narrow navigation closes after selection and resizing preserves the sidebar state', async (t) => {
   const originalWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')!;
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 800 });

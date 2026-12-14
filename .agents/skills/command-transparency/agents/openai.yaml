@@ -1,0 +1,6 @@
+interface:
+  display_name: "Command Transparency"
+  short_description: "Explain technical setups with snippets and evidence"
+
+policy:
+  allow_implicit_invocation: true

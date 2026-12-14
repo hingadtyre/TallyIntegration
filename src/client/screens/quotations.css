@@ -1,7 +1,6 @@
 .quotations {
-  max-width: 1080px;
-  margin: 0 auto;
-  color: var(--ink);
+  min-width: 0;
+  font-size: var(--font-body);
 }
 .quote-heading,
 .quote-actions,
@@ -13,46 +12,6 @@
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.quote-heading {
-  margin: 0 0 16px;
-}
-.quote-heading h1,
-.quote-heading h2 {
-  margin: 0;
-}
-.quote-panel {
-  padding: clamp(16px, 3vw, 32px);
-  background: var(--white);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.quote-panel h2 {
-  font-size: 1.25rem;
-}
-.quote-panel small {
-  color: var(--muted);
-}
-.quotations button,
-.quote-link {
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: white;
-  color: var(--teal-dark);
-  padding: 7px 12px;
-  font: inherit;
-  cursor: pointer;
-  text-decoration: none;
-}
-.quotations .primary,
-.quote-link {
-  background: var(--teal);
-  color: white;
-  border-color: var(--teal);
-}
-.quotations button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
 .quote-fields,
 .quote-body {
   border: 0;
@@ -62,64 +21,51 @@
 }
 .quote-fields {
   display: grid;
-  gap: 14px;
+  align-items: start;
+  gap: 20px;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
 }
-.quote-fields label,
-.quote-body > label {
-  display: grid;
-  gap: 4px;
-  font-weight: 600;
-}
-.quotations input:not([type='checkbox']),
-.quotations textarea {
+.quotations .field textarea {
   width: 100%;
   min-width: 0;
-  box-sizing: border-box;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 8px;
+  border: 1px solid #e1e8d8;
+  border-radius: 7px;
+  padding: 10px 12px;
+  color: var(--text-strong);
   font: inherit;
-}
-.quote-panel textarea {
-  min-height: 64px;
+  min-height: 72px;
   resize: vertical;
+}
+.quotations textarea:focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 2px;
 }
 .quote-mode {
   margin-top: 18px;
-}
-.quote-mode label {
-  font-weight: 600;
 }
 .quote-actions {
   justify-content: flex-end;
   margin: 16px 0;
 }
-.quote-scroll {
-  overflow: auto;
+.quote-lines {
+  margin-block: 12px;
 }
-.quote-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 12px 0;
-}
-.quote-table th,
-.quote-table td {
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-  padding: 8px;
+.quote-lines th,
+.quote-lines td {
+  padding: 10px;
   vertical-align: middle;
 }
-.quote-table th {
-  font-size: var(--font-control);
-  color: var(--muted);
+.quote-lines th {
   white-space: nowrap;
 }
-.quote-table input {
-  min-width: 60px !important;
+.quote-lines .field {
+  min-width: 74px;
 }
-.quote-table td:first-child input {
-  min-width: 170px !important;
+.quote-lines td:first-child .field {
+  min-width: 150px;
+}
+.quote-body > .field {
+  margin-top: 16px;
 }
 .quote-selected {
   list-style: none;

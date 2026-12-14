@@ -35,9 +35,13 @@ export function App() {
   const workspace = useWorkspace();
   const { state, busy, error, notice } = workspace;
   const [trackedViews] = useState<TrackedOrderViews>(() => new Map());
-  const [screen, setScreen] = useState<Screen>('inventory');
-  const [selectedCompanyId, setSelectedCompanyId] = useState('');
-  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const savedView = window.history.state?.stockbridgeView;
+  const [selectedScreen, setScreen] = useState<Screen | null>(() =>
+    Object.hasOwn(screens, savedView?.screen) ? savedView.screen : null,
+  );
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>(savedView?.companyId ?? '');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>(savedView?.accountId ?? '');
+  const screen = selectedScreen ?? (state?.needsComputer ? 'connections' : 'inventory');
   const [unsavedInventory, setUnsavedInventory] = useState(false);
   const [unsavedBilling, setUnsavedBilling] = useState(false);
   const [unsavedQuotation, setUnsavedQuotation] = useState(false);
@@ -49,13 +53,24 @@ export function App() {
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const company =
     state?.companies.find((value) => value.id === selectedCompanyId) ?? state?.companies[0];
-  const opened = useRef(false);
+  const companyId = company?.id ?? '';
+  const accountId =
+    state?.accounts.find((account) => account.id === selectedAccountId)?.id ??
+    state?.accounts[0]?.id ??
+    '';
+  const loaded = !!state;
   useLayoutEffect(() => {
-    if (state && !opened.current) {
-      opened.current = true;
-      if (state.needsComputer) setScreen('connections');
+    if (!loaded) return;
+    if (!selectedScreen) {
+      setScreen(screen);
+      return;
     }
-  }, [state]);
+    // Requesting the desktop site reloads the current history entry on a phone.
+    window.history.replaceState(
+      { ...window.history.state, stockbridgeView: { screen, companyId, accountId } },
+      '',
+    );
+  }, [loaded, selectedScreen, screen, companyId, accountId]);
   const openingCheck = useOpeningReservationCheck(
     company,
     screen === 'inventory',
@@ -77,10 +92,6 @@ export function App() {
       </main>
     );
 
-  const companyId = company?.id ?? '';
-  const accountId = state.accounts.some((account) => account.id === selectedAccountId)
-    ? selectedAccountId
-    : (state.accounts[0]?.id ?? '');
   const companyItems = state.items.filter((item) => item.companyId === companyId);
   const workspaceScreen = screen === 'settings' || screen === 'connections';
   function canSwitch(changingCompanyOrSeller: boolean) {
@@ -358,7 +369,21 @@ export function App() {
                   onDirty={setUnsavedQuotation}
                 />
               ) : (
-                <p>Add a Tally company in Connections to start preparing quotations.</p>
+                <>
+                  <div className="page-heading">
+                    <h1>Quotations</h1>
+                  </div>
+                  <section className="panel empty-state">
+                    <h2>Connect a Tally company</h2>
+                    <p>Add your company in Connections to start preparing quotations.</p>
+                    <button
+                      className="button secondary"
+                      onClick={() => selectScreen('connections')}
+                    >
+                      View connections
+                    </button>
+                  </section>
+                </>
               )}
             </Suspense>
           )}

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { ConnectorStatus, Computer } from '../../shared/connector.js';
 import type { AutomationPreviewRow } from '../../shared/automation.js';
 import { requestJson, errorMessage } from '../api.js';
+import { Icon } from '../components.js';
+import { formatDateTime } from '../format.js';
 
 function DesignateComputer({
   candidate,
@@ -18,23 +20,21 @@ function DesignateComputer({
     candidate.companies.length === 1 ? [candidate.companies[0].externalId] : [],
   );
   return (
-    <fieldset>
+    <fieldset className="connector-candidate" disabled={busy}>
       <legend>{candidate.label}</legend>
       <p>Select the companies this computer supplies.</p>
       {candidate.companies.map((c) => (
-        <label className="field" key={c.externalId}>
-          <span>
-            <input
-              type="checkbox"
-              checked={ids.includes(c.externalId)}
-              onChange={(e) =>
-                setIds(
-                  e.target.checked ? [...ids, c.externalId] : ids.filter((k) => k !== c.externalId),
-                )
-              }
-            />{' '}
-            {c.name}
-          </span>
+        <label className="checkbox-label" key={c.externalId}>
+          <input
+            type="checkbox"
+            checked={ids.includes(c.externalId)}
+            onChange={(e) =>
+              setIds(
+                e.target.checked ? [...ids, c.externalId] : ids.filter((k) => k !== c.externalId),
+              )
+            }
+          />
+          {c.name}
         </label>
       ))}
       <button
@@ -88,35 +88,69 @@ export function HostedConnections() {
     }
   }
   return (
-    <section className="panel settings-panel">
-      <h2>Designated Tally computer</h2>
-      {status?.active ? (
-        <p>
-          <strong>{status.active.label}</strong> ·{' '}
-          {status.needsUpdate
-            ? 'Connector update required'
-            : status.online
-              ? 'Connector online'
-              : 'Connector offline'}
-          <br />
-          {status.active.companies.map((c) => c.name).join(', ')}
-          {status.lastSeen && <> · Last contact {new Date(status.lastSeen).toLocaleString()}</>}
-        </p>
-      ) : (
-        <p>
-          On the PC running Tally, load the intended companies, download and extract the connector,
-          then run Install.cmd. Sign in and confirm the computer here.
-        </p>
-      )}
-      <a className="button secondary" href="/hosted/connector.zip">
-        Download Windows connector
-      </a>
+    <section className="panel connection-card hosted-connector">
+      <div className="section-intro">
+        <Icon name="connections" />
+        <div>
+          <h2>Designated Tally computer</h2>
+          {status?.active ? (
+            <p>
+              Install updates on <strong>{status.active.label}</strong>. To switch computers,
+              install the connector on the new Tally PC and confirm it here.
+            </p>
+          ) : (
+            <p>
+              On the PC running Tally, load your companies and extract the connector ZIP. Run{' '}
+              <strong>Install.cmd</strong>, sign in, then confirm the computer here.
+            </p>
+          )}
+        </div>
+      </div>
       {status?.active && (
-        <p>
-          For an update, run the installer on {status.active.label}. To replace this PC, run the
-          installer on the new Tally PC and confirm it here.
-        </p>
+        <dl className="connection-details">
+          <div>
+            <dt>{status.active.label}</dt>
+            <dd>
+              <span
+                className={`badge ${status.online && !status.needsUpdate ? 'badge-green' : 'badge-amber'}`}
+              >
+                {status.needsUpdate
+                  ? 'Connector update required'
+                  : status.online
+                    ? 'Connector online'
+                    : 'Connector offline'}
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt>Companies</dt>
+            <dd>{status.active.companies.map((c) => c.name).join(', ')}</dd>
+          </div>
+          {status.lastSeen !== null && (
+            <div>
+              <dt>Last contact</dt>
+              <dd>{formatDateTime(status.lastSeen)}</dd>
+            </div>
+          )}
+        </dl>
       )}
+      <div className="connection-actions">
+        <a className="button secondary" href="/hosted/connector.zip">
+          Download Windows connector
+        </a>
+        <button
+          className="text-button"
+          disabled={busy}
+          onClick={() =>
+            void act(async () => {
+              await requestJson('/hosted/logout', {});
+              window.location.replace('/');
+            })
+          }
+        >
+          Sign out
+        </button>
+      </div>
       {status?.candidate && (
         <DesignateComputer
           key={status.candidate.id}
@@ -144,8 +178,8 @@ export function HostedConnections() {
         />
       )}
       {status?.cutover && (
-        <section>
-          <h2>Move stock sync to this workspace</h2>
+        <section className="connector-migration">
+          <h3>Move stock sync to this workspace</h3>
           <p>
             Reconnect each seller account. Stop the local publisher before resuming hosted updates.
           </p>
@@ -200,22 +234,16 @@ export function HostedConnections() {
           )}
         </section>
       )}
-      {error && <p role="alert">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
-      <p>
-        <button
-          className="text-button"
-          disabled={busy}
-          onClick={() =>
-            void act(async () => {
-              await requestJson('/hosted/logout', {});
-              window.location.replace('/');
-            })
-          }
-        >
-          Sign out
-        </button>
-      </p>
+      {error && (
+        <div className="message error" role="alert">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="message success" role="status">
+          {notice}
+        </div>
+      )}
     </section>
   );
 }

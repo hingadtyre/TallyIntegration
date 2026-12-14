@@ -11,9 +11,7 @@ import { readJsonObject, sendJson } from '../server/http.js';
 import { connectorProtocol } from '../shared/connector.js';
 import { CutoverReview } from './cutover.js';
 import { invalidateTallyObservations } from '../server/settings.js';
-
-const loginPage =
-  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in | Stockbridge</title><style>body{font:17px system-ui;background:#f5f7f5;color:#20382e;margin:0}main{max-width:24rem;margin:12vh auto;padding:2rem;background:white;border-radius:12px}label,input,button{display:block;width:100%;box-sizing:border-box}input,button{font:inherit;padding:.65rem;margin:.3rem 0 1rem}button{background:#18533c;color:white;border:0;border-radius:6px}</style><main><h1>Stockbridge</h1><form method="post" action="/hosted/login"><label>Username<input name="username" autocomplete="username" required></label><label>Password<input type="password" name="password" autocomplete="current-password" required></label><button>Sign in</button></form></main></html>';
+import { signInPage } from './sign-in-page.js';
 
 export class HostedWorkspace {
   readonly origin: URL;
@@ -49,7 +47,13 @@ export class HostedWorkspace {
     if (req.headers.origin && req.headers.origin !== this.origin.origin)
       throw new InputError('Unknown page origin.', 403);
     res.setHeader('Cache-Control', 'no-store');
-    if (path === '/hosted/login' && req.method === 'POST') {
+    // A phone requesting the desktop site can revisit an older form's original URL.
+    if (path === '/hosted/login' && req.method === 'GET') {
+      res.writeHead(302, { Location: '/' });
+      res.end();
+      return true;
+    }
+    if ((path === '/' || path === '/hosted/login') && req.method === 'POST') {
       if (
         req.headers.origin !== this.origin.origin ||
         !req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')
@@ -68,7 +72,7 @@ export class HostedWorkspace {
       } catch (error) {
         if (!(error instanceof InputError)) throw error;
         res.writeHead(error.status, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(loginPage.replace('<form', '<p role="alert">' + error.message + '</p><form'));
+        res.end(signInPage(error.message));
         return true;
       }
       res.setHeader(
@@ -105,7 +109,7 @@ export class HostedWorkspace {
     if (!this.login.signedIn(req.headers.cookie)) {
       if (req.method === 'GET' && path === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(loginPage);
+        res.end(signInPage());
         return true;
       }
       res.setHeader('X-Stockbridge-Sign-In', 'required');

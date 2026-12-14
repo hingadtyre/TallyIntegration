@@ -15,8 +15,8 @@ export function formatCompanyStockIssue(issue: NonNullable<Company['stockIssue']
   return 'Fresh stock check needed';
 }
 
-export function formatDateTime(value: string | null | undefined): string {
-  if (!value) return 'Not yet observed';
+export function formatDateTime(value: string | number | null | undefined): string {
+  if (value == null || value === '') return 'Not yet observed';
   return new Date(value).toLocaleString(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',

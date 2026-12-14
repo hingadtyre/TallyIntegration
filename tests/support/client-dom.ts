@@ -24,7 +24,10 @@ dom.window.HTMLDialogElement.prototype.close = function () {
 // Testing Library must bind its queries after the document exists.
 export const { render, screen, within, fireEvent, waitFor, cleanup, act, renderHook } =
   await import('@testing-library/react');
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  window.history.replaceState(null, '');
+});
 
 export function response(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {

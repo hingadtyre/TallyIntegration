@@ -18,9 +18,23 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   }
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1265, height: 600 } });
     await signIn(page);
     await page.getByRole('heading', { name: 'Designated Tally computer' }).waitFor();
+    const railFits = await page
+      .locator('aside.sidebar')
+      .evaluate((rail) => rail.scrollWidth <= rail.clientWidth);
+    assert.ok(railFits, 'The sidebar must fit its labels even when it scrolls vertically.');
+    const connector = await page.locator('section.hosted-connector').boundingBox();
+    const tally = await page
+      .getByRole('heading', { name: 'Tally', exact: true })
+      .locator('..')
+      .boundingBox();
+    assert.ok(tally.y > connector.y + connector.height, 'Connections cards need a visible gap.');
+    await page.getByRole('button', { name: 'Quotations', exact: true }).click();
+    await page.getByRole('heading', { name: 'Quotations', level: 1 }).waitFor();
+    await page.getByRole('button', { name: 'View connections', exact: true }).click();
+    await page.getByRole('heading', { name: 'Connections', level: 1 }).waitFor();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByLabel('Connection address').fill(endpoint);
     const saved = page.waitForResponse(
@@ -42,13 +56,29 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
     });
     await signIn(phone);
     await phone.getByText('Test tyre', { exact: true }).first().waitFor();
+    // Chrome on Android may request the original URL of a redirected form when switching modes.
+    const devtools = await phone.context().newCDPSession(phone);
+    const history = await devtools.send('Page.getNavigationHistory');
+    assert.equal(history.entries[history.currentIndex].userTypedURL, phone.url());
+    await devtools.detach();
+    await phone.getByRole('button', { name: 'Settings', exact: true }).tap();
+    await phone.setViewportSize({ width: 980, height: 844 });
+    await phone.reload();
+    await phone.getByRole('heading', { name: 'Settings', level: 1 }).waitFor();
+    const settingsLabel = phone.locator('nav button[aria-current="page"] span');
+    assert.equal(await settingsLabel.innerText(), 'Settings');
+    assert.ok(await settingsLabel.isVisible());
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.reload();
+    await phone.getByRole('heading', { name: 'Settings', level: 1 }).waitFor();
+    assert.ok(await settingsLabel.isHidden());
     await page.getByRole('button', { name: 'Marketplaces', exact: true }).click();
     await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
     assert.deepEqual(errors, []);
     log(
-      'Chrome verified sign-in, settings, source approval, stock discovery, separate mobile-sized session, marketplace navigation and sign-out.',
+      'Chrome verified sign-in, settings, source approval, stock discovery, mobile and desktop-width phone reloads, marketplace navigation and sign-out.',
     );
   } finally {
     await browser.close();

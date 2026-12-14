@@ -472,9 +472,10 @@ export function InventoryScreen({
               </div>
               <h3>{companyId ? 'No stock items imported yet' : 'Start with your Tally company'}</h3>
               <p>
-                Open Tally with the company you want to use, enable its local connection, then
-                refresh. All stock items will appear here, including items without a marketplace
-                listing.
+                {state.hosted
+                  ? 'Open your company in Tally on the designated computer, then check the connector in Connections.'
+                  : 'Open Tally with the company you want to use, enable its local connection, then refresh.'}{' '}
+                All stock items will appear here, including items without a marketplace listing.
               </p>
               <button className="button primary" onClick={onOpenConnections}>
                 View connections

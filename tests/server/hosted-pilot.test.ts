@@ -34,7 +34,7 @@ test('only the authenticated dashboard and designated connector can reach a host
     });
   }
   const users = openAccess(dir);
-  provision(users, 'shop', 'sample-password-123');
+  assert.equal(provision(users, 'shop', 'sample-password-123', { onlyIfMissing: true }), true);
   const runtime = await startRuntime({ port: 0, dataDirectory: dir });
   t.after(async () => {
     await runtime.stop();
@@ -42,42 +42,56 @@ test('only the authenticated dashboard and designated connector can reach a host
     rmSync(dir, { recursive: true, force: true });
   });
   const call = (path: string, headers: Record<string, string> = {}, body?: string) =>
-    new Promise<{ status: number; text: string; cookie?: string; referrerPolicy?: string }>(
-      (resolve, reject) => {
-        const req = request(
-          {
-            hostname: '127.0.0.1',
-            port: runtime.port,
-            path,
-            method: body === undefined ? 'GET' : 'POST',
-            headers: { host: 'pilot.example.test', ...headers },
-          },
-          (res) => {
-            const chunks: Buffer[] = [];
-            res.on('data', (data) => chunks.push(data));
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode!,
-                text: Buffer.concat(chunks).toString(),
-                cookie: res.headers['set-cookie']?.[0],
-                referrerPolicy: res.headers['referrer-policy'] as string | undefined,
-              }),
-            );
-          },
-        );
-        req.on('error', reject);
-        req.end(body);
-      },
-    );
+    new Promise<{
+      status: number;
+      text: string;
+      cookie?: string;
+      referrerPolicy?: string;
+      location?: string;
+    }>((resolve, reject) => {
+      const req = request(
+        {
+          hostname: '127.0.0.1',
+          port: runtime.port,
+          path,
+          method: body === undefined ? 'GET' : 'POST',
+          headers: { host: 'pilot.example.test', ...headers },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (data) => chunks.push(data));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode!,
+              text: Buffer.concat(chunks).toString(),
+              cookie: res.headers['set-cookie']?.[0],
+              location: res.headers.location,
+              referrerPolicy: res.headers['referrer-policy'] as string | undefined,
+            }),
+          );
+        },
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
   const signIn = await call('/');
   assert.match(signIn.text, /Sign in/);
+  assert.match(signIn.text, /<form[^>]*action="\/"/);
+  const oldSignIn = await call('/hosted/login');
+  assert.equal(oldSignIn.status, 302);
+  assert.equal(oldSignIn.location, '/');
   assert.equal(signIn.referrerPolicy, 'same-origin');
   assert.equal((await call('/api/state')).status, 401);
-  const login = await call(
-    '/hosted/login',
-    { origin, 'content-type': 'application/x-www-form-urlencoded' },
-    'username=shop&password=sample-password-123',
+  const form = { origin, 'content-type': 'application/x-www-form-urlencoded' };
+  const credentials = 'username=shop&password=sample-password-123';
+  assert.equal(
+    (await call('/', { ...form, origin: 'https://different.example' }, credentials)).status,
+    403,
   );
+  const rejected = await call('/', form, 'username=shop&password=wrong');
+  assert.equal(rejected.status, 401);
+  assert.equal(rejected.cookie, undefined);
+  const login = await call('/', form, credentials);
   assert.equal(login.status, 303);
   assert.match(login.cookie!, /Secure; HttpOnly/);
   const headers = {
@@ -87,6 +101,9 @@ test('only the authenticated dashboard and designated connector can reach a host
     'x-stockbridge-request': '1',
   };
   assert.equal(JSON.parse((await call('/api/state', headers)).text).hosted, true);
+  const oldSignedIn = await call('/hosted/login', headers);
+  assert.equal(oldSignedIn.status, 302);
+  assert.equal(oldSignedIn.location, '/');
   assert.equal(JSON.parse((await call('/api/health', headers)).text).publishingEnabled, false);
   assert.equal(
     (await call('/api/hosted/activate', { ...headers, origin: 'https://different.example' }, '{}'))
@@ -172,6 +189,12 @@ test('only the authenticated dashboard and designated connector can reach a host
     store.close();
   }
   assert.equal((await call('/hosted/connector.zip', headers)).text, 'installer fixture');
+  assert.equal(
+    provision(users, 'developer', 'ignored-password-123', { onlyIfMissing: true }),
+    false,
+  );
+  assert.equal((await call('/api/state', headers)).status, 200);
+  assert.equal((await call('/', form, credentials)).status, 303);
   provision(users, 'shop', 'reset-password-123');
   assert.equal((await call('/api/state', headers)).status, 401);
 });

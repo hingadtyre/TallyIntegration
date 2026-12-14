@@ -251,6 +251,10 @@ try {
   await pipeline(response, createWriteStream(download));
   const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
   assert.equal(hash(download), hash(artifact));
+  const entries = execFileSync('tar.exe', ['-tf', download], { encoding: 'utf8' }).split(/\r?\n/);
+  for (const name of ['Install.cmd', 'Install.ps1', 'node.exe', 'connector.mjs', 'LICENSE']) {
+    assert.ok(entries.includes(name), `Windows Explorer needs ${name} at the ZIP root.`);
+  }
   execFileSync('tar.exe', ['-xf', download, '-C', workerFolder]);
   assert.ok(
     existsSync(join(workerFolder, 'Install.cmd')) && existsSync(join(workerFolder, 'Install.ps1')),

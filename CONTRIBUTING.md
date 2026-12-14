@@ -25,6 +25,8 @@ The optional Windows launcher, [scripts/app.ps1](scripts/app.ps1), selects the p
 
 ## Build and reload behavior
 
+For the hosted sign-in page and Windows connector download, run `npm run demo:hosted` to build and open the [local hosted shop](docs/hosted-development.md). Run `npm run dev:hosted` when you want that shop to update as you save source files. Both commands use the same saved development workspace and login.
+
 `npm run build` compiles TypeScript and replaces the generated dashboard in `dist/web`, clearing assets from previous builds. `npm start` and `npm run demo` execute the compiled server in `dist/src` and serve the built dashboard in `dist/web`. Neither run command rebuilds or watches source files, so starting without rebuilding uses the previous build.
 
 For backend changes, stop the demo with `npm run demo:stop` or press Ctrl+C in its original terminal. Run `npm run build`, then restart it with `npm run demo`. Use `npm start` only for the intended real workspace. Keep one backend per database running. The database survives a normal stop/restart.

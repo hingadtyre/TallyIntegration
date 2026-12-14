@@ -1,0 +1,122 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import process from 'node:process';
+import { log } from 'node:console';
+import {
+  certificatePin,
+  createLocalProxy,
+  createTallyFixture,
+  generateCertificate,
+} from './hosted-dev-tools.mjs';
+
+const root = resolve('.cache/hosted-dev');
+const nativeData = join(root, 'native-workspace');
+const pem = join(root, 'localhost.pem');
+const key = join(root, 'localhost.key');
+const secret = join(root, 'workspace.key');
+const origin = 'https://127.0.0.1:18443';
+const connector = resolve('releases/Stockbridge-Connector.zip');
+
+export function prepare() {
+  mkdirSync(join(root, 'imports'), { recursive: true });
+  if (!existsSync(secret)) writeFileSync(secret, randomBytes(32), { flag: 'wx', mode: 0o600 });
+  if (
+    !existsSync(pem) ||
+    !existsSync(key) ||
+    Date.parse(new X509Certificate(readFileSync(pem)).validTo) < Date.now() + 86400000
+  ) {
+    generateCertificate(key, pem);
+  }
+  log(
+    'Prepared the local shop key, imports folder and loopback HTTPS certificate under .cache/hosted-dev.',
+  );
+}
+
+export function ensureNativeUser() {
+  provisionNativeUser(['--if-missing']);
+}
+
+export function provisionNativeUser(options = []) {
+  execFileSync(process.execPath, ['scripts/hosted-user.mjs', 'developer', ...options], {
+    stdio: 'inherit',
+    env: { ...process.env, STOCKBRIDGE_DATA_DIR: nativeData },
+  });
+}
+
+export async function startNativeBackend() {
+  Object.assign(process.env, {
+    STOCKBRIDGE_HOSTED_ORIGIN: origin,
+    STOCKBRIDGE_SECRET_FILE: secret,
+    STOCKBRIDGE_READ_ONLY: '1',
+    STOCKBRIDGE_CONNECTOR_ZIP: connector,
+  });
+  const { startRuntime } = await import('../dist/src/server/runtime.js');
+  return startRuntime({ port: 18431, dataDirectory: nativeData, loopbackOnly: true });
+}
+
+export async function startLocalShop(startBackend) {
+  const fixture = createTallyFixture();
+  const proxy = createLocalProxy(key, pem, () => 18431);
+  let runtime;
+  let closing;
+  const close = async () => {
+    closing ??= (async () => {
+      for (const server of [proxy, fixture]) {
+        if (server.listening) {
+          const closed = new Promise((done) => server.close(done));
+          server.closeAllConnections();
+          await closed;
+        }
+      }
+      await runtime?.stop();
+    })();
+    return closing;
+  };
+  try {
+    fixture.listen(19000, '127.0.0.1');
+    await once(fixture, 'listening');
+    runtime = await startBackend?.();
+    proxy.listen(18443, '127.0.0.1');
+    await once(proxy, 'listening');
+    log(
+      'Development shop: ' +
+        origin +
+        ' · Simulated Tally: http://127.0.0.1:19000 · Ctrl+C to stop.',
+    );
+    return close;
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+export async function openBrowser() {
+  const programs = [
+    process.env.ProgramFiles,
+    process.env['ProgramFiles(x86)'],
+    process.env.LOCALAPPDATA,
+  ].filter(Boolean);
+  const browser = programs
+    .flatMap((base) => [
+      join(base, 'Google/Chrome/Application/chrome.exe'),
+      join(base, 'Microsoft/Edge/Application/msedge.exe'),
+    ])
+    .find((exe) => existsSync(exe));
+  if (!browser) throw new Error('Install Chrome or Edge for the local HTTPS dashboard.');
+  const pin = certificatePin(pem);
+  const child = spawn(
+    browser,
+    [
+      '--user-data-dir=' + join(root, 'browser-profile'),
+      '--ignore-certificate-errors-spki-list=' + pin,
+      '--no-first-run',
+      origin,
+    ],
+    { stdio: 'ignore', detached: true },
+  );
+  await once(child, 'spawn');
+  child.unref();
+}

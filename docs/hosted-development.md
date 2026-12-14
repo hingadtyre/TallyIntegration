@@ -2,7 +2,35 @@
 
 Use this workflow to exercise the hosted dashboard from a Windows x64 development PC. The shop uses a dedicated database, the packaged Windows connector, a simulated Tally company and an HTTPS address on this PC. Marketplace stock and price writes are disabled. Use fixture data here. The deployment and migration steps for customer data are in the [hosted pilot guide](hosted-pilot.md).
 
-## Prepare the test shop
+## Open the shop with one command
+
+Use PowerShell in the repository root on Windows x64. Use Node 24 with the [matching connector runtime](../CONTRIBUTING.md#build-the-windows-pilot-package), the pinned dependencies installed with `npm ci`, Git for Windows (for OpenSSL), and Chrome or Edge.
+
+For a one-time check, run the following command.
+
+```powershell
+npm run demo:hosted
+```
+
+It builds the current dashboard and backend, packages the Windows connector ZIP, prepares local HTTPS and opens the shop in a dedicated browser window. On first use, it prints the generated password for the local `developer` login in your terminal. Later runs reuse your login and test data. You can check the ZIP from **Connections → Download Windows connector**.
+
+For repeated checks while editing, start the shop with this command instead.
+
+```powershell
+npm run dev:hosted
+```
+
+Save your edits and leave the terminal open. The watcher rebuilds the affected code, restarts the local backend when needed and repackages connector changes for the next download. When the terminal says the changes are ready, press **Ctrl+R** in the browser. If a build fails, correct the reported error and save again. To try a changed connector on a test PC, download and extract the new ZIP.
+
+Both commands use `https://127.0.0.1:18443` on this PC. Press **Ctrl+C** to stop the running command before starting the other. To read simulated stock in the shop, follow [Sign in and refresh stock](#sign-in-and-refresh-stock).
+
+### Check Desktop site on Android
+
+The preview listens only on the laptop. With `npm run dev:hosted` running, connect Android Chrome over USB using [Chrome’s port forwarding instructions](https://developer.chrome.com/docs/devtools/remote-debugging/local-server/). Set the device port to `18443` and the laptop address to `127.0.0.1:18443`. On the phone, open `https://127.0.0.1:18443` exactly. Android may show a warning for the local HTTPS certificate or block it under device policy.
+
+Sign in, open **Settings**, then turn on **⋮ → Desktop site**. Settings should stay open with the desktop sidebar visible. Turn the option off and check that Settings returns to the mobile layout. The automated Chrome check simulates this reload at both widths. The physical phone check remains open.
+
+## Prepare the shop for the individual commands
 
 Run the following in PowerShell from the repository root, using the project's Node 24 runtime and [dependency setup](../CONTRIBUTING.md). The local certificate generator uses OpenSSL from Git for Windows, or the executable named by the `OPENSSL` environment variable.
 
@@ -37,7 +65,7 @@ Both backends use the same local addresses. Run one at a time. The native workfl
 
 ## Sign in and refresh stock
 
-1. In a second PowerShell terminal, run `node scripts/hosted-dev.mjs browser`. This opens Chrome or Edge at `https://127.0.0.1:18443` using a development-only profile and the public-key fingerprint of this test certificate. The helper trusts this certificate for its own process. Your Windows trust store and regular browser profile stay separate.
+1. The one-command launchers open the browser for you. When using the individual commands, run `node scripts/hosted-dev.mjs browser` in a second PowerShell terminal. This opens Chrome or Edge at `https://127.0.0.1:18443` using a development-only profile and the public-key fingerprint of this test certificate. The helper trusts this certificate for its own process. Your Windows trust store and regular browser profile stay separate.
 2. Sign in as `developer` with the generated password. First sign-in opens **Connections**. In **Settings**, save `http://127.0.0.1:19000` as the Tally connection address.
 3. From the repository root, run the following in a separate PowerShell process. Enter the same development login when prompted. The launcher extracts the packaged connector, keeps its Windows-protected registration under the development folder, and restricts reads to the simulated Tally endpoint. It runs in the foreground without installing a scheduled task.
 

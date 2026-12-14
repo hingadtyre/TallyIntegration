@@ -7,6 +7,7 @@ import {
   type QuotationProfile,
 } from '../../shared/quotation.js';
 import { errorMessage, requestJson } from '../api.js';
+import { Icon } from '../components.js';
 import QuotationEditor from './QuotationEditor.js';
 import QuotationProfileForm from './QuotationProfileForm.js';
 
@@ -105,10 +106,15 @@ export default function QuotationsScreen({
   }
   return (
     <section className="quotations">
-      <div className="quote-heading">
+      <div className="page-heading">
         <h1>Quotations</h1>
         {home && page === 'home' && (
-          <button className="primary" disabled={busy} onClick={() => void run(() => create())}>
+          <button
+            className="button primary"
+            disabled={busy}
+            onClick={() => void run(() => create())}
+          >
+            <Icon name="plus" />
             New quotation
           </button>
         )}
@@ -116,7 +122,11 @@ export default function QuotationsScreen({
       {error && (
         <div className="message error" role="alert">
           {error}
-          {!home && <button onClick={() => void run(load)}>Retry</button>}
+          {!home && (
+            <button className="button secondary" onClick={() => void run(load)}>
+              Retry
+            </button>
+          )}
         </div>
       )}
       {!home && !error && <p role="status">Loading quotations…</p>}
@@ -128,18 +138,21 @@ export default function QuotationsScreen({
         />
       )}
       {home && page === 'home' && (
-        <div className="quote-panel">
-          <div className="quote-heading">
+        <section className="panel">
+          <div className="panel-heading">
             <h2>{home.profile.name}</h2>
-            <button disabled={busy} onClick={() => setPage('profile')}>
+            <button className="button secondary" disabled={busy} onClick={() => setPage('profile')}>
+              <Icon name="edit" />
               Edit business details
             </button>
           </div>
           {!home.history.length ? (
-            <p>Your saved drafts and issued quotations will appear here.</p>
+            <div className="empty-state compact-empty">
+              <p>Your saved drafts and issued quotations will appear here.</p>
+            </div>
           ) : (
-            <div className="quote-scroll">
-              <table className="quote-table">
+            <div className="table-scroll">
+              <table className="billing-table" aria-label="Quotation history">
                 <thead>
                   <tr>
                     <th>Quotation</th>
@@ -158,6 +171,7 @@ export default function QuotationsScreen({
                       <td>{row.issued ? 'Issued' : 'Draft'}</td>
                       <td>
                         <button
+                          className="text-button"
                           disabled={busy}
                           aria-label={'Open ' + quotationNumber(row.number)}
                           onClick={() => void run(() => open(row.id))}
@@ -171,7 +185,7 @@ export default function QuotationsScreen({
               </table>
             </div>
           )}
-        </div>
+        </section>
       )}
       {page === 'edit' && quote && (
         <QuotationEditor
@@ -242,23 +256,24 @@ function PdfPreview({
   const shareData = { files: [preview.file], title: quotationNumber(quote.number) };
   const shareSupported = typeof navigator.canShare === 'function' && navigator.canShare(shareData);
   return (
-    <section className="quote-panel">
+    <section className="panel settings-panel">
       <div className="quote-heading">
         <div>
           <small>{quote.issued ? 'Issued' : 'Step 3 of 3'}</small>
           <h2>{quotationNumber(quote.number)} · PDF preview</h2>
         </div>
-        <button disabled={busy} onClick={onClose}>
+        <button className="button secondary" disabled={busy} onClick={onClose}>
           Quotation history
         </button>
       </div>
       <div className="quote-actions">
         {quote.issued ? (
           <>
-            <a className="quote-link" href={url} download={preview.file.name}>
+            <a className="button primary" href={url} download={preview.file.name}>
               Save PDF
             </a>
             <button
+              className="button secondary"
               onClick={() => {
                 try {
                   frame.current?.contentWindow?.focus();
@@ -272,6 +287,7 @@ function PdfPreview({
             </button>
             {shareSupported && (
               <button
+                className="button secondary"
                 onClick={async () => {
                   try {
                     await navigator.share(shareData);
@@ -284,27 +300,32 @@ function PdfPreview({
                 Share
               </button>
             )}
-            <button disabled={busy} onClick={onDuplicate}>
+            <button className="button secondary" disabled={busy} onClick={onDuplicate}>
               Duplicate as draft
             </button>
           </>
         ) : (
           <>
-            <button disabled={busy} onClick={onEdit}>
+            <button className="button secondary" disabled={busy} onClick={onEdit}>
               Back to edit
             </button>
-            <button className="primary" disabled={busy} onClick={onIssue}>
+            <button className="button primary" disabled={busy} onClick={onIssue}>
               Issue quotation
             </button>
           </>
         )}
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className="message error" role="alert">
+          {error}
+        </p>
+      )}
       {url && (
         <>
           <iframe className="quote-preview" title="Quotation PDF" ref={frame} src={url} />
-          <a href={url} target="_blank" rel="noreferrer">
+          <a className="text-button" href={url} target="_blank" rel="noreferrer">
             Open PDF in a new tab
+            <Icon name="external-link" />
           </a>
         </>
       )}
