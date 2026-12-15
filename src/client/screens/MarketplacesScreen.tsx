@@ -1,3 +1,4 @@
+import { useViewer } from '../viewer.js';
 import { MarketplaceLogo } from '../MarketplaceSeller.js';
 import { marketplaceBrand, marketplaceName } from '../../shared/marketplaces.js';
 import { useEffect, useRef, useState } from 'react';
@@ -62,6 +63,7 @@ export function MarketplacesScreen({
   active?: boolean;
   onOpenInventory: OpenInventory;
 }) {
+  const viewer = useViewer();
   const [accounts, setAccounts] = useState<MarketplaceAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -171,7 +173,11 @@ export function MarketplacesScreen({
               <h1>Marketplaces</h1>
               <p>Manage each seller account’s listings, prices and stock.</p>
             </div>
-            <button className="button primary" disabled={loading} onClick={() => setForm('add')}>
+            <button
+              className="button primary"
+              disabled={viewer || loading}
+              onClick={() => setForm('add')}
+            >
               <Icon name="plus" />
               Add account
             </button>
@@ -213,7 +219,7 @@ export function MarketplacesScreen({
             <button
               className="marketplace-add-tile"
               aria-label="Add another marketplace account"
-              disabled={loading}
+              disabled={viewer || loading}
               onClick={() => setForm('add')}
             >
               <Icon name="plus" />
@@ -251,6 +257,7 @@ function MarketplaceAccountTile({
   onCredentials: () => void;
   onUpdated: (account: MarketplaceAccount) => void;
 }) {
+  const viewer = useViewer();
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const running = useRef(false);
@@ -322,19 +329,19 @@ function MarketplaceAccountTile({
       <div className="marketplace-account-actions">
         <button
           className="text-button"
-          disabled={!!pending || demo}
+          disabled={viewer || !!pending || demo}
           onClick={() => void connect('check')}
         >
           {pending === 'check' ? 'Checking…' : 'Check connection'}
         </button>
         {!demo && (
-          <button className="text-button" disabled={!!pending} onClick={onCredentials}>
+          <button className="text-button" disabled={viewer || !!pending} onClick={onCredentials}>
             Update credentials
           </button>
         )}
         <button
           className="text-button"
-          disabled={!!pending || demo}
+          disabled={viewer || !!pending || demo}
           onClick={() => void connect('disconnect')}
         >
           {pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect locally'}
@@ -387,6 +394,7 @@ function MarketplaceListings({
     status: MarketplaceListingStatus | '';
     page: number;
   }>({ search: '', status: '', page: 1 });
+  const viewer = useViewer();
   const [data, setData] = useState<MarketplacePage | null>(null);
   const importRevision = catalogueImport?.revision ?? 0;
   const [loadedRevision, setLoadedRevision] = useState(importRevision);
@@ -545,7 +553,7 @@ function MarketplaceListings({
         <button
           className="button secondary"
           ref={refreshButton}
-          disabled={loading && !refreshing}
+          disabled={viewer || (loading && !refreshing)}
           aria-disabled={!!refreshing || loading}
           onClick={() => {
             if (!refreshing && !loading) onRefresh(lastSuccess);
@@ -580,7 +588,7 @@ function MarketplaceListings({
           {demo ? 'Sample simulation' : connectionLabels[account.connection.state]}
         </span>
       </div>
-      {verifyBeforeEditing && !!data?.listings.length && (
+      {!viewer && verifyBeforeEditing && !!data?.listings.length && (
         <p className="marketplace-help">
           Showing saved listings. Refresh this seller’s listings to verify access before editing or
           checking an update.
@@ -591,7 +599,7 @@ function MarketplaceListings({
           <span>{refreshError}</span>
           <button
             className="button secondary"
-            disabled={loading || !!refreshing}
+            disabled={viewer || loading || !!refreshing}
             onClick={() => {
               refreshButton.current?.focus();
               onRefresh(lastSuccess);
@@ -683,7 +691,7 @@ function MarketplaceListings({
                 {data.listings.map((listing) => (
                   <MarketplaceListingRow
                     marketplace={account.marketplace}
-                    verifyBeforeEditing={verifyBeforeEditing}
+                    verifyBeforeEditing={viewer || verifyBeforeEditing}
                     key={listing.id}
                     listing={listing}
                     changes={data.changes.filter((change) => change.listingId === listing.id)}
@@ -805,6 +813,7 @@ function MarketplaceListingRow({
   onResult: (result: MarketplaceApplyResult) => void;
   onReviewRecovery: (change: MarketplaceChange) => void;
 }) {
+  const viewer = useViewer();
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   const [resuming, setResuming] = useState(false);
@@ -1024,7 +1033,7 @@ function MarketplaceListingRow({
                   <ResumeSyncButton
                     sku={listing.sku}
                     location={location.id}
-                    disabled={pending || checking || resuming}
+                    disabled={viewer || pending || checking || resuming}
                     onResume={() => void resume(policy)}
                   />
                 ) : (
@@ -1047,7 +1056,7 @@ function MarketplaceListingRow({
                     <small>Proposed stock on resume: {policy.resumeQuantity}</small>
                     <button
                       className="text-button"
-                      disabled={pending || checking || resuming}
+                      disabled={viewer || pending || checking || resuming}
                       aria-label={`Review changes for ${listing.sku} at ${location.id}`}
                       onClick={() => void reviewResume(policy)}
                     >

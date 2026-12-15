@@ -1,3 +1,4 @@
+import { useViewer } from '../viewer.js';
 import { useEffect, useState } from 'react';
 import type { ConnectorStatus, Computer } from '../../shared/connector.js';
 import type { AutomationPreviewRow } from '../../shared/automation.js';
@@ -48,6 +49,7 @@ function DesignateComputer({
   );
 }
 export function HostedConnections() {
+  const viewer = useViewer();
   const [status, setStatus] = useState<(ConnectorStatus & { cutover: boolean }) | null>(null);
   const [review, setReview] = useState<{ id: string; rows: AutomationPreviewRow[] } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -74,13 +76,13 @@ export function HostedConnections() {
       clearInterval(timer);
     };
   }, []);
-  async function act(task: () => Promise<void>) {
+  async function act(task: () => Promise<void>, reloadStatus = true) {
     setBusy(true);
     setError('');
     setNotice('');
     try {
       await task();
-      setStatus(await requestJson('/hosted'));
+      if (reloadStatus) setStatus(await requestJson('/hosted'));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -135,9 +137,11 @@ export function HostedConnections() {
         </dl>
       )}
       <div className="connection-actions">
-        <a className="button secondary" href="/hosted/connector.zip">
-          Download Windows connector
-        </a>
+        {!viewer && (
+          <a className="button secondary" href="/hosted/connector.zip">
+            Download Windows connector
+          </a>
+        )}
         <button
           className="text-button"
           disabled={busy}
@@ -145,13 +149,13 @@ export function HostedConnections() {
             void act(async () => {
               await requestJson('/hosted/logout', {});
               window.location.replace('/');
-            })
+            }, false)
           }
         >
           Sign out
         </button>
       </div>
-      {status?.candidate && (
+      {!viewer && status?.candidate && (
         <DesignateComputer
           key={status.candidate.id}
           candidate={status.candidate}
@@ -177,7 +181,7 @@ export function HostedConnections() {
           }}
         />
       )}
-      {status?.cutover && (
+      {!viewer && status?.cutover && (
         <section className="connector-migration">
           <h3>Move stock sync to this workspace</h3>
           <p>

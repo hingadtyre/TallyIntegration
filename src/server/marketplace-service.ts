@@ -300,9 +300,9 @@ export class MarketplaceService {
     return this.serial('account-directory', () => this.adoptLegacyAccount());
   }
 
-  async accounts(): Promise<{ accounts: MarketplaceAccount[] }> {
+  async accounts(savedOnly = false): Promise<{ accounts: MarketplaceAccount[] }> {
     return this.serial('account-directory', async () => {
-      await this.adoptLegacyAccount();
+      if (!savedOnly) await this.adoptLegacyAccount();
       return {
         accounts: await Promise.all(
           this.store.readMarketplace().accounts.map((account) => this.publicAccount(account)),
@@ -987,6 +987,13 @@ export class MarketplaceService {
       path === '/api/billing/tracking/start'
     )
       return this.availability.coverageCommand(path, input);
+    if (path === '/api/billing/pending/saved')
+      return this.billing.pendingOrders(
+        this.availability,
+        { ...input, savedOnly: true },
+        account.id,
+        false,
+      );
     if (path === '/api/billing/pending' || path === '/api/billing/pending/recheck') {
       return this.serial('stock-evidence:' + requireText(input.companyId, 'Tally company'), () =>
         this.billing.pendingOrders(this.availability, input, account.id, path.endsWith('/recheck')),

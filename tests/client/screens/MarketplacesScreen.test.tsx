@@ -19,6 +19,7 @@ import type {
   MarketplacePage,
 } from '../../../src/shared/marketplace-contracts.js';
 import { MarketplacesScreen } from '../../../src/client/screens/MarketplacesScreen.js';
+import { ViewerContext } from '../../../src/client/viewer.js';
 import { App } from '../../../src/client/App.js';
 import { initialState } from '../../../src/server/seed.js';
 import { formatDateTime } from '../../../src/client/format.js';
@@ -113,6 +114,30 @@ function baseResponse(input: string | URL | Request, item = listing()) {
   if (String(input).startsWith('/api/marketplaces/listings?')) return response(page(item));
   throw new Error(`Unexpected request: ${String(input)}`);
 }
+
+test('viewer browses saved marketplace listings with stock, price and refresh controls disabled', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit = {}) => {
+    assert.notEqual(options.method, 'POST');
+    return baseResponse(url);
+  });
+  render(
+    <ViewerContext.Provider value>
+      <MarketplacesScreen mode="live" onOpenInventory={() => {}} />
+    </ViewerContext.Provider>,
+  );
+  await openListings();
+  for (const name of [
+    'Refresh listings',
+    'Edit selling price for SKU-seller-a',
+    'Edit stock for SKU-seller-a at warehouse-1',
+  ]) {
+    assert.equal((screen.getByRole('button', { name }) as HTMLButtonElement).disabled, true, name);
+  }
+  assert.equal(
+    (screen.getByLabelText('Search marketplace listings') as HTMLInputElement).disabled,
+    false,
+  );
+});
 
 test('refresh keeps the current listings and keyboard focus through import, reload failure and retry', async (t) => {
   const importing = pendingResponse();

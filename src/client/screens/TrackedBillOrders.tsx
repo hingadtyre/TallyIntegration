@@ -1,3 +1,4 @@
+import { useViewer } from '../viewer.js';
 import {
   useEffect,
   useLayoutEffect,
@@ -78,6 +79,7 @@ export function TrackedBillOrders({
   trackingFrom?: string;
   busy: boolean;
 }) {
+  const viewer = useViewer();
   const viewKey = JSON.stringify([scope.companyId, scope.accountId, trackingFrom]);
   const { views } = scope;
   const [initial] = useState(() => views?.get(viewKey));
@@ -316,6 +318,7 @@ export function TrackedBillOrders({
         <p role="status">Checking Flipkart orders and Tally bills…</p>
       )}
       {reviewedOrder && <p role="status">Review saved for order item {reviewedOrder}.</p>}
+      {viewer && saved && !saved.hasSnapshot && <p>No saved tracked orders yet.</p>}
       {loading && <p role="status">Loading saved orders…</p>}
       {error && <p role="alert">{error.message}</p>}
       {error && !check && <p>Current fulfilment counts are unknown.</p>}
@@ -396,14 +399,20 @@ export function TrackedBillOrders({
                 )}
           </p>
         ))}
-      {search && !loading && !checking && !error && saved?.hasSnapshot && !saved.total && (
-        <ExactOrderLookup
-          key={JSON.stringify([query.trim(), scope.revision, check?.id])}
-          companyId={scope.companyId}
-          accountId={scope.accountId}
-          orderId={query.trim()}
-        />
-      )}
+      {!viewer &&
+        search &&
+        !loading &&
+        !checking &&
+        !error &&
+        saved?.hasSnapshot &&
+        !saved.total && (
+          <ExactOrderLookup
+            key={JSON.stringify([query.trim(), scope.revision, check?.id])}
+            companyId={scope.companyId}
+            accountId={scope.accountId}
+            orderId={query.trim()}
+          />
+        )}
     </section>
   );
 }

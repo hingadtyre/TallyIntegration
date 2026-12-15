@@ -128,6 +128,7 @@ try {
       if (first) {
         const access = openAccess(shop);
         provision(access, 'shop', password);
+        provision(access, 'staff', password, { role: 'viewer' });
         access.close();
       }
       runtime = await startRuntime({ port: 0, dataDirectory: shop, loopbackOnly: true });
@@ -174,7 +175,7 @@ try {
           'node',
           '--input-type=module',
           '-e',
-          "import {openAccess,provision} from './dist/src/hosted/access.js'; import {readFileSync} from 'node:fs'; const db=openAccess('/workspace'); try { provision(db,'shop',readFileSync(0,'utf8')); } finally { db.close(); }",
+          "import {openAccess,provision} from './dist/src/hosted/access.js'; import {readFileSync} from 'node:fs'; const db=openAccess('/workspace'); try { const password=readFileSync(0,'utf8'); provision(db,'shop',password); provision(db,'staff',password,{role:'viewer'}); } finally { db.close(); }",
         ],
         password,
       );
@@ -259,6 +260,9 @@ try {
   assert.ok(
     existsSync(join(workerFolder, 'Install.cmd')) && existsSync(join(workerFolder, 'Install.ps1')),
   );
+  const installer = readFileSync(join(workerFolder, 'Install.ps1'), 'utf8');
+  assert.doesNotMatch(installer, /\bGet-Credential\b/i, 'Keep sign-in in the installer window.');
+  assert.match(installer, /\bRead-Host\b[^\r\n]*-AsSecureString\b/i, 'Mask the password prompt.');
   async function register(profile) {
     const setup = launch('register', profile);
     let err = '';

@@ -1,3 +1,4 @@
+import { useViewer } from '../viewer.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BillingFulfilment,
@@ -28,6 +29,7 @@ export function useTrackedOrderPage(
   revision: number,
   view: TrackedOrderView,
 ) {
+  const viewer = useViewer();
   const [generation, setGeneration] = useState(0);
   const [result, setResult] = useState<{
     key: string;
@@ -43,7 +45,7 @@ export function useTrackedOrderPage(
   const observedCheck = useRef<string | undefined>(undefined);
   const refresh = useCallback(
     async (target: SourceCheck = 'automatic', checkId?: string) => {
-      if (sourceRequest.current) return;
+      if (viewer || sourceRequest.current) return;
       const controller = new AbortController();
       sourceRequest.current = controller;
       initialCheckStarted.current = true;
@@ -74,7 +76,7 @@ export function useTrackedOrderPage(
         if (sourceRequest.current === controller) sourceRequest.current = null;
       }
     },
-    [companyId, accountId],
+    [companyId, accountId, viewer],
   );
   useEffect(() => () => sourceRequest.current?.abort(), []);
   useEffect(() => {

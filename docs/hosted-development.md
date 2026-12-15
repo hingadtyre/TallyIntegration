@@ -48,7 +48,7 @@ The first two commands build the dashboard and Windows connector ZIP. The last c
 
 ```powershell
 docker compose -p stockbridge-dev --env-file deployment/hosted/dev.env -f deployment/hosted/compose.yaml -f deployment/hosted/compose.dev.yaml up --build -d
-docker compose -p stockbridge-dev --env-file deployment/hosted/dev.env -f deployment/hosted/compose.yaml -f deployment/hosted/compose.dev.yaml exec stockbridge node scripts/hosted-user.mjs developer
+docker compose -p stockbridge-dev --env-file deployment/hosted/dev.env -f deployment/hosted/compose.yaml -f deployment/hosted/compose.dev.yaml exec stockbridge node scripts/hosted-user.mjs developer --owner
 node scripts/hosted-dev.mjs serve
 ```
 

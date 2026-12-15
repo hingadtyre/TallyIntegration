@@ -10,10 +10,10 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
     args: ['--ignore-certificate-errors-spki-list=' + certificatePin(cert)],
   });
   const errors = [];
-  async function signIn(page) {
+  async function signIn(page, username = 'shop') {
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(origin);
-    await page.getByLabel('Username').fill('shop');
+    await page.getByLabel('Username').fill(username);
     await page.getByLabel('Password').fill(password);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   }
@@ -76,6 +76,45 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
     await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    const viewer = await browser.newPage();
+    const rejected = [];
+    viewer.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/api/')) rejected.push(res.url());
+    });
+    await signIn(viewer, 'staff');
+    await viewer.getByText('Read-only access', { exact: true }).waitFor();
+    await viewer.getByText('Test tyre', { exact: true }).first().waitFor();
+    assert.ok(
+      await viewer.getByRole('button', { name: 'Refresh inventory', exact: true }).isDisabled(),
+    );
+    for (const screen of [
+      'Marketplaces',
+      'Order matching',
+      'Quotations',
+      'Activity',
+      'Settings',
+      'Connections',
+    ]) {
+      await viewer
+        .getByRole('navigation')
+        .getByRole('button', { name: screen, exact: true })
+        .click();
+      await viewer.getByRole('heading', { level: 1, name: screen, exact: true }).waitFor();
+      if (screen === 'Marketplaces')
+        assert.ok(
+          await viewer.getByRole('button', { name: 'Add account', exact: true }).isDisabled(),
+        );
+      if (screen === 'Quotations')
+        assert.ok(await viewer.getByRole('button', { name: 'New quotation' }).isDisabled());
+      if (screen === 'Settings')
+        assert.ok(await viewer.getByLabel('Connection address').isDisabled());
+    }
+    assert.ok(
+      await viewer.getByRole('button', { name: 'Check & discover companies' }).isDisabled(),
+    );
+    await viewer.getByRole('button', { name: 'Sign out' }).click();
+    await viewer.getByRole('button', { name: 'Sign in' }).waitFor();
+    assert.deepEqual(rejected, []);
     assert.deepEqual(errors, []);
     log(
       'Chrome verified sign-in, settings, source approval, stock discovery, mobile and desktop-width phone reloads, marketplace navigation and sign-out.',

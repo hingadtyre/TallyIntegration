@@ -8,14 +8,22 @@ The provider does this once when onboarding a shop. HingadTyre already has its N
 
 1. **Create the shop’s service.** Deploy the tested Stockbridge image under a customer-specific name, such as `hingadtyre`. Expose the application’s HTTP port `4310` through the shop’s HTTPS address and set `STOCKBRIDGE_HOSTED_ORIGIN` to that exact HTTPS origin.
 2. **Connect the shop’s storage and key.** Mount a dedicated persistent volume at `/workspace`. For HingadTyre the volume is `hingadtyre-workspace`. Give the service its own 32-byte workspace key at `/run/secrets/workspace_key` and keep a recovery copy separately. The volume holds the shop’s records, login and encrypted marketplace credentials across service updates.
-3. **Hand over the first login.** In the new service’s private interactive shell, run `node scripts/hosted-user.mjs hingadtyre`, substituting the new shop’s username for `hingadtyre`. This creates the workspace login and prints a generated password. Give the shop its HTTPS address, username and password privately. Running this command again resets the password and invalidates existing sessions. Routine updates use the existing login.
+3. **Hand over the first login.** In the new service’s private interactive shell, run `node scripts/hosted-user.mjs hingadtyre --owner`, substituting the new shop’s username for `hingadtyre`. This creates the workspace login and prints a generated password. Give the shop its HTTPS address, username and password privately. Running this command again resets the password and signs out existing owner sessions. Routine updates use the existing login.
 
 If the shop already runs Stockbridge on its Tally PC, follow the [migration procedure](#move-the-existing-seller) before turning on hosted publishing.
 
+### Add a read-only staff login
+
+In the shop’s private interactive service shell, run `node scripts/hosted-user.mjs priya --viewer`, substituting the employee’s username. The script prints a generated password to hand over privately. With just the username, the script asks you to type **viewer** for read-only access or **owner** for full access. Choose **viewer** for each staff member. The shop has a single owner. Selecting **owner** replaces that login.
+
+Viewers can browse saved information on every dashboard page, search, filter, and open issued quotations. Stockbridge reserves refresh, edit, publish and connector setup for the owner. To reset a viewer’s password, repeat the viewer command with the same username. It signs out that viewer’s sessions. The owner, other viewers and the designated computer keep their access.
+
 ## Shop setup
 
+The same Owner or Viewer can sign in on multiple devices. Signing out ends the session in that browser. All devices use the shop’s designated Tally computer.
+
 1. On the designated Windows x64 PC, open Tally and load the shop’s companies. Sign in to the shop’s HTTPS address with the login supplied by the provider.
-2. In **Connections**, choose **Download Windows connector**. If Windows has blocked the ZIP, verify its SHA-256 against the provider’s checksum, then unblock it in the file’s Properties. Extract the ZIP and run **Install.cmd** under the Windows account that uses Tally. Enter the workspace address and login. For a custom Tally port, use the same Tally address in Settings and in the installer.
+2. In **Connections**, choose **Download Windows connector**. If Windows has blocked the ZIP, verify its SHA-256 against the provider’s checksum, then unblock it in the file’s Properties. Extract the ZIP and run **Install.cmd** under the Windows account that uses Tally. Enter the workspace HTTPS address. Press Enter for Tally port 9000, or enter the same custom Tally address you use in Settings. Type your Stockbridge username and password in the installer window. The password is masked as you type.
 3. Return to **Connections**, select the loaded companies and choose **Use this Tally computer**, then **Check & discover companies**. Open **Inventory** and check a known stock item against Tally.
 4. To connect HingadTyre’s own Flipkart account, open **Marketplaces → Add account**, enter that seller’s application credentials and choose **Verify and save**. [Flipkart account setup](customer-setup.md)
 
@@ -80,7 +88,7 @@ Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding re
 
    ```sh
    docker compose -p hingadtyre --env-file /srv/stockbridge/hingadtyre/shop.env -f deployment/hosted/compose.yaml up -d
-   docker compose -p hingadtyre --env-file /srv/stockbridge/hingadtyre/shop.env -f deployment/hosted/compose.yaml exec stockbridge node scripts/hosted-user.mjs hingadtyre
+   docker compose -p hingadtyre --env-file /srv/stockbridge/hingadtyre/shop.env -f deployment/hosted/compose.yaml exec stockbridge node scripts/hosted-user.mjs hingadtyre --owner
    ```
 
    Deliver the generated password privately. Running the provisioning command again replaces the login and invalidates browser sessions. Use a different project name, hostname, port, key and import directory for each additional shop.

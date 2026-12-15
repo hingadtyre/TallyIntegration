@@ -16,8 +16,12 @@ try {
     $origin = Read-Host 'Stockbridge workspace HTTPS address'
     $endpoint = Read-Host 'Local Tally address (Enter for http://127.0.0.1:9000)'
     if (!$endpoint) { $endpoint = 'http://127.0.0.1:9000' }
-    $login = Get-Credential -Message 'Sign in to your Stockbridge workspace'
-    if (!$login) { throw 'Sign-in cancelled.' }
+    $username = Read-Host 'Stockbridge workspace username'
+    if ([string]::IsNullOrWhiteSpace($username)) { throw 'Enter your Stockbridge workspace username.' }
+    $password = Read-Host 'Stockbridge workspace password' -AsSecureString
+    if (!$password.Length) { throw 'Enter your Stockbridge workspace password.' }
+    $login = [PSCredential]::new($username, $password)
+    Write-Host 'Checking the companies open in Tally and registering this computer...'
     $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
     @{origin=$origin; endpoint=$endpoint; username=$login.UserName; password=$login.GetNetworkCredential().Password} | ConvertTo-Json -Compress | & $node $helper register
     if ($LASTEXITCODE) { throw 'Registration failed. Check the Tally company and workspace login.' }

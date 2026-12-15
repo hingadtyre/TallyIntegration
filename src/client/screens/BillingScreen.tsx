@@ -148,7 +148,7 @@ function BillingReview({
   onOpenInventory,
 }: Scope & MappingAccess & { initial: BillingWorkspace }) {
   const [workspace, setWorkspace] = useState(initial);
-  const [editing, setEditing] = useState(!initial.rule && !initial.report);
+  const [editing, setEditing] = useState(!inventory.viewer && !initial.rule && !initial.report);
   const [setupOpen, setSetupOpen] = useState(false);
   const [days, setDays] = useState<BillingPreviewPeriod>(
     initial.trackingFrom ? 'tracking' : initial.report ? billingPreviewPeriod(initial.report) : 7,
@@ -183,7 +183,7 @@ function BillingReview({
       focusTrackedHeading.current = false;
     }
   }, [tracked, trackingRevision]);
-  const locked = !!busy || coverageSaving || mappingBusy || !!findOrder;
+  const locked = !!inventory.viewer || !!busy || coverageSaving || mappingBusy || !!findOrder;
   const periodChanged = !!report && days !== billingPreviewPeriod(report);
   const visibleReport = requiresRefresh || periodChanged ? null : report;
   const confirmed = !!(
@@ -194,7 +194,8 @@ function BillingReview({
     rule.field === report.rule.field &&
     rule.reference === report.rule.reference
   );
-  const dirty = setupDirty || coverageDirty || (!tracked && !!report && !confirmed);
+  const dirty =
+    !inventory.viewer && (setupDirty || coverageDirty || (!tracked && !!report && !confirmed));
   useEffect(() => {
     onUnsavedChange?.(dirty);
     return () => onUnsavedChange?.(false);
@@ -501,6 +502,7 @@ function BillingReview({
           {notice}
         </p>
       )}
+      {inventory.viewer && !rule && !report && <p>No saved bill matching setup for this seller.</p>}
       {tracked ? (
         <>
           <details className="panel saved-billing-setup">
@@ -527,25 +529,27 @@ function BillingReview({
               lastCompleteAt: workspace.lastTrackedCheckAt,
               headingRef: trackedHeading,
               onTrackingDateChanged: syncCheckedDate,
-              renderDateEditor: coverageSetup,
+              renderDateEditor: inventory.viewer ? undefined : coverageSetup,
               onFind: openBillFinder,
               onRelease: (order, shipment) => void releaseTracked(order, shipment),
               onReceive: (order) => void receiveTracked(order),
-              renderMapping: (order, disabled) => (
-                <TrackedListingMapping
-                  order={order}
-                  inventory={inventory}
-                  companyId={companyId}
-                  accountId={accountId}
-                  busy={disabled}
-                  onSaveMapping={onSaveMapping}
-                  onMapped={() => {
-                    setError('');
-                    setNotice('Listing mapping saved for ' + order.orderItemId + '.');
-                    setTrackingRevision((value) => value + 1);
-                  }}
-                />
-              ),
+              renderMapping: inventory.viewer
+                ? undefined
+                : (order, disabled) => (
+                    <TrackedListingMapping
+                      order={order}
+                      inventory={inventory}
+                      companyId={companyId}
+                      accountId={accountId}
+                      busy={disabled}
+                      onSaveMapping={onSaveMapping}
+                      onMapped={() => {
+                        setError('');
+                        setNotice('Listing mapping saved for ' + order.orderItemId + '.');
+                        setTrackingRevision((value) => value + 1);
+                      }}
+                    />
+                  ),
             }}
             busy={locked}
           />
@@ -664,7 +668,7 @@ function BillingReview({
           )}
         </section>
       )}
-      {rule && !tracked && !editing && !setupOpen && coverageSetup()}
+      {!inventory.viewer && rule && !tracked && !editing && !setupOpen && coverageSetup()}
       {!trackingFrom && !editing && (report || rule) && (
         <BillingListingMappings
           key={trackingRevision}
@@ -672,7 +676,7 @@ function BillingReview({
           accountId={accountId}
           inventory={inventory}
           report={visibleReport}
-          busy={!!busy || coverageSaving || !!findOrder}
+          busy={!!inventory.viewer || !!busy || coverageSaving || !!findOrder}
           onCheckingChange={setMappingBusy}
           onSaveMapping={onSaveMapping}
           onRefreshPreview={async () => {

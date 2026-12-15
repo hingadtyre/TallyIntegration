@@ -55,7 +55,7 @@ export function ConnectionsScreen({
           <div className="connection-actions">
             <button
               className="button primary"
-              disabled={!!busy && !checkingTally}
+              disabled={state.viewer || (!!busy && !checkingTally)}
               aria-disabled={checkingTally || undefined}
               onClick={() => {
                 if (!busy) void refreshTally();

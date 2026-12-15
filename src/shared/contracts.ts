@@ -209,6 +209,7 @@ export interface Snapshot {
   hosted?: boolean;
   needsComputer?: boolean;
   hostedReadOnly?: boolean;
+  viewer?: boolean;
   inventoryReservations?: Record<string, InventoryReservationCheck>;
   mode: 'live' | 'demo';
   publishingEnabled: boolean;

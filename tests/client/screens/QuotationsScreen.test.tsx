@@ -5,6 +5,45 @@ import '../../../src/server/quotation-pdf.js';
 import { render, screen, fireEvent, response } from '../../support/client-dom.js';
 import { serverFixture } from '../../support/server-fixture.js';
 import QuotationsScreen from '../../../src/client/screens/QuotationsScreen.js';
+import { ViewerContext } from '../../../src/client/viewer.js';
+import { emptyProfile, blankQuotation } from '../../../src/shared/quotation.js';
+
+test('a viewer sees combined totals or individual option prices when opening saved drafts', async (t) => {
+  const history = [1, 2].map((number) => ({
+    number,
+    id: String(number),
+    date: '2026-12-15',
+    party: 'Shop',
+    issued: false,
+  }));
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/api/quotations/home')
+      return response({ profile: emptyProfile, profileVersion: 1, history });
+    assert.equal(path, '/api/quotations/open');
+    const summary = history.find((q) => q.id === JSON.parse(String(init.body)).id)!;
+    return response({
+      ...summary,
+      version: 1,
+      details: {
+        ...blankQuotation(''),
+        alternatives: summary.number === 2,
+        lines: [{ description: 'Tyre', quantity: '4', unit: 'nos', price: '5000' }],
+      },
+    });
+  });
+  render(
+    <ViewerContext.Provider value>
+      <QuotationsScreen companyId="demo-a" items={[]} />
+    </ViewerContext.Provider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Q-0001' }));
+  assert.match((await screen.findByText(/Grand total/)).textContent!, /20,000/);
+  fireEvent.click(screen.getByRole('button', { name: 'Quotation history' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Q-0002' }));
+  await screen.findByText('Option price');
+  assert.ok(screen.getByText(/20,000/));
+  assert.equal(screen.queryByText(/Grand total/), null);
+});
 
 test('seller can quote offline items, edit descriptions, add services, switch layout and retrieve the issued file', async (t) => {
   const f = serverFixture(t);

@@ -98,22 +98,23 @@ export class HostedBridge {
       lastSeen: this.seen || null,
     };
   }
-  register(token: unknown, label: unknown, available: unknown) {
-    if (
-      typeof token !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(token) ||
-      typeof label !== 'string' ||
-      !label.trim() ||
-      label.length > 100
-    )
-      throw new InputError('Invalid connector registration.');
-    const loaded = companies(available);
-    if (!loaded.length)
-      throw new InputError('Open the intended company in Tally and register again.');
-    if (this.db.prepare('SELECT 1 FROM computers WHERE active=1 AND token=?').get(digest(token)))
-      throw new InputError('This computer is already designated.', 409);
+  register(token: unknown, label: unknown, available: unknown, authorize?: () => void) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      authorize?.();
+      if (
+        typeof token !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(token) ||
+        typeof label !== 'string' ||
+        !label.trim() ||
+        label.length > 100
+      )
+        throw new InputError('Invalid connector registration.');
+      const loaded = companies(available);
+      if (!loaded.length)
+        throw new InputError('Open the intended company in Tally and register again.');
+      if (this.db.prepare('SELECT 1 FROM computers WHERE active=1 AND token=?').get(digest(token)))
+        throw new InputError('This computer is already designated.', 409);
       this.db.exec('DELETE FROM computers WHERE active=0');
       this.db
         .prepare('INSERT INTO computers(token,label,companies,registered) VALUES(?,?,?,?)')
@@ -125,19 +126,19 @@ export class HostedBridge {
     }
   }
   activate(id: unknown, selection: unknown, required: string[], beforeCommit?: () => void) {
-    const candidate = this.computer(false);
-    if (!candidate || id !== candidate.id || !Array.isArray(selection) || !selection.length)
-      throw new InputError('Open a current computer registration and select companies.', 409);
-    const chosen = candidate.companies.filter((c) => selection.includes(c.externalId));
-    const previous = this.computer(true);
-    const requiredIds = [...required, ...(previous?.companies.map((c) => c.externalId) ?? [])];
-    if (chosen.length !== selection.length || requiredIds.some((k) => !selection.includes(k)))
-      throw new InputError(
-        'Load and select the existing workspace companies on the replacement PC.',
-        409,
-      );
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const candidate = this.computer(false);
+      if (!candidate || id !== candidate.id || !Array.isArray(selection) || !selection.length)
+        throw new InputError('Open a current computer registration and select companies.', 409);
+      const chosen = candidate.companies.filter((c) => selection.includes(c.externalId));
+      const previous = this.computer(true);
+      const requiredIds = [...required, ...(previous?.companies.map((c) => c.externalId) ?? [])];
+      if (chosen.length !== selection.length || requiredIds.some((k) => !selection.includes(k)))
+        throw new InputError(
+          'Load and select the existing workspace companies on the replacement PC.',
+          409,
+        );
       this.db.exec('DELETE FROM computers WHERE active=1');
       this.db
         .prepare('UPDATE computers SET active=1,selected=? WHERE active=0')

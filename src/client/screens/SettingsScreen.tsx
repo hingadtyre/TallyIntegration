@@ -51,7 +51,7 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
           <label className="field">
             <span>Connection address</span>
             <input
-              disabled={busy === 'Saving settings'}
+              disabled={state.viewer || busy === 'Saving settings'}
               type="url"
               required
               value={settings.tallyUrl}
@@ -73,7 +73,7 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
               <span>Tally stock</span>
               <div className="input-with-unit">
                 <input
-                  disabled={busy === 'Saving settings'}
+                  disabled={state.viewer || busy === 'Saving settings'}
                   type="number"
                   min="5"
                   max="86400"
@@ -93,7 +93,7 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
               <span>Marketplace orders</span>
               <div className="input-with-unit">
                 <input
-                  disabled={busy === 'Saving settings'}
+                  disabled={state.viewer || busy === 'Saving settings'}
                   type="number"
                   min="30"
                   max="86400"
@@ -113,7 +113,7 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
               <span>Listings</span>
               <div className="input-with-unit">
                 <input
-                  disabled={busy === 'Saving settings'}
+                  disabled={state.viewer || busy === 'Saving settings'}
                   type="number"
                   min="60"
                   max="86400"
@@ -142,7 +142,7 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
           <label className="field">
             <span>Backup folder</span>
             <input
-              disabled={!!state.hosted || busy === 'Saving settings'}
+              disabled={state.viewer || !!state.hosted || busy === 'Saving settings'}
               required
               value={settings.backupFolder}
               onChange={(event) => edit('backupFolder', event.target.value)}
@@ -157,7 +157,7 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
             <button
               className="button secondary"
               type="button"
-              disabled={!!busy}
+              disabled={state.viewer || !!busy}
               onClick={() => void backUpNow()}
             >
               <Icon name="box" />
@@ -172,7 +172,11 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
         </section>
         <div className="settings-save">
           <p>Enable automatic stock updates for each company in Inventory.</p>
-          <button className="button primary" type="submit" disabled={!!busy || !hasEdits}>
+          <button
+            className="button primary"
+            type="submit"
+            disabled={state.viewer || !!busy || !hasEdits}
+          >
             <Icon name="check" />
             {busy === 'Saving settings' ? 'Saving…' : 'Save settings'}
           </button>

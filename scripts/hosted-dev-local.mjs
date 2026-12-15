@@ -40,7 +40,7 @@ export function ensureNativeUser() {
 }
 
 export function provisionNativeUser(options = []) {
-  execFileSync(process.execPath, ['scripts/hosted-user.mjs', 'developer', ...options], {
+  execFileSync(process.execPath, ['scripts/hosted-user.mjs', 'developer', '--owner', ...options], {
     stdio: 'inherit',
     env: { ...process.env, STOCKBRIDGE_DATA_DIR: nativeData },
   });

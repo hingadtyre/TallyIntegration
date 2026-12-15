@@ -248,13 +248,14 @@ export function createApp(
       if (!hosted && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(request.headers.host ?? ''))
         throw new InputError('Local access only.', 403);
       path = new URL(request.url ?? '/', 'http://localhost').pathname;
-      if (hosted && (await hosted.handle(request, response, path, service))) return;
+      const access = hosted && (await hosted.handle(request, response, path, service));
+      if (access === true) return;
       if (path.startsWith('/api/')) {
         if (path.startsWith('/api/marketplaces')) {
           if (!marketplaces)
             throw new InputError('Marketplace management is unavailable in this runtime.', 503);
           if (request.method === 'GET' && path === '/api/marketplaces')
-            return sendJson(response, 200, await marketplaces.accounts());
+            return sendJson(response, 200, await marketplaces.accounts(access === 'viewer'));
           if (request.method === 'GET' && path === '/api/marketplaces/listings')
             return sendJson(
               response,

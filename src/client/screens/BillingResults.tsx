@@ -1,3 +1,4 @@
+import { useViewer } from '../viewer.js';
 import { useState } from 'react';
 import type { BillingReport, BillingRow } from '../../shared/billing-contracts.js';
 import { formatIndiaDay, formatUnits } from '../format.js';
@@ -49,6 +50,7 @@ function BillingPreview({
   onOpenInventory,
   ...actions
 }: Actions & { report: BillingReport; trackingFrom?: string; onOpenInventory?: () => void }) {
+  const viewer = useViewer();
   const [filter, setFilter] = useState<'all' | 'unresolved' | 'billed'>('all');
   const unresolved = report.rows.filter((row) => row.status !== 'matched');
   const rows = filter === 'unresolved' ? unresolved : report.rows;
@@ -81,7 +83,11 @@ function BillingPreview({
             )}
           </div>
           {onOpenInventory && (
-            <button className="text-button" onClick={onOpenInventory} disabled={actions.busy}>
+            <button
+              className="text-button"
+              onClick={onOpenInventory}
+              disabled={actions.busy && !viewer}
+            >
               View stock in Inventory
             </button>
           )}

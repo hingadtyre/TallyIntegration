@@ -13,6 +13,24 @@ import { CutoverReview } from './cutover.js';
 import { invalidateTallyObservations } from '../server/settings.js';
 import { signInPage } from './sign-in-page.js';
 
+// These endpoints return saved data. Several read operations accept POST search criteria.
+const viewerGet = new Set([
+  '/api/health',
+  '/api/hosted',
+  '/api/marketplaces',
+  '/api/marketplaces/listings',
+  '/api/logs',
+]);
+const viewerPost = new Set([
+  '/api/hosted/logout',
+  '/api/billing/workspace',
+  '/api/billing/pending/saved',
+  '/api/billing/tracked-page',
+  '/api/quotations/home',
+  '/api/quotations/open',
+  '/api/quotations/issued-pdf',
+]);
+
 export class HostedWorkspace {
   readonly origin: URL;
   readonly readOnly = process.env.STOCKBRIDGE_READ_ONLY === '1';
@@ -67,8 +85,9 @@ export class HostedWorkspace {
         chunks.push(chunk);
       }
       const form = new URLSearchParams(Buffer.concat(chunks).toString());
+      let token: string;
       try {
-        this.login.verify(form.get('username'), form.get('password'));
+        token = this.login.issue(this.login.verify(form.get('username'), form.get('password')));
       } catch (error) {
         if (!(error instanceof InputError)) throw error;
         res.writeHead(error.status, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -77,7 +96,7 @@ export class HostedWorkspace {
       }
       res.setHeader(
         'Set-Cookie',
-        '__Host-stockbridge=' + this.login.issue() + '; Path=/; Secure; HttpOnly; SameSite=Strict',
+        '__Host-stockbridge=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict',
       );
       res.writeHead(303, { Location: '/' });
       res.end();
@@ -93,10 +112,12 @@ export class HostedWorkspace {
         path === '/connector/result' ? 20 * 1024 * 1024 : 128 * 1024,
       );
       if (path === '/connector/register') {
-        this.login.verify(body.username, body.password);
-        if (body.protocol !== connectorProtocol)
-          throw new InputError('Install the current connector.', 426);
-        this.bridge.register(body.token, body.label, body.companies);
+        this.bridge.register(body.token, body.label, body.companies, () => {
+          if (this.login.verify(body.username, body.password).role !== 'owner')
+            throw new InputError('The workspace owner must register the Tally computer.', 403);
+          if (body.protocol !== connectorProtocol)
+            throw new InputError('Install the current connector.', 426);
+        });
       } else if (path === '/connector/poll') {
         sendJson(res, 200, { job: await this.bridge.poll(token, body.protocol) });
         return true;
@@ -106,7 +127,8 @@ export class HostedWorkspace {
       sendJson(res, 200, { ok: true });
       return true;
     }
-    if (!this.login.signedIn(req.headers.cookie)) {
+    const role = this.login.role(req.headers.cookie);
+    if (!role) {
       if (req.method === 'GET' && path === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(signInPage());
@@ -122,6 +144,18 @@ export class HostedWorkspace {
         !req.headers['content-type']?.startsWith('application/json'))
     )
       throw new InputError('Use the signed-in dashboard.', 403);
+    if (role === 'viewer') {
+      if (path === '/api/state' && req.method === 'GET') {
+        sendJson(res, 200, { ...service.snapshot(), viewer: true, publishingEnabled: false });
+        return true;
+      }
+      if (
+        (path.startsWith('/api/') || path.startsWith('/hosted/')) &&
+        !(req.method === 'GET' && viewerGet.has(path)) &&
+        !(req.method === 'POST' && viewerPost.has(path))
+      )
+        throw new InputError('This workspace login has read-only access.', 403);
+    }
     if (path === '/api/runtime/stop') throw new InputError('Provider access required.', 403);
     if (path === '/hosted/connector.zip' && req.method === 'GET') {
       res.writeHead(200, {
@@ -179,6 +213,7 @@ export class HostedWorkspace {
     }
     if (
       req.method === 'POST' &&
+      role !== 'viewer' &&
       service.store.cutoverManifest() &&
       ![
         '/api/refresh',
@@ -194,7 +229,7 @@ export class HostedWorkspace {
         'Finish the hosted migration review before editing this workspace.',
         409,
       );
-    return false;
+    return role === 'viewer' ? 'viewer' : false;
   }
 }
 export function hostedFromEnvironment(directory: string, appRoot: string) {

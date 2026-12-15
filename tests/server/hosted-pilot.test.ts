@@ -101,6 +101,55 @@ test('only the authenticated dashboard and designated connector can reach a host
     'x-stockbridge-request': '1',
   };
   assert.equal(JSON.parse((await call('/api/state', headers)).text).hosted, true);
+  // Staff provisioning leaves the original owner session and other viewers alone.
+  provision(users, 'priya', 'viewer-password-123', { role: 'viewer' });
+  provision(users, 'ravi', 'another-password-123', { role: 'viewer' });
+  assert.throws(() => provision(users, 'shop', 'viewer-password-123', { role: 'viewer' }), /owner/);
+  assert.throws(() => provision(users, 'priya', 'owner-password-123'), /viewer/);
+  const staff = await call('/', form, 'username=priya&password=viewer-password-123');
+  const viewer = { ...headers, cookie: staff.cookie!.split(';')[0] };
+  const phoneLogin = await call('/', form, 'username=priya&password=viewer-password-123');
+  const phone = { ...headers, cookie: phoneLogin.cookie!.split(';')[0] };
+  assert.notEqual(phone.cookie, viewer.cookie);
+  assert.equal(JSON.parse((await call('/api/state', phone)).text).viewer, true);
+  assert.equal((await call('/api/hosted/logout', phone, '{}')).status, 200);
+  assert.equal((await call('/api/state', phone)).status, 401);
+  const second = await call('/', form, 'username=ravi&password=another-password-123');
+  const other = { ...headers, cookie: second.cookie!.split(';')[0] };
+  assert.equal(JSON.parse((await call('/api/state', viewer)).text).viewer, true);
+  assert.equal(JSON.parse((await call('/api/state', headers)).text).viewer, undefined);
+  for (const path of [
+    '/api/refresh',
+    '/api/inventory/reservations',
+    '/api/inventory/reservations/open',
+    '/api/publish',
+    '/api/marketplaces/apply',
+    '/api/marketplaces/refresh',
+    '/api/hosted/activate',
+    '/api/settings',
+    '/api/backup',
+    '/api/runtime/stop',
+    '/api/quotations/new',
+    '/api/billing/tracked-refresh',
+    '/api/new-action',
+  ]) {
+    assert.equal((await call(path, viewer, '{}')).status, 403, path);
+  }
+  assert.equal(
+    (
+      await call(
+        '/connector/register',
+        viewer,
+        JSON.stringify({ username: 'priya', password: 'viewer-password-123' }),
+      )
+    ).status,
+    403,
+  );
+  assert.equal((await call('/api/marketplaces', viewer)).status, 200);
+  assert.equal((await call('/hosted/connector.zip', viewer)).status, 403);
+  provision(users, 'priya', 'new-viewer-password', { role: 'viewer' });
+  assert.equal((await call('/api/state', viewer)).status, 401);
+  assert.equal((await call('/api/state', other)).status, 200);
   const oldSignedIn = await call('/hosted/login', headers);
   assert.equal(oldSignedIn.status, 302);
   assert.equal(oldSignedIn.location, '/');
@@ -231,6 +280,16 @@ test('Tally reads, including billing, are scoped to the selected computer and co
   const activeRead = reader.readStock(a);
   await bridge.poll(token, 1);
   bridge.register(next, 'PC B', [b]);
+  const pendingId = bridge.status().candidate!.id;
+  assert.throws(
+    () =>
+      bridge.register(randomBytes(32).toString('hex'), 'Other PC', [a], () => {
+        assert.equal(db.isTransaction, true);
+        throw new Error('Registration denied');
+      }),
+    /Registration denied/,
+  );
+  assert.equal(bridge.status().candidate!.id, pendingId);
   assert.throws(() => bridge.activate(bridge.status().candidate!.id, ['B'], ['A']), /existing/);
   bridge.register(next, 'Replacement', [a]);
   bridge.activate(bridge.status().candidate!.id, ['A'], ['A']);

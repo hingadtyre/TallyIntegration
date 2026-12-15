@@ -19,6 +19,8 @@ export function openAccess(directory: string) {
   const db = new DatabaseSync(join(directory, 'hosted-access.sqlite'));
   db.exec(`PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS owner(id INTEGER PRIMARY KEY CHECK(id=1), username TEXT, salt BLOB, verifier BLOB);
+    CREATE TABLE IF NOT EXISTS viewers(username TEXT PRIMARY KEY NOT NULL, salt BLOB NOT NULL, verifier BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS viewer_sessions(token TEXT PRIMARY KEY, username TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS computers(token TEXT PRIMARY KEY, label TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0,
       companies TEXT NOT NULL, selected TEXT NOT NULL DEFAULT '[]', registered INTEGER NOT NULL);
@@ -30,7 +32,10 @@ export function provision(
   db: DatabaseSync,
   username: string,
   password: string,
-  { onlyIfMissing = false } = {},
+  {
+    onlyIfMissing = false,
+    role = 'owner',
+  }: { onlyIfMissing?: boolean; role?: 'owner' | 'viewer' } = {},
 ) {
   if (!username.trim() || username.length > 128 || password.length < 12 || password.length > 256)
     throw new Error('Use a username and a password of 12 to 256 characters.');
@@ -38,6 +43,23 @@ export function provision(
   const verifier = scryptSync(password, salt, 32);
   db.exec('BEGIN IMMEDIATE');
   try {
+    username = username.trim();
+    if (role === 'viewer') {
+      if (db.prepare('SELECT 1 FROM owner WHERE username=?').get(username))
+        throw new Error('This username belongs to the workspace owner.');
+      const result = db
+        .prepare(
+          onlyIfMissing
+            ? 'INSERT INTO viewers VALUES(?,?,?) ON CONFLICT(username) DO NOTHING'
+            : 'INSERT OR REPLACE INTO viewers VALUES(?,?,?)',
+        )
+        .run(username, salt, verifier);
+      if (result.changes) db.prepare('DELETE FROM viewer_sessions WHERE username=?').run(username);
+      db.exec('COMMIT');
+      return Boolean(result.changes);
+    }
+    if (db.prepare('SELECT 1 FROM viewers WHERE username=?').get(username))
+      throw new Error('This username belongs to a workspace viewer.');
     const statement = onlyIfMissing
       ? 'INSERT INTO owner VALUES(1,?,?,?) ON CONFLICT(id) DO NOTHING'
       : 'INSERT OR REPLACE INTO owner VALUES(1,?,?,?)';
@@ -59,7 +81,13 @@ export class WorkspaceLogin {
     if (this.failures.length >= 12)
       throw new InputError('Too many sign-in attempts. Try again in a minute.', 429);
     this.failures.push(Date.now());
-    const row = this.db.prepare('SELECT * FROM owner WHERE id=1').get();
+    const row =
+      typeof username === 'string' &&
+      this.db
+        .prepare(
+          "SELECT username,salt,verifier,'owner' AS role FROM owner WHERE username=? UNION ALL SELECT username,salt,verifier,'viewer' AS role FROM viewers WHERE username=?",
+        )
+        .get(username, username);
     if (
       !row ||
       typeof password !== 'string' ||
@@ -69,24 +97,42 @@ export class WorkspaceLogin {
     )
       throw new InputError('The username or password is incorrect.', 401);
     this.failures.pop();
+    return {
+      role: row.role === 'viewer' ? ('viewer' as const) : ('owner' as const),
+      username: String(row.username),
+      verifier: row.verifier as Uint8Array,
+    };
   }
-  issue() {
+  issue(user: ReturnType<WorkspaceLogin['verify']>) {
     const token = randomBytes(32).toString('hex');
     this.db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());
-    this.db
-      .prepare('INSERT INTO sessions VALUES(?,?)')
-      .run(digest(token), Date.now() + 12 * 3600_000);
+    this.db.prepare('DELETE FROM viewer_sessions WHERE expires<=?').run(Date.now());
+    const expires = Date.now() + 12 * 3600_000;
+    // A provider can reset this password in another process between verification and issue.
+    const insert =
+      user.role === 'viewer'
+        ? 'INSERT INTO viewer_sessions SELECT ?,username,? FROM viewers WHERE username=? AND verifier=?'
+        : 'INSERT INTO sessions SELECT ?,? FROM owner WHERE username=? AND verifier=?';
+    if (!this.db.prepare(insert).run(digest(token), expires, user.username, user.verifier).changes)
+      throw new InputError('Sign in again with the current password.', 401);
     return token;
   }
   token(cookie = '') {
     return /(?:^|;\s*)__Host-stockbridge=([a-f0-9]{64})(?:;|$)/.exec(cookie)?.[1] ?? '';
   }
-  signedIn(cookie?: string) {
-    return !!this.db
-      .prepare('SELECT 1 FROM sessions WHERE token=? AND expires>?')
-      .get(digest(this.token(cookie)), Date.now());
+  role(cookie?: string) {
+    const token = digest(this.token(cookie));
+    const now = Date.now();
+    if (this.db.prepare('SELECT 1 FROM sessions WHERE token=? AND expires>?').get(token, now))
+      return 'owner';
+    if (
+      this.db.prepare('SELECT 1 FROM viewer_sessions WHERE token=? AND expires>?').get(token, now)
+    )
+      return 'viewer';
+    return null;
   }
   logout(cookie?: string) {
+    this.db.prepare('DELETE FROM viewer_sessions WHERE token=?').run(digest(this.token(cookie)));
     this.db.prepare('DELETE FROM sessions WHERE token=?').run(digest(this.token(cookie)));
   }
 }

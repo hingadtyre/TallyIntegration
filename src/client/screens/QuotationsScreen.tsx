@@ -1,7 +1,10 @@
+import { useViewer } from '../viewer.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StockItem } from '../../shared/contracts.js';
 import {
   quotationNumber,
+  linePaise,
+  quoteMoney,
   type Quotation,
   type QuotationHome,
   type QuotationProfile,
@@ -27,6 +30,7 @@ export default function QuotationsScreen({
   items: StockItem[];
   onDirty?: (value: boolean) => void;
 }) {
+  const viewer = useViewer();
   const [home, setHome] = useState<QuotationHome>();
   const [quote, setQuote] = useState<Quotation>();
   const [preview, setPreview] = useState<Preview>();
@@ -42,8 +46,8 @@ export default function QuotationsScreen({
   const load = useCallback(async () => {
     const result = await command<QuotationHome>('home');
     setHome(result);
-    setPage(result.profileVersion ? 'home' : 'profile');
-  }, [command]);
+    setPage(viewer || result.profileVersion ? 'home' : 'profile');
+  }, [command, viewer]);
   useEffect(() => {
     void load().catch((err) => setError(errorMessage(err)));
   }, [load]);
@@ -104,6 +108,7 @@ export default function QuotationsScreen({
     setHome({ ...home!, ...result });
     setPage('home');
   }
+  const amounts = viewer && quote ? quote.details.lines.map(linePaise) : [];
   return (
     <section className="quotations">
       <div className="page-heading">
@@ -111,7 +116,7 @@ export default function QuotationsScreen({
         {home && page === 'home' && (
           <button
             className="button primary"
-            disabled={busy}
+            disabled={busy || viewer}
             onClick={() => void run(() => create())}
           >
             <Icon name="plus" />
@@ -141,11 +146,31 @@ export default function QuotationsScreen({
         <section className="panel">
           <div className="panel-heading">
             <h2>{home.profile.name}</h2>
-            <button className="button secondary" disabled={busy} onClick={() => setPage('profile')}>
+            <button
+              className="button secondary"
+              disabled={busy || viewer}
+              onClick={() => setPage('profile')}
+            >
               <Icon name="edit" />
               Edit business details
             </button>
           </div>
+          {viewer && (
+            <details>
+              <summary>Business details</summary>
+              <p>
+                {[
+                  home.profile.address,
+                  home.profile.phone,
+                  home.profile.email,
+                  home.profile.gstin,
+                  home.profile.terms,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'No additional business details saved.'}
+              </p>
+            </details>
+          )}
           {!home.history.length ? (
             <div className="empty-state compact-empty">
               <p>Your saved drafts and issued quotations will appear here.</p>
@@ -187,7 +212,61 @@ export default function QuotationsScreen({
           )}
         </section>
       )}
-      {page === 'edit' && quote && (
+      {page === 'edit' && quote && viewer && (
+        <section className="panel settings-panel">
+          <h2>
+            {quotationNumber(quote.number)} · {quote.party || 'General quotation'}
+          </h2>
+          <p>
+            {[
+              quote.date,
+              quote.details.reference,
+              quote.details.address,
+              quote.details.phone,
+              quote.details.gstin,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+          {quote.details.validUntil && <p>Valid until {quote.details.validUntil}</p>}
+          <table className="billing-table">
+            <thead>
+              <tr>
+                <th>Description</th>
+                <th>Quantity</th>
+                <th>Unit price (₹)</th>
+                <th>{quote.details.alternatives ? 'Option price' : 'Amount'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {quote.details.lines.map((line, index) => (
+                <tr key={index}>
+                  <td>{line.description}</td>
+                  <td>
+                    {line.quantity} {line.unit}
+                  </td>
+                  <td>{line.price}</td>
+                  <td>{amounts[index] === null ? '–' : quoteMoney(amounts[index]!)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>Prices include tax.</p>
+          {!quote.details.alternatives && (
+            <strong>
+              Grand total{' '}
+              {amounts.includes(null)
+                ? '–'
+                : quoteMoney(amounts.reduce<number>((a, b) => a + (b ?? 0), 0))}
+            </strong>
+          )}
+          <p>{quote.details.terms}</p>
+          <button className="button secondary" onClick={() => void run(close)}>
+            Quotation history
+          </button>
+        </section>
+      )}
+      {page === 'edit' && quote && !viewer && (
         <QuotationEditor
           key={quote.id}
           quote={quote}
@@ -245,6 +324,7 @@ function PdfPreview({
   onDuplicate: () => void;
   onIssue: () => void;
 }) {
+  const viewer = useViewer();
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const frame = useRef<HTMLIFrameElement>(null);
@@ -300,7 +380,7 @@ function PdfPreview({
                 Share
               </button>
             )}
-            <button className="button secondary" disabled={busy} onClick={onDuplicate}>
+            <button className="button secondary" disabled={busy || viewer} onClick={onDuplicate}>
               Duplicate as draft
             </button>
           </>

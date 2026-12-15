@@ -413,8 +413,8 @@ export function InventoryScreen({
           <button
             className="button primary"
             ref={refreshButton}
-            disabled={!!busy && !refreshFeedback?.pending}
-            aria-disabled={!!busy}
+            disabled={state.viewer || (!!busy && !refreshFeedback?.pending)}
+            aria-disabled={state.viewer || !!busy}
             onClick={() => void refreshInventory()}
           >
             <Icon name="refresh" className={refreshFeedback?.pending ? 'spin' : ''} />
@@ -486,7 +486,11 @@ export function InventoryScreen({
         </section>
         {state.accounts.length > 0 && sellerPicker}
         {company?.automation && (
-          <button className="button secondary" disabled={!!busy} onClick={disableAutomation}>
+          <button
+            className="button secondary"
+            disabled={state.viewer || !!busy}
+            onClick={disableAutomation}
+          >
             Turn off automatic updates
           </button>
         )}
@@ -593,7 +597,7 @@ export function InventoryScreen({
               {!company.automation && (
                 <button
                   className="button secondary compact"
-                  disabled={!!busy}
+                  disabled={state.viewer || !!busy}
                   onClick={() => void openAutomation(true)}
                 >
                   Try one listing
@@ -601,7 +605,7 @@ export function InventoryScreen({
               )}
               <button
                 className="button secondary compact"
-                disabled={!!busy}
+                disabled={state.viewer || !!busy}
                 onClick={() =>
                   company.automation ? disableAutomation() : void openAutomation(false)
                 }
@@ -707,7 +711,10 @@ export function InventoryScreen({
           <div className="bulk-actions">
             <button
               className="button secondary compact"
-              disabled={!calculating && (!!busy || !scope.length || dirtyListings.length > 0)}
+              disabled={
+                state.viewer ||
+                (!calculating && (!!busy || !scope.length || dirtyListings.length > 0))
+              }
               aria-disabled={calculating || undefined}
               onClick={() => void calculateInventoryScope()}
             >
@@ -716,7 +723,9 @@ export function InventoryScreen({
             </button>
             <button
               className="button secondary compact"
-              disabled={!!busy || !selectedPausedIds.length || dirtyListings.length > 0}
+              disabled={
+                state.viewer || !!busy || !selectedPausedIds.length || dirtyListings.length > 0
+              }
               title={
                 selectedBillingMapping
                   ? undefined
@@ -736,7 +745,9 @@ export function InventoryScreen({
             </button>
             <button
               className="button secondary compact"
-              disabled={!!busy || !selectedListingIds.length || dirtyListings.length > 0}
+              disabled={
+                state.viewer || !!busy || !selectedListingIds.length || dirtyListings.length > 0
+              }
               title="Prepare zero-stock drafts for the selected listings. Review before publishing."
               onClick={() => void calculate(selectedListingIds, 'zero')}
             >
@@ -747,7 +758,7 @@ export function InventoryScreen({
             </button>
             <button
               className="button primary compact"
-              disabled={!!busy || !scopedProposalCount || dirtyListings.length > 0}
+              disabled={state.viewer || !!busy || !scopedProposalCount || dirtyListings.length > 0}
               onClick={() => void openReview()}
             >
               {blockedIds.size > 0 && scopedProposalCount
@@ -765,7 +776,7 @@ export function InventoryScreen({
             rows={calculation}
             reviewDraftIds={reviewDraftIds}
             state={state}
-            busy={!!busy}
+            busy={!!state.viewer || !!busy}
             onFixPack={(item, listingId) => setMapping({ item, listingId })}
           />
         )}
@@ -830,7 +841,7 @@ export function InventoryScreen({
                     selected={selected}
                     proposals={proposals}
                     reviewDraftIds={reviewDraftIds}
-                    busy={!!busy}
+                    busy={!!state.viewer || !!busy}
                     accounts={sellerAccounts}
                     reservations={
                       active && visibleItems.has(item.id) ? reservations?.items[item.id] : undefined
@@ -920,7 +931,7 @@ export function InventoryScreen({
           setupStock={mapping.setupStock}
           state={state}
           accountId={accountId}
-          busy={!!busy}
+          busy={!!state.viewer || !!busy}
           onClose={() => setMapping(null)}
           onSave={async (input) => {
             const saved = await mutate(
@@ -965,7 +976,7 @@ export function InventoryScreen({
         <RemoveMappingDialog
           listing={removeListing}
           account={state.accounts.find((seller) => seller.id === removeListing.accountId)}
-          busy={!!busy}
+          busy={!!state.viewer || !!busy}
           onClose={() => setRemoveListing(null)}
           onRemove={() =>
             mutate(

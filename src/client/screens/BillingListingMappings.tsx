@@ -141,7 +141,7 @@ export function BillingListingMappings({
       inFlight = true;
       try {
         const data = await requestJson<PendingListings>(
-          '/billing/pending',
+          inventory.viewer ? '/billing/pending/saved' : '/billing/pending',
           { companyId, accountId, ...(savedOnly && { savedOnly: true }) },
           controller.signal,
         );
@@ -165,13 +165,13 @@ export function BillingListingMappings({
         if (!controller.signal.aborted) setLoadedKey(loadKey);
       }
     }
-    void load(false);
+    void load(!!inventory.viewer);
     const timer = setInterval(() => void load(true), 30_000);
     return () => {
       controller.abort();
       clearInterval(timer);
     };
-  }, [companyId, accountId, loadKey]);
+  }, [companyId, accountId, loadKey, inventory.viewer]);
 
   const groups = listingGroups(
     pending?.listings ?? [],

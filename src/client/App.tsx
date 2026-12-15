@@ -1,4 +1,5 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
+import { ViewerContext } from './viewer.js';
 import { Icon } from './components.js';
 import { useWorkspace } from './useWorkspace.js';
 import { InventoryScreen } from './screens/InventoryScreen.js';
@@ -73,7 +74,7 @@ export function App() {
   }, [loaded, selectedScreen, screen, companyId, accountId]);
   const openingCheck = useOpeningReservationCheck(
     company,
-    screen === 'inventory',
+    screen === 'inventory' && !state?.viewer,
     company && state?.inventoryReservations?.[company.id]?.attemptedAt,
     workspace.observeSnapshot,
   );
@@ -137,7 +138,7 @@ export function App() {
     )
       void workspace.refreshSnapshot();
   }
-  return (
+  const dashboard = (
     <div className={`app-shell ${sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'}`}>
       <aside
         className="sidebar"
@@ -244,6 +245,7 @@ export function App() {
             </div>
           )}
           <div className="topbar-right">
+            {state.viewer && <span className="connection-pill">Read-only access</span>}
             {screen !== 'marketplaces' && state.mode !== 'demo' && (
               <span
                 className={`connection-pill ${state.connection.tally === 'online' ? 'online' : 'offline'}`}
@@ -433,4 +435,5 @@ export function App() {
       </div>
     </div>
   );
+  return <ViewerContext.Provider value={!!state.viewer}>{dashboard}</ViewerContext.Provider>;
 }
