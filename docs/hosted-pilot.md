@@ -35,6 +35,12 @@ The same Owner or Viewer can sign in on multiple devices. Signing out ends the s
 
 **Maintain the hosted service.** The provider backs up the customer’s workspace and key, updates the existing service and checks that the shop can still sign in and see its records. Follow the [shop backup instructions](#operate-one-shop) and the [Northflank update procedure for HingadTyre](#deploy-a-release-to-hingadtyre-on-northflank). To rehearse changes on your PC, use the [local hosted shop](hosted-development.md) with simulated Tally and marketplace writes disabled.
 
+### Check the connector after a Windows restart
+
+1. On the designated Tally computer, sign in with the Windows account that installed the connector. Open Tally and load the shop’s company. Windows starts the connector in the background at sign-in. You can close the installer and PowerShell.
+2. From **Start**, open **Task Scheduler** and select **Task Scheduler Library**. Find the task whose name starts with `Stockbridge Connector S-1-`. The long suffix identifies the Windows user. Press **F5** to refresh. **Running** means the connector task is active. **Ready** means the task is registered and currently idle. Check that **Last Run Time** is after the restart.
+3. In Stockbridge, open **Connections → Designated Tally computer**. Look for **Connector online** and a recent **Last contact**. After the next scheduled stock check, open **Inventory** and check **Tally stock** for the selected company. A timestamp after the restart confirms a fresh stock read.
+
 ## Deploy a release to HingadTyre on Northflank
 
 Use the existing `hingadtyre` service. The release build prints the image name and tag, followed by the full archive path in `releases/`. For example, `stockbridge:2026-12-15T09-30-00-125Z-0.2.0-519a3a8` has **Image name** `stockbridge` and **Image tag** `2026-12-15T09-30-00-125Z-0.2.0-519a3a8`. Northflank can read these values from inside the archive. Renaming an older `.oci.tar` leaves the original tag inside it. For build commands and previously verified archives, see [Provider deployment](#provider-deployment) and the [release record](release-readiness.md#hosted-020-customer-acceptance).
