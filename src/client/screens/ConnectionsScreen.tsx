@@ -31,7 +31,7 @@ export function ConnectionsScreen({
         </div>
       </div>
       <div className="connection-grid">
-        {state.hosted && <HostedConnections />}
+        {state.hosted && <HostedConnections state={state} />}
         <section className="panel connection-card">
           <div className="connection-card-top">
             <div className="service-logo tally-logo">T</div>

@@ -44,8 +44,13 @@ export function certificatePin(file) {
     .digest('base64');
 }
 
-export function createLocalProxy(key, cert, backendPort) {
+export function createLocalProxy(key, cert, backendPort, challengePoll = () => false) {
   return createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+    if (req.url === '/connector/poll' && challengePoll()) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Temporary proxy challenge' }));
+      return;
+    }
     const forward = request(
       {
         hostname: '127.0.0.1',
@@ -69,7 +74,7 @@ export function createLocalProxy(key, cert, backendPort) {
   });
 }
 
-export function createTallyFixture() {
+export function createTallyFixture(companyOpen = () => true) {
   const rows = {
     Company: '<COMPANY><NAME>Pilot fixture</NAME><GUID>fixture</GUID></COMPANY>',
     StockItem:
@@ -97,7 +102,7 @@ export function createTallyFixture() {
     res.setHeader('Content-Type', 'application/xml');
     res.end(
       '<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTION>' +
-        rows[kind] +
+        (kind === 'Company' && !companyOpen() ? '' : rows[kind]) +
         '</COLLECTION></DATA></BODY></ENVELOPE>',
     );
   });

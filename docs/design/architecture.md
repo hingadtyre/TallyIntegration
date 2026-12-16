@@ -260,6 +260,8 @@ For the hosted implementation and provider deployment, see the [hosted pilot gui
 
 The [customer hosting decision](../adr/0015-isolate-hosted-customer-workspaces.md) defines workspace isolation, the local connector and customer-managed replacement of the designated Tally computer.
 
+The [connector recovery decision](../adr/0016-recover-the-connector-within-the-windows-session.md) sets the recovery target for the installing user's Windows session and keeps the hosted stock schedule unchanged after reconnection.
+
 **Hosted staff access.** Each workspace has one owner login and can have multiple individually provisioned Viewers. A Viewer can navigate every dashboard page, search, filter, and inspect saved information. Opening a page or expanding a detail must use saved data without triggering a refresh, calculation, or publication. Disable editing, saving, refreshing, publishing, and connection management for Viewers, including **Publish changes** in Marketplaces. Enforce these permissions on the hosted service as well as in the dashboard. The shop’s scheduled checks continue independently of who is viewing the dashboard.
 
 Keep the dashboard behind the backend API and connectors/storage behind module boundaries. Later, the backend can move to a server and SQLite can migrate to a server database such as PostgreSQL. A local Tally connector then communicates over authenticated HTTPS. This requires validated data conversion, query/transaction/job adaptation, secure access, offline recovery testing and a controlled cutover with one active publishing owner; it is not a database-URL switch.

@@ -45,7 +45,9 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
     await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('button', { name: 'Use this Tally computer' }).click();
     await page.getByText('Computer connected.', { exact: false }).waitFor();
+    await page.getByText('Run Status.cmd', { exact: false }).waitFor();
     await startWorker();
+    await page.getByText('Connector online', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Check & discover companies', exact: true }).click();
     await page.getByRole('button', { name: 'Inventory', exact: true }).click();
     await page.getByText('Test tyre', { exact: true }).first().waitFor();

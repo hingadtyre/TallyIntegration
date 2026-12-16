@@ -1,18 +1,47 @@
-$ErrorActionPreference = 'Stop'
-$installDir = Join-Path $env:LOCALAPPDATA 'Stockbridge Connector'
+param([switch]$Reconnect)
+. (Join-Path $PSScriptRoot 'Control.ps1') -Operation Setup
+foreach ($file in $payload) {
+  if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $file) -PathType Leaf)) {
+    throw 'Extract the complete Stockbridge connector ZIP and run the command again.'
+  }
+}
+& (Join-Path $PSScriptRoot 'node.exe') (Join-Path $PSScriptRoot 'connector.mjs') --version
+if ($LASTEXITCODE) { throw 'The packaged connector could not start.' }
+$registrationState = Get-RegistrationState
+if ($registrationState -eq 'Saved' -and !$Reconnect) {
+  & (Join-Path $PSScriptRoot 'node.exe') (Join-Path $PSScriptRoot 'connector.mjs') verify-registration
+  if ($LASTEXITCODE) {
+    throw 'Could not unlock registration. Check the installing Windows user. To register again, run Install.cmd -Reconnect.'
+  }
+}
+$user = $identity.Name
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+# TASK_INSTANCES_STOP_EXISTING starts a fresh check window if the PC slept
+# during the last one. Only the monitor is replaced, never a healthy worker.
+$recoverySettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$recoverySettings.CimInstanceProperties['MultipleInstances'].Value = [uint16]3
+$action = New-ScheduledTaskAction -Execute $node -Argument ('"' + $helper + '" run') -WorkingDirectory $installDir
+$logon = New-ScheduledTaskTrigger -AtLogOn -User $user
+# Windows reports resume through different providers on different power plans.
+$eventClass = Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName MSFT_TaskEventTrigger
+$resume = New-CimInstance -ClientOnly -CimClass $eventClass -Property @{
+  Enabled = $true
+  Subscription = @'
+<QueryList><Query Id="0" Path="System"><Select Path="System">*[System[(Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=107 or EventID=507))]]</Select></Query></QueryList>
+'@
+}
+$shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + (Join-Path $installDir 'Control.ps1') + '" -Operation Recover'
+$monitor = New-ScheduledTaskAction -Execute $shell -Argument $arguments -WorkingDirectory $installDir
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-$taskName = 'Stockbridge Connector ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$prior = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($prior) { Stop-ScheduledTask -TaskName $taskName }
+Stop-ConnectorTask $recoveryName
+Stop-ConnectorTask $taskName
 try {
-  foreach ($name in @('node.exe', 'connector.mjs', 'LICENSE')) {
+  foreach ($name in $payload) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $installDir $name) -Force
   }
-  $node = Join-Path $installDir 'node.exe'
-  $helper = Join-Path $installDir 'connector.mjs'
-  & $node $helper --version
-  if ($LASTEXITCODE) { throw 'The connector could not start.' }
-  if (!(Test-Path -LiteralPath (Join-Path $installDir 'connection.json')) -or $args -contains '-Reconnect') {
+  if ($registrationState -ne 'Saved' -or $Reconnect) {
     $origin = Read-Host 'Stockbridge workspace HTTPS address'
     $endpoint = Read-Host 'Local Tally address (Enter for http://127.0.0.1:9000)'
     if (!$endpoint) { $endpoint = 'http://127.0.0.1:9000' }
@@ -27,11 +56,14 @@ try {
     if ($LASTEXITCODE) { throw 'Registration failed. Check the Tally company and workspace login.' }
     Write-Host 'Open Connections in Stockbridge and confirm this computer.'
   }
-  $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-  $action = New-ScheduledTaskAction -Execute $node -Argument ('"' + $helper + '" run') -WorkingDirectory $installDir
-  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -User $user -RunLevel Limited -Force | Out-Null
-} finally {
-  if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $taskName }
+  Register-ScheduledTask -TaskPath '\' -TaskName $recoveryName -Action $monitor -Trigger @($logon,$resume) -Settings $recoverySettings -Principal $principal -Force | Out-Null
+  Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Action $action -Settings $settings -Principal $principal -Force | Out-Null
+  Start-ScheduledTask -TaskPath '\' -TaskName $recoveryName
+  Write-Host 'Startup checks requested. Run Status.cmd to check progress.'
+} catch {
+  Write-ConnectorEvent 'Setup incomplete. Check the package and run Restart.cmd.'
+  if ((Get-RegistrationState) -eq 'Saved' -and (Get-ConnectorTask $taskName)) {
+    Start-ScheduledTask -TaskPath '\' -TaskName $taskName
+  }
+  throw
 }

@@ -35,6 +35,24 @@ The same Owner or Viewer can sign in on multiple devices. Signing out ends the s
 
 **Maintain the hosted service.** The provider backs up the customer’s workspace and key, updates the existing service and checks that the shop can still sign in and see its records. Follow the [shop backup instructions](#operate-one-shop) and the [Northflank update procedure for HingadTyre](#deploy-a-release-to-hingadtyre-on-northflank). To rehearse changes on your PC, use the [local hosted shop](hosted-development.md) with simulated Tally and marketplace writes disabled.
 
+### Recover or remove the Windows connector
+
+Extract the latest verified ZIP into a separate folder and keep that folder for troubleshooting. On an existing PC run **Install.cmd** once as the Windows user who installed the connector to update the scheduled tasks. A saved registration normally needs no sign-in. Updating the hosted service alone leaves the installed connector unchanged.
+
+Windows checks the connector at sign-in and on supported wake events while the installing user is signed in. The recovery task checks local responsiveness every 30 seconds for two minutes, then exits. If the connector stops or freezes during this period, it tries up to five restarts. The connector can keep running while the internet is down or the company is closed. Open the previously selected company in Tally and wait for the next scheduled stock check. First-time registration still requires the intended companies to be open.
+
+Run these commands from the extracted folder under the same Windows account.
+
+| Command           | When to use it                                                                                                                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status.cmd**    | Check the registration, worker and recovery tasks, local response and recent log entries. The recovery task normally shows Ready after the two-minute check.                                          |
+| **Restart.cmd**   | Start a stopped connector or repair the installation from the extracted package. It also handles first installation. If files are missing from the package, extract a fresh ZIP.                      |
+| **Stop.cmd**      | Stop the connector and cancel any pending recovery. It can start again at sign-in, wake or manual restart.                                                                                            |
+| **Logs.cmd**      | Open `%LOCALAPPDATA%\Stockbridge Connector\logs`. Open the dated file for the incident. The connector keeps seven calendar days during operation. Never share `connection.json`.                      |
+| **Uninstall.cmd** | Enter **1** to keep the protected registration and logs for reinstall, **2** to remove those as well, or press Enter to cancel. Both removal options stop the tasks and remove the installed program. |
+
+Uninstall leaves the extracted folder and hosted workspace intact. Local deletion does not revoke the old registration on the server. After complete removal, reinstall with the existing companies open, sign in as the workspace owner and confirm **Replace Tally computer** even on the same PC. Verify a fresh stock read for each company. For a temporary outage, use **Restart.cmd**.
+
 ### Check the connector after a Windows restart
 
 1. On the designated Tally computer, sign in with the Windows account that installed the connector. Open Tally and load the shop’s company. Windows starts the connector in the background at sign-in. You can close the installer and PowerShell.

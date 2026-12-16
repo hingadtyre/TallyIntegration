@@ -1,6 +1,7 @@
 import { useViewer } from '../viewer.js';
 import { useEffect, useState } from 'react';
 import type { ConnectorStatus, Computer } from '../../shared/connector.js';
+import type { Snapshot } from '../../shared/contracts.js';
 import type { AutomationPreviewRow } from '../../shared/automation.js';
 import { requestJson, errorMessage } from '../api.js';
 import { Icon } from '../components.js';
@@ -48,7 +49,26 @@ function DesignateComputer({
     </fieldset>
   );
 }
-export function HostedConnections() {
+function connectorAdvice(status: ConnectorStatus, state: Snapshot) {
+  if (status.needsUpdate)
+    return 'Download the latest connector and run Install.cmd on this computer.';
+  if (!status.online)
+    return 'Check that the PC is awake, the installing Windows user is signed in and the internet is available. Run Status.cmd from the extracted connector folder, then Restart.cmd if needed.';
+  if (state.connection.tally === 'offline')
+    return 'The connector is online. The last Tally check failed. Check that Tally is running and its HTTP port matches Settings.';
+  const missing = state.companies.filter((c) => c.stockIssue === 'unloaded');
+  if (missing.length)
+    return (
+      'Open the missing companies in Tally: ' +
+      missing.map((c) => c.name).join(', ') +
+      '. The next stock check will retry automatically.'
+    );
+  if (state.companies.some((c) => c.stockIssue === 'read-failed'))
+    return 'A stock read failed. Check that the selected companies are open in Tally. See the last successful read below.';
+  return 'Last contact shows connector activity. Check Last read below for each company’s most recent stock balance.';
+}
+
+export function HostedConnections({ state }: { state: Snapshot }) {
   const viewer = useViewer();
   const [status, setStatus] = useState<(ConnectorStatus & { cutover: boolean }) | null>(null);
   const [review, setReview] = useState<{ id: string; rows: AutomationPreviewRow[] } | null>(null);
@@ -136,6 +156,7 @@ export function HostedConnections() {
           )}
         </dl>
       )}
+      {status?.active && <p className="connection-note">{connectorAdvice(status, state)}</p>}
       <div className="connection-actions">
         {!viewer && (
           <a className="button secondary" href="/hosted/connector.zip">

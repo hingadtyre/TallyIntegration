@@ -45,7 +45,8 @@ const artifact = resolve(
 const workerFolder = join(root, 'extracted'),
   shop = join(root, 'workspace');
 const pc = join(root, 'pc');
-const tally = createTallyFixture();
+let companyOpen = true;
+const tally = createTallyFixture(() => companyOpen);
 const project = 'stockbridge-dev-check-' + randomBytes(8).toString('hex');
 const checkEnv = join(root, 'shop.env');
 const composeEnv = { ...process.env };
@@ -112,7 +113,13 @@ try {
     [],
   );
   let containerPort;
-  tls = createLocalProxy(key, cert, () => containerPort ?? runtime.port);
+  let polls = 0;
+  tls = createLocalProxy(
+    key,
+    cert,
+    () => containerPort ?? runtime.port,
+    () => ++polls === 1,
+  );
   const origin = 'https://127.0.0.1:' + (await listen(tls));
   const secret = join(root, 'secret');
   writeFileSync(secret, randomBytes(32));
@@ -253,7 +260,19 @@ try {
   const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
   assert.equal(hash(download), hash(artifact));
   const entries = execFileSync('tar.exe', ['-tf', download], { encoding: 'utf8' }).split(/\r?\n/);
-  for (const name of ['Install.cmd', 'Install.ps1', 'node.exe', 'connector.mjs', 'LICENSE']) {
+  for (const name of [
+    'Install.cmd',
+    'Install.ps1',
+    'Control.ps1',
+    'Restart.cmd',
+    'Status.cmd',
+    'Stop.cmd',
+    'Logs.cmd',
+    'Uninstall.cmd',
+    'node.exe',
+    'connector.mjs',
+    'LICENSE',
+  ]) {
     assert.ok(entries.includes(name), `Windows Explorer needs ${name} at the ZIP root.`);
   }
   execFileSync('tar.exe', ['-xf', download, '-C', workerFolder]);
@@ -261,6 +280,20 @@ try {
     existsSync(join(workerFolder, 'Install.cmd')) && existsSync(join(workerFolder, 'Install.ps1')),
   );
   const installer = readFileSync(join(workerFolder, 'Install.ps1'), 'utf8');
+  execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'RemoteSigned',
+      '-File',
+      resolve('scripts/verify-connector-controls.ps1'),
+      '-Package',
+      workerFolder,
+    ],
+    { windowsHide: true, stdio: 'inherit', timeout: 90000 },
+  );
   assert.doesNotMatch(installer, /\bGet-Credential\b/i, 'Keep sign-in in the installer window.');
   assert.match(installer, /\bRead-Host\b[^\r\n]*-AsSecureString\b/i, 'Mask the password prompt.');
   async function register(profile) {
@@ -274,6 +307,14 @@ try {
     assert.equal((await registered)[0], 0, err);
   }
   await register(pc);
+  const probeWorker = (profile) =>
+    spawnSync(join(workerFolder, 'node.exe'), [join(workerFolder, 'connector.mjs'), 'probe'], {
+      env: { ...env, LOCALAPPDATA: profile },
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+  assert.equal(probeWorker(pc).status, 1);
   async function startWorker(profile = pc) {
     worker = launch('run', profile);
     worker.stdin.end();
@@ -292,9 +333,22 @@ try {
     await api('/api/hosted/activate', { id: candidate.id, companies: ['fixture'] });
     await startWorker();
   }
+  assert.ok(polls > 1, 'A temporary proxy challenge must not revoke the registration.');
   const refreshed = await api('/api/refresh', {});
   assert.ok(refreshed.items.some((i) => i.externalId === 'item' && i.physical === 12));
+  assert.match(probeWorker(pc).stdout, /Workspace connected/);
+  const savedTime = refreshed.companies[0].lastSuccess;
+  companyOpen = false;
+  const unloaded = await api('/api/refresh', {});
+  assert.equal(unloaded.companies[0].stockIssue, 'unloaded');
+  assert.equal(unloaded.companies[0].lastSuccess, savedTime);
+  assert.match(probeWorker(pc).stdout, /Workspace connected/);
+  companyOpen = true;
+  const reopened = await api('/api/refresh', {});
+  assert.equal(reopened.companies[0].stockIssue, undefined);
+  assert.notEqual(reopened.companies[0].lastSuccess, savedTime);
   await stopWorker();
+  assert.equal(probeWorker(pc).status, 1);
   if (composeCheck) compose(['stop', 'stockbridge']);
   else await runtime.stop();
   cookie = '';
@@ -314,6 +368,10 @@ try {
   const oldWorkerExit = once(worker, 'exit', { signal: globalThis.AbortSignal.timeout(15000) });
   await api('/api/hosted/activate', { id: registered.candidate.id, companies: ['fixture'] });
   assert.equal((await oldWorkerExit)[0], 0);
+  assert.equal(
+    JSON.parse(readFileSync(join(pc, 'Stockbridge Connector', 'connection.json'), 'utf8')).revoked,
+    true,
+  );
   await startWorker(replacement);
   const replaced = await api('/api/refresh', {});
   assert.equal(replaced.connection.tally, 'online');

@@ -10,6 +10,8 @@ A fresh live workspace has no company or seller account in its selectors. Tally 
 
 ## Hosted pilot
 
+The [Windows connector controls](docs/hosted-pilot.md#recover-or-remove-the-windows-connector) support local diagnostics, stop, repair and uninstall. Install the updated ZIP on the designated PC to enable short recovery checks at sign-in and wake.
+
 HingadTyre is a hosted Stockbridge customer. The hosted dashboard supports an owner login and individual read-only Viewer logins. It runs on Northflank, and the shop designates a Windows PC to supply Tally stock. The [hosted customer guide](docs/hosted-pilot.md) walks through setting up a shop, managing its workspace, and deploying updates to HingadTyre.
 
 On a Windows development PC, `npm run demo:hosted` builds and opens a local test shop. Use `npm run dev:hosted` to see updates as you edit. See the [local hosted shop](docs/hosted-development.md) for setup or go straight to the [HingadTyre release update steps](docs/hosted-pilot.md#deploy-a-release-to-hingadtyre-on-northflank).

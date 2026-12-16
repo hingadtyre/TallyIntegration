@@ -74,6 +74,8 @@ Example: four physical tyres can supply two pairs. The agreed advertising rule p
 
 ## Hosted pilot development
 
+The extracted connector rehearsal builds Windows task definitions and simulates task registration, startup retries, stopping, repair and removal in a temporary profile. It also closes and reopens a simulated Tally company while the worker stays running. Real sign-in and sleep/resume still require [Windows acceptance checks](docs/hosted-pilot.md#check-the-connector-after-a-windows-restart).
+
 For a persistent local test shop with HTTPS, simulated Tally and the packaged connector, follow [hosted development on Windows](docs/hosted-development.md). It covers both Linux containers and the Windows-native fallback.
 
 The [hosted pilot guide](docs/hosted-pilot.md) covers each shop’s Compose deployment, login, credential key and migration. Run `npm run verify`, then `npm run package:connector` and `npm run test:connector` on Windows x64. The connector check uses the extracted ZIP, a temporary HTTPS workspace and a local Tally fixture. It leaves the user’s installed connector and scheduled tasks alone.

@@ -8,7 +8,7 @@ import {
   type TallySalesBill,
 } from '../adapters/tally.js';
 import type { TallyRead, ConnectorJob, ConnectorStatus, Computer } from '../shared/connector.js';
-import { connectorProtocol } from '../shared/connector.js';
+import { connectorProtocol, registrationEnded } from '../shared/connector.js';
 import { InputError } from '../server/validation.js';
 import { digest } from './access.js';
 
@@ -160,7 +160,7 @@ export class HostedBridge {
   }
   authorized(token: string) {
     const row = this.db.prepare('SELECT active FROM computers WHERE token=?').get(digest(token));
-    if (!row) throw new InputError('This computer is not registered.', 401);
+    if (!row) throw new InputError(registrationEnded, 401);
     if (!row.active) throw new InputError('Confirm this computer in Connections.', 409);
   }
   async poll(token: string, protocol: unknown) {

@@ -20,6 +20,12 @@ A staff member with read-only access to the saved information across their **Sto
 **Designated Tally computer**:
 The computer a **Stockbridge customer** selects to supply Tally records to their hosted **Stockbridge workspace**. The customer can open the workspace on other devices while this computer remains the source for its connected companies.
 
+**Last contact**:
+The most recent time the **Stockbridge workspace** heard from the connector on the **designated Tally computer**. The connector can make contact even when Tally is unavailable.
+
+**Last stock read**:
+The most recent time the **Stockbridge workspace** successfully read stock balances for a particular **Tally company**. A failed attempt leaves this time unchanged.
+
 **Customer authorization**:
 A customer's permission for a registered application to access a particular marketplace seller account. This permission is separate from approval to publish a stock change.
 

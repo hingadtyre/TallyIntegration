@@ -1,19 +1,26 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { TallyClient, TallyIdentityError, validateTallyUrl } from '../adapters/tally.js';
-import { connectorProtocol, type ConnectorJob } from '../shared/connector.js';
-import { WindowsCredentialProtector } from '../server/flipkart-credentials.js';
+import { connectorProtocol, registrationEnded, type ConnectorJob } from '../shared/connector.js';
+import {
+  FlipkartCredentialError,
+  WindowsCredentialProtector,
+} from '../server/flipkart-credentials.js';
+import { connectorLog, probeHealth, serveHealth } from './health.js';
 
 interface Configuration {
   origin: string;
   protectedToken: string;
+  revoked?: boolean;
 }
 const storage = process.env.LOCALAPPDATA;
 if (!storage) throw new Error('Run the connector under your Windows account.');
-const file = join(storage, 'Stockbridge Connector', 'connection.json');
+const directory = join(storage, 'Stockbridge Connector');
+const file = join(directory, 'connection.json');
+const log = connectorLog(directory);
 const protector = new WindowsCredentialProtector();
 
 function httpsOrigin(value: string) {
@@ -43,7 +50,8 @@ async function post(origin: string, path: string, body: unknown, token?: string)
     body: JSON.stringify(body),
   });
   const result = await response.json();
-  if (token && response.status === 401)
+  // A proxy can challenge a request without the workspace ever seeing it.
+  if (token && response.status === 401 && result?.error === registrationEnded)
     throw new RegistrationRevoked('Computer registration ended.');
   if (!response.ok)
     throw new Error(typeof result.error === 'string' ? result.error : 'Workspace request failed.');
@@ -91,36 +99,76 @@ async function register() {
     token,
     protocol: connectorProtocol,
   });
-  const temporary = file + '.' + randomUUID() + '.tmp';
-  writeFileSync(temporary, JSON.stringify({ origin, protectedToken }), { flag: 'wx', mode: 0o600 });
-  renameSync(temporary, file);
+  saveConfiguration({ origin, protectedToken });
 }
-async function run() {
+function saveConfiguration(config: Configuration) {
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(temporary, JSON.stringify(config), { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+async function unlockRegistration() {
   const config: Configuration = JSON.parse(readFileSync(file, 'utf8'));
+  if (config.revoked) throw new RegistrationRevoked('Computer registration ended.');
+  httpsOrigin(config.origin);
   const token = (
     await protector.unprotect(
       Buffer.from(config.protectedToken, 'base64'),
       Buffer.from(config.origin),
     )
   ).toString();
-  for (;;) {
-    try {
-      const { job } = await post(config.origin, 'poll', { protocol: connectorProtocol }, token);
-      if (!job) continue;
-      let result;
+  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid saved registration.');
+  return { config, token };
+}
+async function run() {
+  const { config, token } = await unlockRegistration();
+  let status = 'Connecting to workspace';
+  let readFailed = false;
+  const health = await serveHealth(directory, () => status);
+  log('Connector started.');
+  try {
+    for (;;) {
+      log();
       try {
-        result = { rows: await read(job) };
-      } catch (e) {
-        result = {
-          error: e instanceof Error ? e.message : 'Tally read failed.',
-          identity: e instanceof TallyIdentityError,
-        };
+        const { job } = await post(config.origin, 'poll', { protocol: connectorProtocol }, token);
+        if (status !== 'Workspace connected') {
+          status = 'Workspace connected';
+          log(status);
+        }
+        if (!job) continue;
+        let result;
+        try {
+          result = { rows: await read(job) };
+          if (readFailed) log('Tally read succeeded.');
+          readFailed = false;
+        } catch (e) {
+          if (!readFailed) log('Tally read failed. Check Tally and the loaded companies.');
+          readFailed = true;
+          result = {
+            error: e instanceof Error ? e.message : 'Tally read failed.',
+            identity: e instanceof TallyIdentityError,
+          };
+        }
+        await post(config.origin, 'result', { id: job.id, ...result }, token);
+      } catch (error) {
+        if (error instanceof RegistrationRevoked) {
+          log('Registration ended. Run Install.cmd -Reconnect to register again.');
+          saveConfiguration({ ...config, revoked: true });
+          return;
+        }
+        if (status !== 'Retrying workspace connection') {
+          status = 'Retrying workspace connection';
+          log(status);
+        }
+        await delay(3000);
       }
-      await post(config.origin, 'result', { id: job.id, ...result }, token);
-    } catch (error) {
-      if (error instanceof RegistrationRevoked) return;
-      await delay(3000);
     }
+  } finally {
+    health.close();
+    log('Connector stopped.');
   }
 }
 try {
@@ -131,6 +179,15 @@ try {
     case 'register':
       await register();
       break;
+    case 'verify-registration':
+      await unlockRegistration();
+      break;
+    case 'probe': {
+      const status = await probeHealth(directory);
+      if (status) console.log(status);
+      else process.exitCode = 1;
+      break;
+    }
     case 'run':
       await run();
       break;
@@ -138,6 +195,9 @@ try {
       throw new Error('Run the connector installer.');
   }
 } catch (e) {
-  console.error(e instanceof Error ? e.message : 'Connector failed.');
+  if (process.argv[2] === 'run') log('Connector startup or operation failed. Run Status.cmd.');
+  if (e instanceof FlipkartCredentialError)
+    console.error('Windows could not protect or unlock the connector registration.');
+  else console.error(e instanceof Error ? e.message : 'Connector failed.');
   process.exitCode = 1;
 }

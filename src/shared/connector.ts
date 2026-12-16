@@ -1,5 +1,6 @@
 import type { TallyCompany } from '../adapters/tally.js';
 export const connectorProtocol = 1;
+export const registrationEnded = 'This computer is not registered.';
 export type TallyRead =
   | { kind: 'companies' }
   | { kind: 'stock'; company: TallyCompany; asOf?: string }

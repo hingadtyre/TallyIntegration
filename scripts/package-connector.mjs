@@ -37,7 +37,16 @@ try {
   });
   for (const file of ['node.exe', 'LICENSE'])
     copyFileSync(join(runtime, file), join(payload, file));
-  for (const file of ['Install.ps1', 'Install.cmd'])
+  for (const file of [
+    'Install.ps1',
+    'Control.ps1',
+    'Install.cmd',
+    'Restart.cmd',
+    'Status.cmd',
+    'Logs.cmd',
+    'Stop.cmd',
+    'Uninstall.cmd',
+  ])
     copyFileSync(join('deployment/connector', file), join(payload, file));
   // Explorer's compressed-folder view hides entries nested under a literal "./".
   execFileSync('tar.exe', ['-a', '-cf', archive, '-C', payload, ...readdirSync(payload)]);
