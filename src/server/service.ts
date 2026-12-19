@@ -187,6 +187,7 @@ export class InventoryService {
   private readonly instanceId = randomUUID();
   private readonly inventoryVisits = new Map<string, { scope: string; pending?: Promise<void> }>();
   private readonly reservationScans = new Map<string, Promise<string | void>>();
+  private intervals: ReturnType<Store['readPollingIntervals']>;
   private readonly polling: PollingLoop;
   private readonly catalogPolling: PollingLoop;
   private readonly orderPolling: PollingLoop;
@@ -223,10 +224,12 @@ export class InventoryService {
     const createReader =
       dependencies.createTallyReader ?? ((endpoint) => new TallyClient(endpoint));
     this.stockRefresh = new StockRefresh(store, createReader, this.diagnostics);
+    this.intervals = store.readPollingIntervals();
+    const liveMarketplace = () => !!this.marketplaces && store.mode === 'live';
     this.polling = new PollingLoop({
       task: () => this.refreshAndSync(),
-      intervalMilliseconds: () => store.read().settings.tallySeconds * 1000,
-      enabled: () => store.read().mode === 'live',
+      intervalMilliseconds: () => this.intervals.tallySeconds * 1000,
+      enabled: () => store.mode === 'live',
       nextRunChanged: (nextPoll) =>
         store.update((state) => {
           state.connection.nextPoll = nextPoll;
@@ -236,16 +239,16 @@ export class InventoryService {
     });
     this.catalogPolling = new PollingLoop({
       task: () => this.marketplaces?.refreshInventoryAccounts() ?? Promise.resolve(true),
-      intervalMilliseconds: () => store.read().settings.catalogSeconds * 1000,
-      enabled: () => !!this.marketplaces && store.read().mode === 'live',
+      intervalMilliseconds: () => this.intervals.catalogSeconds * 1000,
+      enabled: liveMarketplace,
       nextRunChanged: () => {},
       unexpectedError: (error) => this.diagnostics.error('catalog-refresh', error),
       timers: dependencies.timers,
     });
     this.orderPolling = new PollingLoop({
       task: () => this.checkScheduledOrders(),
-      intervalMilliseconds: () => store.read().settings.marketplaceSeconds * 1000,
-      enabled: () => !!this.marketplaces && store.read().mode === 'live',
+      intervalMilliseconds: () => this.intervals.marketplaceSeconds * 1000,
+      enabled: liveMarketplace,
       nextRunChanged: () => {},
       unexpectedError: (error) => this.diagnostics.error('order-sync', error),
       timers: dependencies.timers,
@@ -256,7 +259,7 @@ export class InventoryService {
         return true;
       },
       intervalMilliseconds: () => 30_000,
-      enabled: () => !!this.marketplaces && store.read().mode === 'live',
+      enabled: liveMarketplace,
       nextRunChanged: () => {},
       unexpectedError: (error) => this.diagnostics.error('stock-confirmation', error),
       timers: dependencies.timers,
@@ -1344,7 +1347,9 @@ export class InventoryService {
         input.backupFolder !== this.store.read().settings.backupFolder)
     )
       throw new InputError('The provider manages the hosted backup folder.', 403);
-    const sourceChanged = saveSettings(this.store, input);
+    const { sourceChanged, intervals } = saveSettings(this.store, input);
+    // An active check picks up the committed intervals when it schedules its next run.
+    this.intervals = intervals;
     if (sourceChanged) this.tallySourceChanged();
     this.polling.settingsChanged();
     this.catalogPolling.settingsChanged();
@@ -1640,7 +1645,7 @@ export class InventoryService {
     this.catalogPolling.start();
     this.confirmationPolling.start();
     this.orderPolling.start();
-    if (this.marketplaces && this.store.read().mode === 'live')
+    if (this.marketplaces && this.store.mode === 'live')
       void this.catalogPolling
         .runNow()
         .catch((error) => this.diagnostics.error('catalog-refresh', error));

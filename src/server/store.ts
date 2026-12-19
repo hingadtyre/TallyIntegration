@@ -49,6 +49,7 @@ import {
 } from './storage/inventory-reservations.js';
 export type { InventoryReservationScope } from './storage/inventory-reservations.js';
 import { CURRENT_SCHEMA_VERSION } from './storage/schema.js';
+import { validatePollingIntervals } from './storage/validation.js';
 import {
   checkedOrder,
   readStockCoverage,
@@ -104,7 +105,7 @@ export class Store {
 
   constructor(
     readonly file: string,
-    private readonly mode: Snapshot['mode'],
+    readonly mode: Snapshot['mode'],
   ) {
     mkdirSync(dirname(file), { recursive: true });
     this.database = new DatabaseSync(file);
@@ -133,6 +134,16 @@ export class Store {
 
   read(): Snapshot {
     return this.readTransaction(readSnapshot);
+  }
+
+  readPollingIntervals() {
+    const row = this.database
+      .prepare(
+        `SELECT tally_seconds AS tallySeconds, marketplace_seconds AS marketplaceSeconds,
+                catalog_seconds AS catalogSeconds FROM settings WHERE id = 1`,
+      )
+      .get();
+    return validatePollingIntervals(row);
   }
 
   readMappedStock() {

@@ -2,9 +2,85 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { InputError } from '../../src/server/service.js';
+import { InputError, InventoryService } from '../../src/server/service.js';
+import { MarketplaceService } from '../../src/server/marketplace-service.js';
 import { isFullyQualifiedPath } from '../../src/server/filesystem-path.js';
-import { serverFixture as fixture } from '../support/server-fixture.js';
+import { queryFile, serverFixture as fixture } from '../support/server-fixture.js';
+
+test('live timers keep saved intervals and confirm submissions without reading inventory', async (t) => {
+  const f = fixture(t, 'live');
+  const pending = new Map<() => void, number>();
+  const timers = {
+    now: Date.now,
+    schedule(run: () => void, delay: number) {
+      pending.set(run, delay);
+      return () => pending.delete(run);
+    },
+  };
+  const delays = () => [...pending.values()].sort((a, b) => a - b);
+  f.service.changeSettings({ tallySeconds: 300, marketplaceSeconds: 500, catalogSeconds: 18_000 });
+  f.reopen();
+  const marketplaces = new MarketplaceService(f.store, f.folder);
+  const intervals = t.mock.method(f.store, 'readPollingIntervals');
+  const service = new InventoryService(f.store, { timers, marketplaces });
+  try {
+    service.start();
+    await service.idle();
+    assert.deepEqual(delays(), [15_000, 30_000, 300_000, 500_000, 18_000_000]);
+    service.settings({
+      ...f.store.read().settings,
+      tallySeconds: 45,
+      marketplaceSeconds: 120,
+      catalogSeconds: 7200,
+    });
+    assert.deepEqual(delays(), [15_000, 30_000, 45_000, 120_000, 7_200_000]);
+    service.changeSettings({ tallySeconds: 90 });
+    assert.throws(() => service.changeSettings({ tallySeconds: 4 }), InputError);
+    assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 7_200_000]);
+
+    const inventory = t.mock.method(f.store, 'read');
+    const marketplace = t.mock.method(f.store, 'readMarketplace');
+    const confirm = [...pending.keys()].find((run) => pending.get(run) === 30_000);
+    assert.ok(confirm);
+    pending.delete(confirm);
+    confirm();
+    await service.idle();
+    assert.equal(marketplace.mock.callCount(), 1);
+    assert.equal(inventory.mock.callCount(), 0);
+    assert.equal(intervals.mock.callCount(), 1, 'only service construction loads the intervals');
+    assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 7_200_000]);
+  } finally {
+    service.stop();
+    await service.idle();
+    marketplaces.stop();
+    await marketplaces.idle();
+  }
+  assert.equal(pending.size, 0);
+});
+
+test('an active refresh uses the last committed interval even after a later save rolls back', async (t) => {
+  const f = fixture(t, 'live', {
+    timers: { now: () => 0, schedule: () => () => {} },
+    createTallyReader: () => ({
+      listCompanies: async () => [{ externalId: 'a', name: 'Company A' }],
+      readStock: async () => [],
+    }),
+  });
+  f.service.start();
+  await f.service.idle();
+  const refresh = f.service.refresh();
+  const saved = f.service.changeSettings({ tallySeconds: 45 });
+  assert.equal(saved.connection.nextPoll, null, 'the running check owns the next deadline');
+  queryFile(f.file, (database) => {
+    database.exec(`CREATE TRIGGER reject_interval BEFORE UPDATE ON settings
+      WHEN NEW.tally_seconds = 90 BEGIN SELECT RAISE(ABORT, 'save rejected'); END`);
+  });
+  assert.throws(() => f.service.changeSettings({ tallySeconds: 90 }), /save rejected/);
+  await refresh;
+  const state = f.store.read();
+  assert.equal(state.settings.tallySeconds, 45);
+  assert.equal(state.connection.nextPoll, new Date(45_000).toISOString());
+});
 
 test('changing Tally address requires each company to be refreshed before its stock can be reviewed', async (t) => {
   const f = fixture(t, 'live', {

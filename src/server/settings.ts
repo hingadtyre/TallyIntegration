@@ -67,7 +67,7 @@ export function invalidateTallyObservations(state: Snapshot, message: string): v
   for (const draft of state.proposals) draft.itemVersion = -1;
 }
 
-export function saveSettings(store: Store, input: unknown): boolean {
+export function saveSettings(store: Store, input: unknown) {
   const settings = validateSettings(input);
   return store.update((state) => {
     const sourceChanged = validateTallyUrl(state.settings.tallyUrl) !== settings.tallyUrl;
@@ -75,6 +75,7 @@ export function saveSettings(store: Store, input: unknown): boolean {
       invalidateTallyObservations(state, 'Tally address changed. Refresh required.');
     state.settings = settings;
     recordActivity(state, 'settings-saved', 'Local connection, refresh and backup settings saved.');
-    return sourceChanged;
+    const { tallySeconds, marketplaceSeconds, catalogSeconds } = settings;
+    return { sourceChanged, intervals: { tallySeconds, marketplaceSeconds, catalogSeconds } };
   });
 }

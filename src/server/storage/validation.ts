@@ -267,13 +267,20 @@ function activity(value: unknown, field: string): Activity {
   };
 }
 
+export function validatePollingIntervals(value: unknown) {
+  const row = record(value, 'settings');
+  return {
+    tallySeconds: integer(row.tallySeconds, 'settings.tallySeconds', 5),
+    marketplaceSeconds: integer(row.marketplaceSeconds, 'settings.marketplaceSeconds', 30),
+    catalogSeconds: integer(row.catalogSeconds, 'settings.catalogSeconds', 60),
+  };
+}
+
 function settings(value: unknown): Settings {
   const row = record(value, 'settings');
   return {
     tallyUrl: string(row.tallyUrl, 'settings.tallyUrl'),
-    tallySeconds: integer(row.tallySeconds, 'settings.tallySeconds', 5),
-    marketplaceSeconds: integer(row.marketplaceSeconds, 'settings.marketplaceSeconds', 30),
-    catalogSeconds: integer(row.catalogSeconds, 'settings.catalogSeconds', 60),
+    ...validatePollingIntervals(row),
     backupFolder: string(row.backupFolder, 'settings.backupFolder'),
   };
 }
