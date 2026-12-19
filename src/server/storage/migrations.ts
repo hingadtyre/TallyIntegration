@@ -67,7 +67,7 @@ function earlierCatalogueMatch(
   legacy: 'legacy-company' | 'legacy-shared-seller',
 ): { learnedSellerId?: string; verifiedListings: string[] } | undefined {
   const { state, market, billing, company, bindings } = ctx;
-  const matches = (snapshot: Snapshot, catalogue: MarketplaceData) =>
+  const matches = (snapshot: typeof state, catalogue: MarketplaceData) =>
     stockConfiguration(snapshot, catalogue, billing, company.id, legacy).signature === saved;
   for (const accountId of ctx.accounts) {
     const rows = bindings.filter(

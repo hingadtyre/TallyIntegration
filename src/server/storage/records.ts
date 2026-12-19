@@ -36,18 +36,19 @@ export function markLegacyKeepBackForReview(state: Snapshot, version: number): v
 /** Reconstruct the API read model from explicit records. Store supplies a read
  * transaction so all these queries observe the same committed database state. */
 export function readSnapshot(database: DatabaseSync): Snapshot {
-  return readRecords(database, 'all');
+  return readRecords(database, 'snapshot');
 }
 
-/** Keep all mappings, including paused pickups and other sellers sharing an item.
- * Exclude activity from the result entirely so even an untyped write fails validation. */
-export function readMappedStock(database: DatabaseSync): ListingStock {
+type StockScope = 'all-items' | 'mapped';
+
+/** Omit activity entirely so even an untyped attempt to save this read fails validation. */
+export function readStock(database: DatabaseSync, scope: StockScope): ListingStock {
   const { mode, companies, items, accounts, listings, proposals, settings, connection } =
-    readRecords(database, 'mapped');
+    readRecords(database, scope);
   return { mode, companies, items, accounts, listings, proposals, settings, connection };
 }
 
-function readRecords(database: DatabaseSync, scope: 'all' | 'mapped'): Snapshot {
+function readRecords(database: DatabaseSync, scope: 'snapshot' | StockScope): Snapshot {
   const version = schemaVersion(database);
   const metadata = database.prepare('SELECT mode FROM app_metadata WHERE id = 1').get();
   const settings = database
@@ -163,7 +164,7 @@ function readRecords(database: DatabaseSync, scope: 'all' | 'mapped'): Snapshot 
       resumeOnPublish: row.resumeOnPublish === 1 ? true : undefined,
     }));
   const activity =
-    scope === 'mapped'
+    scope !== 'snapshot'
       ? []
       : database
           .prepare(

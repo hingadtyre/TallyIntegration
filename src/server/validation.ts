@@ -44,7 +44,7 @@ export function requireText(value: unknown, name: string): string {
   return value;
 }
 
-export function requireCompany(state: Snapshot, id: unknown): Company {
+export function requireCompany(state: Pick<Snapshot, 'companies'>, id: unknown): Company {
   const company = state.companies.find((row) => row.id === id);
   if (!company) throw new InputError('Select a valid Tally company.');
   return company;

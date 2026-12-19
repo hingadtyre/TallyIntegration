@@ -259,6 +259,19 @@ function returned(order: FlipkartBillingOrder): FlipkartBillingOrder {
   };
 }
 
+test('reservation verification rereads stock without history and rejects a changed balance', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const checked = await s.available();
+  const full = t.mock.method(s.f.store, 'read');
+  const stock = t.mock.method(s.f.store, 'readStockWithoutActivity');
+  checked.verify();
+  s.setStock(4);
+  assert.throws(() => checked.verify(), /Tally stock changed during this check/);
+  assert.equal(stock.mock.callCount(), 2);
+  assert.equal(full.mock.callCount(), 0);
+});
+
 test('Calculate holds an omitted pickup and accepts the confirmed pickup for a first write', async (t) => {
   const s = setup(t, [1, 1]);
   for (const id of s.orders.keys()) s.orders.set(id, []);

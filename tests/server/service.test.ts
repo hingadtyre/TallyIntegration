@@ -353,9 +353,12 @@ test('the running workspace refreshes only saved calculated drafts after restart
   const originalDraft = (id: string) => before.proposals.find((draft) => draft.listingId === id);
   f.service.setKeepBack('demo-a', 'item-a', 1, 4);
   f.reopen();
+  const history = f.service.snapshot().activity;
+  assert.ok(history.length);
   f.service.start();
   await f.service.idle();
   const refreshed = f.service.snapshot();
+  assert.deepEqual(refreshed.activity.slice(-history.length), history);
   for (const id of ['listing-1', 'listing-5']) {
     const draft = refreshed.proposals.find((row) => row.listingId === id)!;
     assert.equal(draft.quantity, 0);

@@ -35,7 +35,7 @@ import {
   writeMarketplace,
   type MarketplaceData,
 } from './storage/marketplace-records.js';
-import { readMappedStock, readSnapshot, writeSnapshot } from './storage/records.js';
+import { readSnapshot, readStock, writeSnapshot } from './storage/records.js';
 import {
   readInventoryReservationScope,
   readInventoryReservations,
@@ -146,8 +146,13 @@ export class Store {
     return validatePollingIntervals(row);
   }
 
+  /** Company-wide reservation checks can also need items with no mapping. */
+  readStockWithoutActivity() {
+    return this.readTransaction((database) => readStock(database, 'all-items'));
+  }
+
   readMappedStock() {
-    return this.readTransaction(readMappedStock);
+    return this.readTransaction((database) => readStock(database, 'mapped'));
   }
 
   private readTransaction<T>(read: (database: DatabaseSync) => T): T {

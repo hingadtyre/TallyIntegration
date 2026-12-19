@@ -1,5 +1,5 @@
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
-import { billingOnlyMapping, type Listing, type Snapshot } from '../shared/contracts.js';
+import { billingOnlyMapping, type Listing, type ListingStock } from '../shared/contracts.js';
 import type { StockCoverageOrder } from '../shared/stock-coverage.js';
 import type { BillingData } from './storage/billing-records.js';
 import type { MarketplaceData } from './storage/marketplace-records.js';
@@ -8,7 +8,7 @@ import { hasConfirmedPickup } from './marketplace-catalog.js';
 import { requireCompany } from './validation.js';
 
 export function stockConfiguration(
-  state: Snapshot,
+  state: ListingStock,
   market: MarketplaceData,
   billing: BillingData,
   companyId: string,

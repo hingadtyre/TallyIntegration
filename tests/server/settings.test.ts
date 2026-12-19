@@ -39,6 +39,7 @@ test('live timers keep saved intervals and confirm submissions without reading i
     assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 7_200_000]);
 
     const inventory = t.mock.method(f.store, 'read');
+    const stock = t.mock.method(f.store, 'readStockWithoutActivity');
     const marketplace = t.mock.method(f.store, 'readMarketplace');
     const confirm = [...pending.keys()].find((run) => pending.get(run) === 30_000);
     assert.ok(confirm);
@@ -46,6 +47,15 @@ test('live timers keep saved intervals and confirm submissions without reading i
     confirm();
     await service.idle();
     assert.equal(marketplace.mock.callCount(), 1);
+    assert.equal(inventory.mock.callCount(), 0);
+    assert.equal(stock.mock.callCount(), 0);
+
+    const drafts = [...pending.keys()].find((run) => pending.get(run) === 15_000);
+    assert.ok(drafts);
+    pending.delete(drafts);
+    drafts();
+    await service.idle();
+    assert.equal(stock.mock.callCount(), 1, 'the draft check reads stock without history');
     assert.equal(inventory.mock.callCount(), 0);
     assert.equal(intervals.mock.callCount(), 1, 'only service construction loads the intervals');
     assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 7_200_000]);

@@ -184,7 +184,12 @@ export type StockEvidencePurpose =
 type ReviewScope = { accountId: string; orderItemIds?: string[] | 'all'; verifyClaims?: true };
 
 function configuration(store: Store, companyId: string) {
-  return stockConfiguration(store.read(), store.readMarketplace(), store.readBilling(), companyId);
+  return stockConfiguration(
+    store.readStockWithoutActivity(),
+    store.readMarketplace(),
+    store.readBilling(),
+    companyId,
+  );
 }
 
 export function rulesForCheck(
@@ -2032,7 +2037,7 @@ export class StockAvailabilityService {
     } catch (error) {
       check = recordIssue(error);
     }
-    const state = this.store.read();
+    const state = this.store.readStockWithoutActivity();
     const companyItems = new Set(
       state.items.filter((item) => item.companyId === companyId).map((item) => item.id),
     );

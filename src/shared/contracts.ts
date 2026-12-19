@@ -234,7 +234,7 @@ export interface Snapshot {
   settings: Settings;
   connection: ConnectionStatus;
 }
-/** Listing checks can use just the stock referenced by mappings. Never save this as a workspace. */
+/** Stock inputs without activity. Listing-only checks may limit items to those with mappings. */
 export type ListingStock = Pick<
   Snapshot,
   'mode' | 'companies' | 'items' | 'accounts' | 'listings' | 'proposals' | 'settings' | 'connection'

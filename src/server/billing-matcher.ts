@@ -523,7 +523,7 @@ export function matchBills(
   rule: BillingRule,
   evidence: BillingEvidence,
   saved: BillingData,
-  state: Snapshot,
+  state: Pick<Snapshot, 'listings' | 'items'>,
   catalogue: MarketplaceListing[],
   lookup?: { orderItemId: string; billNumber: string; shipmentId?: string },
 ): {

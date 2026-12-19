@@ -99,7 +99,7 @@ export class StockRefresh {
 
   async run(companyId?: string): Promise<boolean> {
     const startedAt = Date.now();
-    const initial = this.store.read();
+    const initial = this.store.readStockWithoutActivity();
     if (initial.mode === 'demo') {
       this.store.update((state) => {
         const at = new Date().toISOString();

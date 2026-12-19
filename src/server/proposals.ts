@@ -116,7 +116,7 @@ export function desiredStock(
 }
 
 export function prepareProposal(
-  state: Snapshot,
+  state: ListingStock,
   listing: Listing,
   editedQuantity?: number,
   availableUnits?: number,

@@ -8,6 +8,7 @@ import type {
   Activity,
   CalculationResult,
   Listing,
+  ListingStock,
   InventoryPublishResult,
   InventoryPublishRow,
   InventoryRefreshResult,
@@ -412,7 +413,7 @@ export class InventoryService {
   }
 
   private async calculateListings(
-    state: Snapshot,
+    state: ListingStock,
     companyId: string,
     selected: Listing[],
     options: { refreshStale?: boolean; explicit?: 'calculate' | 'resume' },
@@ -446,7 +447,7 @@ export class InventoryService {
 
   /** Refresh saved calculations, including paused destinations and companies with sync off. */
   private async refreshStaleDrafts(now: number): Promise<boolean> {
-    const state = this.store.read();
+    const state = this.store.readStockWithoutActivity();
     const stale = new Set(
       state.proposals
         .filter((draft) => !draft.edited && isStaleProposal(state, draft))
@@ -474,7 +475,7 @@ export class InventoryService {
   }
 
   private async refreshListingDrafts(
-    state: Snapshot,
+    state: ListingStock,
     companyId: string,
     selected: Listing[],
     now: number,
@@ -1509,7 +1510,7 @@ export class InventoryService {
     if (checkOrders) {
       // Known zero quantities can proceed before reading order history.
       await this.publishPending(companyId, batch, pass.updates, true);
-      const state = this.store.read();
+      const state = this.store.readStockWithoutActivity();
       for (const company of state.companies) {
         if (companyId && companyId !== company.id) continue;
         const coverage = this.store.readInventoryReservationScope(company.id);

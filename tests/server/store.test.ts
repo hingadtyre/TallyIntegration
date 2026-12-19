@@ -1,10 +1,46 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { queryFile, storageFixture as fixture } from '../support/server-fixture.js';
 import type { StockSyncCoverage } from '../../src/shared/stock-coverage.js';
 import { readPublicationStock } from '../../src/server/inventory-publication.js';
 import { recordActivity } from '../../src/server/activity.js';
 import { writeSnapshot } from '../../src/server/storage/records.js';
+
+test('company stock reads skip history in SQLite, retain unmapped items and cannot replace the workspace', (t) => {
+  const f = fixture(t);
+  const store = f.open();
+  store.update((state) => recordActivity(state, 'test', 'Existing history'));
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const historyReads = () =>
+    prepare.mock.calls.filter(({ arguments: [sql] }) => /\bFROM\s+activity\b/i.test(sql)).length;
+  const stock = store.readStockWithoutActivity();
+  assert.equal(historyReads(), 0);
+  assert.equal('activity' in stock, false);
+  assert.equal('publishingEnabled' in stock, false);
+  const full = store.read();
+  assert.equal(historyReads(), 1);
+  prepare.mock.restore();
+  const unmapped = full.items.find((item) => !full.listings.some((row) => row.itemId === item.id));
+  assert.ok(unmapped);
+  assert.deepEqual({ ...stock, activity: full.activity, publishingEnabled: false }, full);
+  queryFile(f.file, (database) => {
+    // @ts-expect-error Saving a stock-only read must fail even if a caller bypasses TypeScript.
+    assert.throws(() => writeSnapshot(database, stock), /Invalid stored state/);
+  });
+  assert.deepEqual(store.read(), full);
+
+  const other = f.open();
+  other.update((state) => {
+    state.items.find((item) => item.id === unmapped.id)!.name = 'Updated item';
+    recordActivity(state, 'test', 'Later change');
+  });
+  const latest = store.readStockWithoutActivity();
+  assert.equal(latest.items.find((item) => item.id === unmapped.id)?.name, 'Updated item');
+  const history = store.read().activity;
+  assert.equal(history[0].message, 'Later change');
+  assert.deepEqual(history.slice(1), full.activity);
+});
 
 test('listing reads preserve every mapping and its source across companies without loading history', (t) => {
   const f = fixture(t);

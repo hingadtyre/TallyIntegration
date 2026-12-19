@@ -1,4 +1,4 @@
-import type { CalculationRow, Listing, Snapshot } from '../shared/contracts.js';
+import type { CalculationRow, Listing, ListingStock } from '../shared/contracts.js';
 import { draftStockLimitIssue } from '../shared/marketplace-contracts.js';
 import { startTrackingMessage } from '../shared/stock-coverage.js';
 import { recordActivity } from './activity.js';
@@ -18,7 +18,7 @@ import { InputError } from './validation.js';
 type CheckedStock = Awaited<ReturnType<MarketplaceService['availableStock']>>;
 type ItemEvidence = Map<string, CheckedStock | InputError>;
 
-export function proposalInputs(state: Snapshot, listing: Listing): string {
+export function proposalInputs(state: ListingStock, listing: Listing): string {
   const draft = state.proposals.find((proposal) => proposal.listingId === listing.id);
   return JSON.stringify([
     listing.version,
@@ -32,7 +32,7 @@ export function proposalInputs(state: Snapshot, listing: Listing): string {
 
 /** An unavailable item can block several pack sizes. A company-wide order check is shared. */
 export async function checkCalculationStock(
-  state: Snapshot,
+  state: ListingStock,
   listings: Listing[],
   readItem: (id: string) => Promise<CheckedStock>,
   explicit = false,
@@ -61,7 +61,7 @@ export async function checkCalculationStock(
   return sources;
 }
 
-function calculationAvailability(state: Snapshot, listing: Listing, sources?: ItemEvidence) {
+function calculationAvailability(state: ListingStock, listing: Listing, sources?: ItemEvidence) {
   if (!sources) {
     if (listing.orderProposalPending) throw new InputError(startTrackingMessage, 409);
     return undefined;
@@ -79,7 +79,7 @@ function calculationAvailability(state: Snapshot, listing: Listing, sources?: It
   return source.available;
 }
 
-function missingPickupIssues(store: Store, state: Snapshot, selected: Listing[]) {
+function missingPickupIssues(store: Store, state: ListingStock, selected: Listing[]) {
   const issues = new Map<string, string>();
   const mapped = selected.filter((row) => row.sourceScope === 'company' && row.location);
   if (!mapped.length) return issues;
@@ -100,7 +100,7 @@ function missingPickupIssues(store: Store, state: Snapshot, selected: Listing[])
 
 export function saveCalculation(
   store: Store,
-  initial: Snapshot,
+  initial: ListingStock,
   companyId: string,
   selected: Listing[],
   options: {
