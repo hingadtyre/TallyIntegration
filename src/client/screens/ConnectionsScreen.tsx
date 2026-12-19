@@ -26,7 +26,7 @@ export function ConnectionsScreen({
           <p>
             {state.hosted
               ? 'Check the designated Tally computer or open a seller account.'
-              : 'Check Tally on this computer or open a Seller account.'}
+              : 'Check Tally on this computer or open a seller account.'}
           </p>
         </div>
       </div>
@@ -34,7 +34,7 @@ export function ConnectionsScreen({
         {state.hosted && <HostedConnections state={state} />}
         <section className="panel connection-card">
           <div className="connection-card-top">
-            <div className="service-logo tally-logo">T</div>
+            <h2>Tally</h2>
             <span
               className={`badge ${state.connection.tally === 'online' ? 'badge-green' : 'badge-amber'}`}
             >
@@ -47,11 +47,51 @@ export function ConnectionsScreen({
                     : 'Not checked'}
             </span>
           </div>
-          <h2>Tally</h2>
           <p>
             Read stock items from the companies loaded on{' '}
             {state.hosted ? 'the designated Tally computer' : 'this computer'}.
           </p>
+          <details className="tally-check-details" open={state.connection.tally === 'offline'}>
+            <summary>Connection details</summary>
+            <div className="source-check-times">
+              <CheckTime
+                source="Tally connection"
+                action="Last checked"
+                at={state.connection.lastChecked}
+                failed={state.connection.tally === 'offline'}
+              />
+            </div>
+            <dl className="connection-details">
+              <div>
+                <dt>Address</dt>
+                <dd>{state.settings.tallyUrl}</dd>
+              </div>
+              <div>
+                <dt>Next stock check</dt>
+                <dd>{time(state.connection.nextPoll)}</dd>
+              </div>
+              <div>
+                <dt>Companies found</dt>
+                <dd>{state.companies.length}</dd>
+              </div>
+            </dl>
+            <div className="connection-note">{state.connection.message}</div>
+          </details>
+          {state.mode === 'live' && state.companies.length > 0 && (
+            <dl className="connection-details">
+              {state.companies.map((company) => (
+                <div key={company.id}>
+                  <dt>{company.name}</dt>
+                  <dd>
+                    {company.stockIssue && (
+                      <strong>{formatCompanyStockIssue(company.stockIssue)}. </strong>
+                    )}
+                    <CheckTime source="Tally stock" action="Last read" at={company.lastSuccess} />
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
           <div className="connection-actions">
             <button
               className="button primary"
@@ -68,62 +108,18 @@ export function ConnectionsScreen({
               Open Tally settings
             </button>
           </div>
-          <div className="source-check-times">
-            <CheckTime
-              source="Tally connection"
-              action="Last checked"
-              at={state.connection.lastChecked}
-              failed={state.connection.tally === 'offline'}
-            />
-          </div>
-          <dl className="connection-details">
-            <div>
-              <dt>Address</dt>
-              <dd>{state.settings.tallyUrl}</dd>
-            </div>
-            <div>
-              <dt>Next stock check</dt>
-              <dd>{time(state.connection.nextPoll)}</dd>
-            </div>
-            <div>
-              <dt>Companies found</dt>
-              <dd>{state.companies.length}</dd>
-            </div>
-          </dl>
-          <div className="connection-note">{state.connection.message}</div>
-          {state.mode === 'live' && state.companies.length > 0 && (
-            <dl className="connection-details">
-              {state.companies.map((company) => (
-                <div key={company.id}>
-                  <dt>{company.name}</dt>
-                  <dd>
-                    {company.stockIssue && (
-                      <strong>{formatCompanyStockIssue(company.stockIssue)}. </strong>
-                    )}
-                    <CheckTime source="Tally stock" action="Last read" at={company.lastSuccess} />
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          )}
         </section>
         <section className="panel connection-card">
-          <div className="service-logo">
-            <Icon name="marketplaces" />
-          </div>
           <h2>Marketplace accounts</h2>
-          <p>
-            Add each seller account separately in Marketplaces. Open its tile to refresh listings or
-            apply a stock or price edit.
-          </p>
+          <p>Open a seller account to refresh listings or edit a stock quantity or price.</p>
           <button className="button secondary" onClick={onOpenMarketplaces}>
             Open Marketplaces
           </button>
         </section>
       </div>
       {!state.hosted && <CustomerSetup onOpenSettings={onOpenSettings} />}
-      <section className="panel setup-panel">
-        <h2>If Tally does not connect</h2>
+      <details className="panel setup-panel connection-help">
+        <summary>If Tally does not connect</summary>
         <ol>
           <li>
             <strong>
@@ -155,7 +151,7 @@ export function ConnectionsScreen({
           {state.hosted ? 'Manage connection settings' : 'Manage local connection settings'}{' '}
           <Icon name="arrow" />
         </button>
-      </section>
+      </details>
     </>
   );
 }

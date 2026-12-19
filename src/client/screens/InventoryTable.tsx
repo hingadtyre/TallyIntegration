@@ -129,7 +129,7 @@ export function ItemRows({
               </div>
             </div>
             <div className="group-stock">
-              <span>Tally stock</span>
+              <span className="stock-field-label">Tally stock</span>
               <strong>
                 {quantity(item.physical)} {item.unit || 'base units'}
               </strong>
@@ -236,6 +236,9 @@ export function ItemRows({
             </td>
             <td className="observed-cell" data-label="Observed stock">
               <strong>{quantity(listing.observedAt ? listing.observed : null)}</strong>
+              {listing.observedAt &&
+                listing.observed !== null &&
+                (listing.observed === 1 ? ' pack' : ' packs')}
               <small title={time(listing.observedAt)}>
                 {listing.observedAt
                   ? new Date(listing.observedAt).toLocaleTimeString(undefined, {
@@ -245,7 +248,7 @@ export function ItemRows({
                   : 'Not observed'}
               </small>
             </td>
-            <td data-label="Proposed stock">
+            <td className="proposed-cell" data-label="Proposed packs">
               <QuantityEditor
                 key={localResumes[listing.id] ?? 0}
                 listing={listing}

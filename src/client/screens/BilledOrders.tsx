@@ -40,20 +40,22 @@ export function BilledOrders({ report }: { report: BillingReport }) {
   return (
     <>
       <div className="billing-filters">
-        <label className="field">
-          <span>Search by bill or order number</span>
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => changeQuery(event.target.value)}
-            placeholder="Bill number, order ID or order item ID"
-          />
-        </label>
-        {query && (
-          <button className="text-button" onClick={() => changeQuery('')}>
-            Clear search
-          </button>
-        )}
+        <div className="billing-search">
+          <label className="field">
+            <span>Search by bill or order number</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => changeQuery(event.target.value)}
+              placeholder="Bill number, order ID or order item ID"
+            />
+          </label>
+          {query && (
+            <button className="text-button" onClick={() => changeQuery('')}>
+              Clear search
+            </button>
+          )}
+        </div>
       </div>
       {matches.length > 0 ? (
         <>

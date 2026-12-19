@@ -478,6 +478,8 @@ test('review reports stale or blocked destinations and keeps publication unavail
   assert.ok(screen.getByText('Source values changed. Recalculate and review again.'));
   assert.ok(screen.getByText('Pack evidence needs verification.'));
   assert.ok(screen.getByText('2 listing destinations'));
+  assert.ok(screen.getByText('0 of 2 eligible'));
+  assert.ok(screen.getByText('No listings can be published in this review'));
   assert.equal(
     (screen.getByRole('button', { name: 'Publish unavailable' }) as HTMLButtonElement).disabled,
     true,

@@ -4,7 +4,6 @@ import type { ConnectorStatus, Computer } from '../../shared/connector.js';
 import type { Snapshot } from '../../shared/contracts.js';
 import type { AutomationPreviewRow } from '../../shared/automation.js';
 import { requestJson, errorMessage } from '../api.js';
-import { Icon } from '../components.js';
 import { formatDateTime } from '../format.js';
 
 function DesignateComputer({
@@ -52,8 +51,6 @@ function DesignateComputer({
 function connectorAdvice(status: ConnectorStatus, state: Snapshot) {
   if (status.needsUpdate)
     return 'Download the latest connector and run Install.cmd on this computer.';
-  if (!status.online)
-    return 'Check that the PC is awake, the installing Windows user is signed in and the internet is available. Run Status.cmd from the extracted connector folder, then Restart.cmd if needed.';
   if (state.connection.tally === 'offline')
     return 'The connector is online. The last Tally check failed. Check that Tally is running and its HTTP port matches Settings.';
   const missing = state.companies.filter((c) => c.stockIssue === 'unloaded');
@@ -111,57 +108,84 @@ export function HostedConnections({ state }: { state: Snapshot }) {
   }
   return (
     <section className="panel connection-card hosted-connector">
-      <div className="section-intro">
-        <Icon name="connections" />
+      <header className="connector-heading">
         <div>
           <h2>Designated Tally computer</h2>
-          {status?.active ? (
+          {status?.active && (
             <p>
-              Install updates on <strong>{status.active.label}</strong>. To switch computers,
-              install the connector on the new Tally PC and confirm it here.
+              <strong>{status.active.label}</strong> ·{' '}
+              {status.active.companies.map((c) => c.name).join(', ')}
             </p>
-          ) : (
-            <p>
-              On the PC running Tally, load your companies and extract the connector ZIP. Run{' '}
-              <strong>Install.cmd</strong>, sign in, then confirm the computer here.
-            </p>
+          )}
+          {status?.active && status.lastSeen !== null && (
+            <small>Last contact {formatDateTime(status.lastSeen)}</small>
           )}
         </div>
-      </div>
-      {status?.active && (
-        <dl className="connection-details">
-          <div>
-            <dt>{status.active.label}</dt>
-            <dd>
-              <span
-                className={`badge ${status.online && !status.needsUpdate ? 'badge-green' : 'badge-amber'}`}
-              >
-                {status.needsUpdate
-                  ? 'Connector update required'
-                  : status.online
-                    ? 'Connector online'
-                    : 'Connector offline'}
-              </span>
-            </dd>
+        {status?.active && (
+          <span
+            className={
+              'check-indicator ' + (status.online && !status.needsUpdate ? 'is-ok' : 'is-warning')
+            }
+          >
+            {status.needsUpdate
+              ? 'Connector update required'
+              : status.online
+                ? 'Connector online'
+                : 'Connector offline'}
+          </span>
+        )}
+      </header>
+      {status?.active ? (
+        !status.online && !status.needsUpdate ? (
+          <div className="connector-recovery">
+            <h3>Reconnect on {status.active.label}</h3>
+            <ol>
+              <li>
+                Wake the PC, sign in as the Windows user who installed the connector and check the
+                internet connection.
+              </li>
+              <li>
+                Run <code>Status.cmd</code> in the extracted connector folder. If needed, run{' '}
+                <code>Restart.cmd</code>.
+              </li>
+              <li>
+                Open Tally, load{' '}
+                {status.active.companies.map((c) => c.name).join(', ') || 'the selected companies'}{' '}
+                and{' '}
+                {viewer ? (
+                  'ask the owner to check the connection.'
+                ) : (
+                  <>
+                    choose <strong>Check &amp; discover companies</strong> below.
+                  </>
+                )}
+              </li>
+            </ol>
           </div>
-          <div>
-            <dt>Companies</dt>
-            <dd>{status.active.companies.map((c) => c.name).join(', ')}</dd>
-          </div>
-          {status.lastSeen !== null && (
-            <div>
-              <dt>Last contact</dt>
-              <dd>{formatDateTime(status.lastSeen)}</dd>
-            </div>
-          )}
-        </dl>
+        ) : (
+          <p className="connection-note">{connectorAdvice(status, state)}</p>
+        )
+      ) : (
+        status && (
+          <p>
+            On the PC running Tally, load your companies and extract the connector ZIP. Run{' '}
+            <strong>Install.cmd</strong>, sign in, then confirm the computer here.
+          </p>
+        )
       )}
-      {status?.active && <p className="connection-note">{connectorAdvice(status, state)}</p>}
       <div className="connection-actions">
         {!viewer && (
-          <a className="button secondary" href="/hosted/connector.zip">
-            Download Windows connector
-          </a>
+          <div>
+            <a className="button secondary" href="/hosted/connector.zip">
+              Download Windows connector
+            </a>
+            {status?.active && (
+              <small>
+                Install updates on {status.active.label}. To switch computers, install the connector
+                on the new Tally PC and confirm it here.
+              </small>
+            )}
+          </div>
         )}
         <button
           className="text-button"

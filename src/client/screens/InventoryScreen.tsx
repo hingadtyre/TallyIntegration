@@ -419,63 +419,114 @@ export function InventoryScreen({
       <header className="inventory-heading">
         <div className="inventory-toolbar">
           <h1>Inventory</h1>
+          {company && companyItems.length > 0 && (
+            <div className="company-sync">
+              <details className="sync-description">
+                <summary>
+                  <strong>Automatic stock updates</strong>
+                  <span className={company.automation ? 'sync-enabled' : 'sync-disabled'}>
+                    {company.automation ? 'On' : 'Off'}
+                  </span>
+                  <span className="sync-scope">Across all sellers</span>
+                  <Icon name="chevron" />
+                </summary>
+                <small>
+                  {state.mode === 'demo' ? 'Simulates updates' : 'Updates marketplace stock'} for
+                  eligible listings across all seller accounts for {company.name}. Checks include
+                  Tally stock changes, changes to stock kept back, and verified marketplace sales
+                  that reduce shared stock. When automatic updates are on, eligible listings can
+                  sync while a review is open.
+                </small>
+              </details>
+              <div className="company-sync-actions">
+                {!company.automation && (
+                  <button
+                    className="button secondary compact"
+                    disabled={state.viewer || !!busy}
+                    onClick={() => void openAutomation(true)}
+                  >
+                    Try one listing
+                  </button>
+                )}
+                <button
+                  className={company.automation ? 'text-button' : 'button secondary compact'}
+                  disabled={state.viewer || !!busy}
+                  onClick={() =>
+                    company.automation ? disableAutomation() : void openAutomation(false)
+                  }
+                >
+                  {company.automation ? 'Turn off automatic updates' : 'Review automatic updates'}
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="inventory-checks" role="group" aria-label="Inventory check times">
             <dl>
-              <dt>
-                <Icon name="database" />
-                Tally stock
-              </dt>
-              <dd>
-                <CheckResult
-                  action="Last read"
-                  at={company?.lastSuccess}
-                  failed={
-                    company?.stockIssue === 'read-failed' || company?.stockIssue === 'unloaded'
-                  }
-                />
-              </dd>
-              <dt>
-                {account ? (
-                  <>
-                    <MarketplaceLogo marketplace={account.marketplace} />
-                    <span>
-                      <span className="sr-only">Listings for </span>
-                      {account.name}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Icon name="marketplaces" />
-                    Marketplace listings
-                  </>
-                )}
-              </dt>
-              <dd>
-                {account ? (
+              <div>
+                <dt>
+                  <Icon name="database" />
+                  Tally stock
+                </dt>
+                <dd>
                   <CheckResult
-                    action="Listings last refreshed"
-                    at={account.lastRefreshedAt}
-                    failed={account.lastRefreshFailed}
+                    indicator="Read"
+                    action="Last read"
+                    at={company?.lastSuccess}
+                    failed={
+                      company?.stockIssue === 'read-failed' || company?.stockIssue === 'unloaded'
+                    }
                   />
-                ) : (
-                  'No seller selected'
-                )}
-              </dd>
-              <dt>
-                <Icon name="box" />
-                Stock reservations
-              </dt>
-              <dd>
-                <CheckResult
-                  action="Orders checked through"
-                  at={reservations?.lastSuccessfulAt}
-                  failed={reservations?.latestWholeCheckFailed}
-                />
-              </dd>
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  {account ? (
+                    <>
+                      <MarketplaceLogo marketplace={account.marketplace} />
+                      <span>
+                        <span className="sr-only">Listings for </span>
+                        {account.name}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="marketplaces" />
+                      Marketplace listings
+                    </>
+                  )}
+                </dt>
+                <dd>
+                  {account ? (
+                    <CheckResult
+                      indicator="Refreshed"
+                      action="Listings last refreshed"
+                      at={account.lastRefreshedAt}
+                      failed={account.lastRefreshFailed}
+                    />
+                  ) : (
+                    'No seller selected'
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <Icon name="box" />
+                  Stock reservations
+                </dt>
+                <dd>
+                  <CheckResult
+                    indicator="Checked"
+                    action="Orders checked through"
+                    at={reservations?.lastSuccessfulAt}
+                    failed={reservations?.latestWholeCheckFailed}
+                  />
+                </dd>
+              </div>
             </dl>
           </div>
           <button
-            className="button primary"
+            className="button secondary"
             ref={refreshButton}
             disabled={state.viewer || (!!busy && !refreshFeedback?.pending)}
             aria-disabled={state.viewer || !!busy}
@@ -565,7 +616,6 @@ export function InventoryScreen({
       {heading}
       <div className="stat-grid inventory-summary" role="group" aria-label="Inventory views">
         <Stat
-          icon="box"
           selected={view === 'all'}
           onSelect={() => setView('all')}
           disabled={dirtyListings.length > 0}
@@ -574,7 +624,6 @@ export function InventoryScreen({
           detail="In this company"
         />
         <Stat
-          icon="connections"
           selected={view === 'mapped'}
           onSelect={() => setView('mapped')}
           disabled={dirtyListings.length > 0}
@@ -583,17 +632,14 @@ export function InventoryScreen({
           detail={account?.name || 'Across seller accounts'}
         />
         <Stat
-          icon="info"
           selected={view === 'low'}
           onSelect={() => setView('low')}
           disabled={dirtyListings.length > 0}
           label="Low physical stock"
           value={lowStock}
           detail="Based on each item's threshold"
-          warm={lowStock > 0}
         />
         <Stat
-          icon="edit"
           selected={view === 'drafts'}
           onSelect={() => setView('drafts')}
           disabled={dirtyListings.length > 0}
@@ -647,52 +693,11 @@ export function InventoryScreen({
           <div className="panel-title">
             <h2>Stock & listings</h2>
             <span className="count-badge">
-              {groups.length} {groups.length === 1 ? 'item' : 'items'}
+              {groups.length.toLocaleString()} {groups.length === 1 ? 'item' : 'items'}
             </span>
           </div>
           {sellerPicker}
         </div>
-        {company && (
-          <div className="company-sync">
-            <details className="sync-description">
-              <summary>
-                <Icon name="refresh" />
-                <strong>Automatic stock updates</strong>
-                <span className={company.automation ? 'sync-enabled' : 'sync-disabled'}>
-                  {company.automation ? 'On' : 'Off'}
-                </span>
-                <Icon name="chevron" />
-              </summary>
-              <small>
-                {state.mode === 'demo' ? 'Simulates updates' : 'Updates marketplace stock'} for
-                eligible listings across all seller accounts for {company.name}. Checks include
-                Tally stock changes, changes to stock kept back, and verified marketplace sales that
-                reduce shared stock. When automatic updates are on, eligible listings can sync while
-                a review is open.
-              </small>
-            </details>
-            <div className="company-sync-actions">
-              {!company.automation && (
-                <button
-                  className="button secondary compact"
-                  disabled={state.viewer || !!busy}
-                  onClick={() => void openAutomation(true)}
-                >
-                  Try one listing
-                </button>
-              )}
-              <button
-                className="button secondary compact"
-                disabled={state.viewer || !!busy}
-                onClick={() =>
-                  company.automation ? disableAutomation() : void openAutomation(false)
-                }
-              >
-                {company.automation ? 'Turn off automatic updates' : 'Review automatic updates'}
-              </button>
-            </div>
-          </div>
-        )}
         <div className="filters">
           <label className="search-input">
             <Icon name="search" />
@@ -753,7 +758,7 @@ export function InventoryScreen({
           {expandableItemIds.length > 0 && (
             <button
               type="button"
-              className="button secondary compact inventory-disclosure-all"
+              className="button secondary inventory-disclosure-all"
               aria-controls="inventory-stock-items"
               title="Show or hide listings for the filtered stock items"
               onClick={() => setItemsExpanded(expandableItemIds, !allExpanded)}
@@ -762,6 +767,7 @@ export function InventoryScreen({
               {allExpanded ? 'Collapse all' : 'Expand all'}
             </button>
           )}
+          {pageControls(false)}
         </div>
         <div className="scope-bar">
           <div>
@@ -859,7 +865,6 @@ export function InventoryScreen({
             onFixPack={(item, listingId) => setMapping({ item, listingId })}
           />
         )}
-        {pageControls(false)}
         {groups.length === 0 ? (
           <div className="empty-state">
             <Icon name="search" />
@@ -887,20 +892,30 @@ export function InventoryScreen({
             <table ref={tableRef} id="inventory-stock-items" className="inventory-table">
               <thead>
                 <tr>
-                  <th className="select-column">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all filtered listings"
-                      checked={
-                        visibleIds.length > 0 && visibleIds.every((id) => selected.includes(id))
-                      }
-                      disabled={!visibleIds.length}
-                      onChange={toggleAll}
-                    />
-                    <span className="mobile-select-label">Select all filtered listings</span>
-                  </th>
+                  <td colSpan={7} className="stock-heading">
+                    <div className="stock-group">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all filtered listings"
+                        checked={
+                          visibleIds.length > 0 && visibleIds.every((id) => selected.includes(id))
+                        }
+                        disabled={!visibleIds.length}
+                        onChange={toggleAll}
+                      />
+                      <span className="mobile-select-label">Select all filtered listings</span>
+                      <span>Stock item</span>
+                      <span>Tally stock</span>
+                      <span>Keep back</span>
+                      <span>Available</span>
+                      <span>Reservations &amp; calculation</span>
+                      <span>Actions</span>
+                    </div>
+                  </td>
+                </tr>
+                <tr className="sr-only">
+                  <th>Select</th>
                   <th>Stock item / listing</th>
-
                   <th>Set of</th>
                   <th className="number-column">Observed stock</th>
                   <th>Proposed stock</th>

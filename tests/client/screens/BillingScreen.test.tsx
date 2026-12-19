@@ -300,7 +300,8 @@ test('verified seller counts remain visible while another seller or an invoice c
       busy={false}
     />,
   );
-  await screen.findByText('Order counts complete · Bill checks incomplete');
+  await screen.findByText('Order counts complete');
+  assert.ok(screen.getByText('Bill checks incomplete'));
   const counts = within(screen.getByLabelText('Order item counts by fulfilment type'));
   assert.ok(counts.getByText('8'));
   assert.ok(counts.getByText('0'));

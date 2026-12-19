@@ -20,7 +20,7 @@ Each eligible duplicate listing and pack draws on the same item's available bala
 
 Additional marketplaces, remote hosting of the inventory backend, and multiple users are future extensions. Account identity is explicit throughout so adding seller accounts does not require redesigning the stock model. The current seller-owned self-access branch keeps authentication on the customer's Windows computer; the earlier provider-managed model remains an alternative if Flipkart requires it for distribution. See [ADR 0004](../adr/0004-seller-owned-flipkart-self-access.md).
 
-The seller approved the separate [marketplace listing-management flow](marketplace-listings.md) with account tiles and multiple Flipkart accounts. It is implemented as described above and preserves the Inventory policy rules below.
+The seller approved the separate [marketplace listing-management flow](marketplace-listings.md) with account rows and multiple Flipkart accounts. It is implemented as described above and preserves the Inventory policy rules below.
 
 ### Matching Flipkart orders to Tally sales bills
 

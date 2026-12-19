@@ -56,10 +56,7 @@ export function BillingScreen({
       <div className="page-heading">
         <div>
           <h1>Order matching</h1>
-          <p>
-            {provider ?? 'The marketplace'} reports the order. Match it to a Tally sales bill to see
-            when you recorded the sale.
-          </p>
+          <p>Match {provider ?? 'marketplace'} orders to Tally sales bills</p>
         </div>
         {accounts.length > 0 && (
           <SellerAccountPicker

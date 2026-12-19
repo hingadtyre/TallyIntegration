@@ -4,8 +4,8 @@
 
 ## Confirmed scope
 
-- Add an account-tile entry point for connected marketplaces. The first version must support multiple Flipkart seller accounts, with independent credentials, connection status and dashboards. Future marketplaces should fit the same navigation pattern.
-- Opening a tile shows that seller account's marketplace listings, including listings without a Tally mapping. Listings come from Flipkart, not from the selected Tally company's stock items.
+- Show a row for each seller account in Marketplaces. The first version must support multiple Flipkart seller accounts, with independent credentials, connection status and dashboards. Future marketplaces should fit the same navigation pattern.
+- Choosing **Open listings** on a row shows that seller account's marketplace listings, including listings without a Tally mapping. Listings come from Flipkart, not from the selected Tally company's stock items.
 - This is a separate marketplace-management view. Selecting or connecting a Tally company is not a prerequisite. Existing Inventory remains the company-scoped Tally synchronization workspace.
 - Use the Seller Hub listing page as the interaction reference: product/title, SKU, MRP, price, stock, settlement where supported, search and filters. The seller wants real marketplace edits, not only local stock proposals.
 - The first version includes stock, MRP and seller selling-price editing. The seller accepted an Open in Flipkart action for settlement until a supported API is verified. Creating products, order management and full Seller Hub feature parity have not been requested for this flow.
@@ -15,7 +15,7 @@
 
 ## Implemented view
 
-Navigation: **Marketplaces -> seller-account tile -> Listings**. A new live workspace shows Add account without prefilled seller tiles. Add account offers the marketplace picker, currently Flipkart only; each added account has independent credentials and status. Saved legacy primary credentials are adopted in place. Keep the account name and marketplace visible in the listing page header, with a route back to the account tiles and an Add account action at the entry point.
+Navigation: **Marketplaces -> seller account -> Open listings**. A new live workspace shows Add account without prefilled seller accounts. Add account offers the marketplace picker, currently Flipkart only; each added account has independent credentials and status. Saved legacy primary credentials are adopted in place. Keep the account name and marketplace visible in the listing page header, with a route back to the account list and an Add account action at the entry point.
 
 Fresh live storage has no seeded seller account or Tally company. Inventory's selector omits older unused placeholder seller records without changing their stored names. Explicitly added accounts and legacy accounts with listing records remain visible; saved legacy credentials are adopted before the initial dashboard snapshot. Company names come from Tally discovery. Returning from Marketplaces to Inventory refreshes the saved workspace snapshot immediately.
 
@@ -80,7 +80,7 @@ Price-only changes should leave stock automation unchanged. All stock writers mu
 
 After a stock write, Stockbridge checks the exact seller, listing and pickup again. Missing readback leaves the original submission in history and schedules a read-only check. A later matching quantity can confirm an acknowledged write. A lost submission reply still needs proof that the request finished before another write is safe. The seller can review recovery when an acknowledged write and current stock disagree. [Stock recovery decision](../adr/0005-recover-uncertain-stock-updates.md) For direct edits recorded while the pickup was unmapped, the seller may accept the current Flipkart stock without a new write if the pickup is still unmapped. [Direct recovery decision](../adr/0012-recover-direct-unmapped-stock.md)
 
-- Account-scoped connection management uses separate protected credentials and seller bindings. Fresh import must verify the bound seller after restart or credential operations; different-seller replacement and duplicate sellers are rejected. Empty accounts cannot establish a new binding. Bind credentials and observations to verified seller identity; do not use a friendly tile name or SKU text as identity. Preserve the existing local credential protections described in [ADR 0004](../adr/0004-seller-owned-flipkart-self-access.md).
+- Account-scoped connection management uses separate protected credentials and seller bindings. Fresh import must verify the bound seller after restart or credential operations; different-seller replacement and duplicate sellers are rejected. Empty accounts cannot establish a new binding. Bind credentials and observations to verified seller identity; do not use a friendly account name or SKU text as identity. Preserve the existing local credential protections described in [ADR 0004](../adr/0004-seller-owned-flipkart-self-access.md).
 - Share account/listing/location identities between Inventory and Marketplaces. Add marketplace management commands separate from Tally-dependent calculation and proposal validation.
 - Keep Flipkart transport, search pagination, field conversion, supported operations and per-SKU error handling in the Flipkart adapter. Other marketplace adapters can expose their supported fields without pretending that every platform has a Flipkart settlement control.
 - Persist observations and direct-update attempts in schema 3; editor values remain local to the open editor until Apply. Writes use the account-serialized backend. Incomplete attempts become uncertain after restart and are not automatically replayed. Do not store account secrets in listing records or portable backups.

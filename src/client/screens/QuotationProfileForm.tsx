@@ -53,7 +53,7 @@ export default function QuotationProfileForm({
   }, [dirty, onDirty]);
   return (
     <form
-      className="panel settings-panel"
+      className="panel quotation-profile"
       onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
@@ -68,10 +68,9 @@ export default function QuotationProfileForm({
       }}
     >
       <div className="section-intro">
-        <Icon name="quotations" />
         <div>
           <h2>Business details</h2>
-          <p>Used on quotations for this company. You can update these details later.</p>
+          <p>These details appear on quotations for this company</p>
         </div>
       </div>
       <fieldset disabled={busy} className="quote-fields">
@@ -79,14 +78,17 @@ export default function QuotationProfileForm({
           [
             ['name', 'Printed business name'],
             ['address', 'Business address'],
+            ['terms', 'Default terms'],
             ['phone', 'Phone'],
             ['email', 'Email'],
             ['gstin', 'GSTIN'],
-            ['terms', 'Default terms'],
           ] as const
         ).map(([key, label]) => (
-          <label key={key} className="field">
-            <span>{label}</span>
+          <label key={key} className={'field profile-' + key}>
+            <span>
+              {label}
+              {key === 'name' && <small aria-hidden="true"> · Required</small>}
+            </span>
             {key === 'address' || key === 'terms' ? (
               <textarea
                 maxLength={2000}
@@ -96,6 +98,7 @@ export default function QuotationProfileForm({
             ) : (
               <input
                 required={key === 'name'}
+                aria-label={label}
                 maxLength={2000}
                 type={key === 'email' ? 'email' : 'text'}
                 value={value[key]}
@@ -104,7 +107,7 @@ export default function QuotationProfileForm({
             )}
           </label>
         ))}
-        <label className="field">
+        <label className="field profile-logo">
           <span>Company logo (optional)</span>
           <input
             type="file"
@@ -124,6 +127,7 @@ export default function QuotationProfileForm({
               }
             }}
           />
+          <small>PNG or JPEG · Up to 8 MB</small>
         </label>
         {value.logo && (
           <div>
@@ -144,6 +148,7 @@ export default function QuotationProfileForm({
         </p>
       )}
       <div className="quote-actions">
+        <small>You can update these details later</small>
         {onCancel && (
           <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
             Cancel

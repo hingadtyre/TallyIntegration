@@ -131,26 +131,36 @@ export function ReviewDialog({
     <Modal
       title={result ? 'Stock publication results' : 'Review proposed stock'}
       wide
+      headingDetail={
+        !result && (
+          <span
+            role="status"
+            className={
+              'check-indicator ' +
+              (eligible.length && review.publishingEnabled ? 'is-ok' : 'is-warning')
+            }
+          >
+            {eligible.length} of {rows.length} eligible
+          </span>
+        )
+      }
       onClose={() => {
         if (!pending) onClose();
       }}
     >
       <div className="review-summary">
-        <div>
-          <small>Tally company</small>
-          <strong>{company?.name ?? review.companyId}</strong>
-        </div>
-        <div>
-          <small>Captured scope</small>
-          <strong>
-            {review.rows.length} listing destination{review.rows.length === 1 ? '' : 's'}
-          </strong>
-        </div>
-        <div>
-          <small>Prepared</small>
-          <strong>{formatDateTime(review.createdAt)}</strong>
-        </div>
+        <strong>{company?.name ?? review.companyId}</strong>
+        <span>
+          {rows.length} listing destination{rows.length === 1 ? '' : 's'}
+        </span>
+        <span>Prepared {formatDateTime(review.createdAt)}</span>
       </div>
+      {!result && eligible.length === 0 && (
+        <div className="review-warning" role="status">
+          <strong>No listings can be published in this review</strong>
+          <div>Check the reasons below, then return to Inventory to prepare fresh proposals.</div>
+        </div>
+      )}
       {!!review.matchedCount && !result && (
         <p className="modal-intro" role="status">
           <strong>{formatStockMatches(review.matchedCount)}</strong>
@@ -165,8 +175,8 @@ export function ReviewDialog({
           {state.mode === 'demo'
             ? 'This sample publication uses local data.'
             : 'Publishing sends eligible quantities to the reviewed listings.'}{' '}
-          Discard a proposal to remove it from Inventory. Publish applies the quantities and sync
-          changes shown below and skips calculations that have changed since review.
+          Only reviewed quantities and sync changes apply. Calculations that change after review are
+          skipped.
         </p>
       )}
       <div className="review-table-wrap stock-review">
@@ -194,11 +204,6 @@ export function ReviewDialog({
                       />{' '}
                       · {row.location}
                     </small>
-                    {(row.problem || row.stale) && (
-                      <small className="text-danger">
-                        {row.problem || 'Source values changed. Recalculate and review again.'}
-                      </small>
-                    )}
                   </td>
                   <td>
                     <span className="review-cell-label" aria-hidden="true">
@@ -217,6 +222,11 @@ export function ReviewDialog({
                       {result ? 'Reviewed policy' : 'After publishing'}
                     </span>
                     {row.policy}
+                    {(row.problem || row.stale) && (
+                      <small className="text-danger">
+                        {row.problem || 'Source values changed. Recalculate and review again.'}
+                      </small>
+                    )}
                   </td>
                   {!result && (
                     <td>
@@ -311,8 +321,15 @@ export function ReviewDialog({
         </p>
       )}
       <div className="modal-actions">
+        {!result && rows.some((row) => row.canDiscard) && (
+          <small>Discarding removes the saved proposal from Inventory</small>
+        )}
         {pending === 'discard' && <span role="status">Discarding proposal…</span>}
-        <button className="button secondary" onClick={onClose} disabled={!!pending}>
+        <button
+          className={!result && !eligible.length ? 'button primary' : 'button secondary'}
+          onClick={onClose}
+          disabled={!!pending}
+        >
           Back to inventory
         </button>
         {!result && (

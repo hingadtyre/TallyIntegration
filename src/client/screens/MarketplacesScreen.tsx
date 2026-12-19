@@ -171,10 +171,10 @@ export function MarketplacesScreen({
           <div className="page-heading">
             <div>
               <h1>Marketplaces</h1>
-              <p>Manage each seller account’s listings, prices and stock.</p>
+              <p>Manage listings, prices and stock for each seller</p>
             </div>
             <button
-              className="button primary"
+              className={accounts.length ? 'button secondary' : 'button primary'}
               disabled={viewer || loading}
               onClick={() => setForm('add')}
             >
@@ -207,7 +207,7 @@ export function MarketplacesScreen({
           <div className="marketplace-account-grid">
             {!loading &&
               accounts.map((item) => (
-                <MarketplaceAccountTile
+                <MarketplaceAccountRow
                   key={item.id}
                   account={item}
                   demo={mode === 'demo'}
@@ -216,16 +216,6 @@ export function MarketplacesScreen({
                   onUpdated={updateAccount}
                 />
               ))}
-            <button
-              className="marketplace-add-tile"
-              aria-label="Add another marketplace account"
-              disabled={viewer || loading}
-              onClick={() => setForm('add')}
-            >
-              <Icon name="plus" />
-              <strong>Add account</strong>
-              <span>Connect another seller account</span>
-            </button>
           </div>
         </>
       )}
@@ -244,7 +234,7 @@ export function MarketplacesScreen({
   );
 }
 
-function MarketplaceAccountTile({
+function MarketplaceAccountRow({
   account,
   demo,
   onOpen,
@@ -289,50 +279,72 @@ function MarketplaceAccountTile({
   }
   return (
     <article className="panel marketplace-account" aria-label={account.name} aria-busy={!!pending}>
-      <div className="connection-card-top">
-        <div className="service-logo">
-          <MarketplaceLogo marketplace={account.marketplace} size={32} />
+      <header className="account-overview">
+        <MarketplaceLogo marketplace={account.marketplace} size={24} />
+        <div>
+          <h2>{account.name}</h2>
+          <small>{marketplaceName(account.marketplace)}</small>
         </div>
         <span
-          className={`badge ${account.connection.state === 'verified' ? 'badge-green' : 'badge-amber'}`}
+          className={
+            'check-indicator ' + (account.connection.state === 'verified' ? 'is-ok' : 'is-warning')
+          }
         >
           {demo ? 'Sample account' : connectionLabels[account.connection.state]}
         </span>
-      </div>
-      <h2>{account.name}</h2>
-      <div className="marketplace-account-provider">{marketplaceName(account.marketplace)}</div>
-      <p>{account.connection.message}</p>
+        <button className="button primary marketplace-open" onClick={onOpen}>
+          Open listings <Icon name="arrow" />
+        </button>
+      </header>
+      {(demo || account.connection.state !== 'verified' || !account.catalogOwnershipVerified) && (
+        <p>{account.connection.message}</p>
+      )}
       {account.catalogImportError && (
         <p className="marketplace-error" role="alert">
           {account.catalogImportError} Choose Open listings, then Refresh listings to retry.
         </p>
       )}
-      <dl className="connection-details">
-        <div>
-          <dt>Seller identity</dt>
-          <dd>
-            {account.sellerId ??
-              (account.catalogOwnershipVerified
-                ? `Listing ownership verified · ${marketplaceName(account.marketplace)} did not supply a seller ID`
-                : 'Not yet verified')}
-          </dd>
+      <div className="account-receipts">
+        <dl>
+          <div>
+            <dt>Seller identity</dt>
+            <dd>
+              {account.sellerId ??
+                (account.catalogOwnershipVerified
+                  ? `Listing ownership verified · ${marketplaceName(account.marketplace)} did not supply a seller ID`
+                  : 'Not yet verified')}
+            </dd>
+          </div>
+        </dl>
+        <div className="source-check-times">
+          {!demo && (
+            <CheckTime
+              source={`${marketplaceName(account.marketplace)} connection`}
+              action="Last checked"
+              at={account.connection.checkedAt}
+              failed={account.connectionCheckFailed}
+            />
+          )}
+          <CheckTime
+            source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
+            action="Last refreshed"
+            at={account.lastRefreshedAt}
+            failed={account.lastRefreshFailed}
+          />
         </div>
-      </dl>
+      </div>
       {error && (
         <p className="marketplace-error" role="alert">
           {error}
         </p>
       )}
-      <button className="button primary marketplace-open" onClick={onOpen}>
-        Open listings <Icon name="arrow" />
-      </button>
       <div className="marketplace-account-actions">
         <button
           className="text-button"
           disabled={viewer || !!pending || demo}
           onClick={() => void connect('check')}
         >
-          {pending === 'check' ? 'Checking…' : 'Check connection'}
+          <Icon name="refresh" /> {pending === 'check' ? 'Checking…' : 'Check connection'}
         </button>
         {!demo && (
           <button className="text-button" disabled={viewer || !!pending} onClick={onCredentials}>
@@ -340,28 +352,12 @@ function MarketplaceAccountTile({
           </button>
         )}
         <button
-          className="text-button"
+          className="text-button text-danger"
           disabled={viewer || !!pending || demo}
           onClick={() => void connect('disconnect')}
         >
           {pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect locally'}
         </button>
-      </div>
-      <div className="source-check-times">
-        {!demo && (
-          <CheckTime
-            source={`${marketplaceName(account.marketplace)} connection`}
-            action="Last checked"
-            at={account.connection.checkedAt}
-            failed={account.connectionCheckFailed}
-          />
-        )}
-        <CheckTime
-          source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
-          action="Last refreshed"
-          at={account.lastRefreshedAt}
-          failed={account.lastRefreshFailed}
-        />
       </div>
     </article>
   );
@@ -554,13 +550,28 @@ function MarketplaceListings({
       <button className="text-button marketplace-back" onClick={onBack}>
         ← All marketplace accounts
       </button>
-      <div className="page-heading heading-with-checks">
+      <div className="page-heading heading-with-checks listing-heading">
         <div>
-          <div className="eyebrow">
-            {marketplaceName(account.marketplace)} · {demo ? 'SAMPLE ACCOUNT' : 'SELLER ACCOUNT'}
-          </div>
           <h1>{account.name}</h1>
-          <p>All marketplace listings, including those without a Tally mapping.</p>
+          <p>
+            All {marketplaceName(account.marketplace)} listings, including those without a Tally
+            mapping
+          </p>
+        </div>
+        <div className="marketplace-refresh-note">
+          <span
+            className={`badge ${account.connection.state === 'verified' ? 'badge-green' : 'badge-amber'}`}
+          >
+            {demo ? 'Sample simulation' : connectionLabels[account.connection.state]}
+          </span>
+        </div>
+        <div className="source-check-times">
+          <CheckTime
+            source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
+            action="Last refreshed"
+            at={lastSuccess}
+            failed={refreshFailed}
+          />
         </div>
         <button
           className="button secondary"
@@ -574,14 +585,6 @@ function MarketplaceListings({
           <Icon name="refresh" className={refreshing ? 'spin' : ''} />
           {refreshing ? 'Refreshing listings…' : 'Refresh listings'}
         </button>
-        <div className="source-check-times">
-          <CheckTime
-            source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
-            action="Last refreshed"
-            at={lastSuccess}
-            failed={refreshFailed}
-          />
-        </div>
       </div>
       <span role="status" className="sr-only">
         {refreshing
@@ -590,13 +593,6 @@ function MarketplaceListings({
             ? `Listings refreshed for ${account.name}.`
             : ''}
       </span>
-      <div className="marketplace-refresh-note">
-        <span
-          className={`badge ${account.connection.state === 'verified' ? 'badge-green' : 'badge-amber'}`}
-        >
-          {demo ? 'Sample simulation' : connectionLabels[account.connection.state]}
-        </span>
-      </div>
       {!viewer && verifyBeforeEditing && !!data?.listings.length && (
         <p className="marketplace-help">
           Showing saved listings. Refresh this seller’s listings to verify access before editing or
@@ -660,6 +656,11 @@ function MarketplaceListings({
               ))}
             </select>
           </label>
+          {data && !firstImport && (
+            <span>
+              {data.total} matching listing{data.total === 1 ? '' : 's'}
+            </span>
+          )}
         </div>
         {readError && (
           <div className="message error" role="alert">
@@ -728,9 +729,7 @@ function MarketplaceListings({
         ) : null}
         {data && !firstImport && (
           <div className="table-footer">
-            <span>
-              {data.total} matching listing{data.total === 1 ? '' : 's'}
-            </span>
+            <span>{demo ? 'Sample simulation' : 'Marketplace edits apply individually'}</span>
             <div className="marketplace-pagination">
               <button
                 className="button secondary"
@@ -920,212 +919,241 @@ function MarketplaceListingRow({
     }
   }
   return (
-    <tr>
-      <td>
-        <div className="marketplace-product">
-          {listing.imageUrl ? (
-            <img src={listing.imageUrl} alt="" loading="lazy" />
-          ) : (
-            <span className="marketplace-product-placeholder">
-              <Icon name="box" />
-            </span>
+    <>
+      <tr>
+        <td>
+          <div className="marketplace-product">
+            {listing.imageUrl ? <img src={listing.imageUrl} alt="" loading="lazy" /> : null}
+            <div>
+              <strong>{listing.title}</strong>
+              <span>{listing.sku}</span>
+              <small>Product: {listing.productId}</small>
+              <small>
+                {listing.observedAt
+                  ? `Observed: ${time(listing.observedAt)}`
+                  : 'Refresh required: no current observation'}
+              </small>
+            </div>
+          </div>
+          {pending && (
+            <p className="marketplace-result" role="status">
+              Applying…
+            </p>
           )}
-          <div>
-            <strong>{listing.title}</strong>
-            <span>{listing.sku}</span>
-            <small>Product: {listing.productId}</small>
-            <small>
-              {listing.observedAt
-                ? `Observed: ${time(listing.observedAt)}`
-                : 'Refresh required: no current observation'}
-            </small>
-          </div>
-        </div>
-        {pending && (
-          <p className="marketplace-result" role="status">
-            Applying…
-          </p>
-        )}
-        {latest && !pending && (
-          <div className={`marketplace-result result-${latest.state}`} role="status">
-            <strong>{changeLabel(latest)}</strong>
-            <span>{latest.message}</span>
-            {unresolved && (
-              <>
-                <button
-                  className="text-button"
-                  disabled={checking || verifyBeforeEditing}
-                  onClick={() => void reconcile()}
-                >
-                  {checking ? 'Checking result…' : 'Check result'}
-                </button>
-                <StockRecoveryAction
-                  provider={provider}
-                  change={unresolved}
-                  disabled={checking || verifyBeforeEditing}
-                  onReview={onReviewRecovery}
-                />
-              </>
-            )}
-          </div>
-        )}
-        {error && (
-          <p className="marketplace-error" role="alert">
-            {error}{' '}
-            <button
-              className="text-button"
-              onClick={() => {
-                setError('');
-                onReload();
-              }}
-            >
-              Reload listings
-            </button>
-          </p>
-        )}
-        {failure && (
-          <div className="marketplace-error" role="alert">
-            <p>{failure.message}</p>
-            {failure.uncertain && (
-              <button className="text-button" onClick={onReload}>
-                Reload saved result
-              </button>
-            )}
-          </div>
-        )}
-      </td>
-      <td data-label={`${provider ?? 'Listing'} status`}>
-        <span className={`badge ${listing.status === 'ACTIVE' ? 'badge-green' : 'badge-amber'}`}>
-          {statuses.find((status) => status.value === listing.status)?.label ?? listing.status}
-        </span>
-      </td>
-      {(['mrp', 'sellingPrice'] as const).map((field) => (
-        <td key={field} data-label={field === 'mrp' ? 'MRP' : 'Selling price'}>
-          <button
-            className="marketplace-value"
-            disabled={
-              verifyBeforeEditing ||
-              !!unresolved ||
-              pending ||
-              resuming ||
-              !!failure?.uncertain ||
-              !listing.observedAt
-            }
-            aria-label={`Edit ${field === 'mrp' ? 'MRP' : 'selling price'} for ${listing.sku}`}
-            onClick={() => onEdit({ listing, kind: 'price', field })}
-          >
-            <span>{listing[field] == null ? 'Not available' : money.format(listing[field])}</span>
-            <Icon name="edit" />
-          </button>
-        </td>
-      ))}
-      <td data-label="Shipping packages">
-        {listing.observedAt && listing.packageCount != null ? listing.packageCount : 'Unavailable'}
-      </td>
-      <td data-label="Stock by location">
-        <div className="marketplace-locations">
-          {listing.locations.length === 0 && (
-            <span>
-              {provider ?? 'The marketplace'} supplied no stock location for this listing.
-            </span>
-          )}
-          {listing.locations.map((location) => {
-            const stockVerified =
-              isKnownMarketplaceLocationStatus(location.status) && location.quantity !== null;
-            const policy = listing.stockPolicies.find((item) => item.locationId === location.id);
-            return (
-              <div key={location.id}>
-                <span>
-                  {location.id} · {location.status}
-                </span>
-                <button
-                  className="marketplace-value"
-                  disabled={
-                    verifyBeforeEditing ||
-                    !!unresolved ||
-                    pending ||
-                    resuming ||
-                    !!failure?.uncertain ||
-                    !listing.observedAt ||
-                    !stockVerified
-                  }
-                  aria-label={`Edit stock for ${listing.sku} at ${location.id}`}
-                  onClick={() => onEdit({ listing, kind: 'stock', locationId: location.id })}
-                >
-                  <strong>{location.quantity ?? 'Not available'}</strong>
-                  <Icon name="edit" />
-                </button>
-                {!stockVerified && (
-                  <small>
-                    Refresh listings to verify this pickup location before editing stock.
-                  </small>
-                )}
-                <small>
-                  {policy?.companyName ?? 'Not mapped to Tally'}
-                  {policy?.policy === 'limited' && ` · ${formatRemainingSales(policy.remaining)}`}
-                </small>
-                {policy?.billingOnly ? (
-                  <>
-                    <small>Billing only</small>
-                    <button
-                      className="text-button"
-                      disabled={viewer || pending || checking || resuming}
-                      aria-label={`Set up stock sync in Inventory for ${listing.sku} at ${location.id}`}
-                      onClick={(event) => void openStockSetup(policy, event.currentTarget)}
-                    >
-                      Set up stock sync in Inventory
-                    </button>
-                  </>
-                ) : policy?.paused && policy.companyId ? (
-                  <ResumeSyncButton
-                    sku={listing.sku}
-                    location={location.id}
-                    disabled={viewer || pending || checking || resuming}
-                    onResume={() => void resume(policy)}
+          {latest && !pending && (
+            <div className={`marketplace-result result-${latest.state}`} role="status">
+              <strong>{changeLabel(latest)}</strong>
+              <span>{latest.message}</span>
+              {unresolved && (
+                <>
+                  <button
+                    className="text-button"
+                    disabled={checking || verifyBeforeEditing}
+                    onClick={() => void reconcile()}
+                  >
+                    {checking ? 'Checking result…' : 'Check result'}
+                  </button>
+                  <StockRecoveryAction
+                    provider={provider}
+                    change={unresolved}
+                    disabled={checking || verifyBeforeEditing}
+                    onReview={onReviewRecovery}
                   />
-                ) : (
-                  policy && (
-                    <small>
-                      Stockbridge ·{' '}
-                      {policy.automationStatus ?? (policy.paused ? 'Paused' : 'Status unavailable')}
-                    </small>
-                  )
-                )}
-                {policy?.billingOnly ? null : policy?.proposalIssue ? (
-                  <small className="text-amber" role="status">
-                    Last calculation could not verify stock. {policy.proposalIssue}{' '}
-                    {policy.paused
-                      ? 'Choose Resume sync to retry.'
-                      : 'Use Calculate in Inventory to retry.'}
-                  </small>
-                ) : policy?.paused && policy.resumeQuantity != null && policy.companyId ? (
-                  <>
-                    <small>Proposed stock on resume: {policy.resumeQuantity}</small>
+                </>
+              )}
+            </div>
+          )}
+          {error && (
+            <p className="marketplace-error" role="alert">
+              {error}{' '}
+              <button
+                className="text-button"
+                onClick={() => {
+                  setError('');
+                  onReload();
+                }}
+              >
+                Reload listings
+              </button>
+            </p>
+          )}
+          {failure && (
+            <div className="marketplace-error" role="alert">
+              <p>{failure.message}</p>
+              {failure.uncertain && (
+                <button className="text-button" onClick={onReload}>
+                  Reload saved result
+                </button>
+              )}
+            </div>
+          )}
+        </td>
+        <td data-label={`${provider ?? 'Listing'} status`}>
+          <span className={`badge ${listing.status === 'ACTIVE' ? 'badge-green' : 'badge-amber'}`}>
+            {statuses.find((status) => status.value === listing.status)?.label ?? listing.status}
+          </span>
+        </td>
+        {(['mrp', 'sellingPrice'] as const).map((field) => (
+          <td key={field} data-label={field === 'mrp' ? 'MRP' : 'Selling price'}>
+            <button
+              className="marketplace-value"
+              disabled={
+                verifyBeforeEditing ||
+                !!unresolved ||
+                pending ||
+                resuming ||
+                !!failure?.uncertain ||
+                !listing.observedAt
+              }
+              aria-label={`Edit ${field === 'mrp' ? 'MRP' : 'selling price'} for ${listing.sku}`}
+              onClick={() => onEdit({ listing, kind: 'price', field })}
+            >
+              <span>{listing[field] == null ? 'Not available' : money.format(listing[field])}</span>
+              <Icon name="edit" />
+            </button>
+          </td>
+        ))}
+        <td data-label="Shipping packages">
+          {listing.observedAt && listing.packageCount != null
+            ? listing.packageCount
+            : 'Unavailable'}
+        </td>
+        <td data-label="Stock by location">
+          <div className="marketplace-locations">
+            {listing.locations.length === 0 && (
+              <span>
+                {provider ?? 'The marketplace'} supplied no stock location for this listing.
+              </span>
+            )}
+            {listing.locations.map((location) => {
+              const stockVerified =
+                isKnownMarketplaceLocationStatus(location.status) && location.quantity !== null;
+              const policy = listing.stockPolicies.find((item) => item.locationId === location.id);
+              return (
+                <div key={location.id}>
+                  <div className="location-quantity">
                     <button
-                      className="text-button"
-                      disabled={viewer || pending || checking || resuming}
-                      aria-label={`Review changes for ${listing.sku} at ${location.id}`}
-                      onClick={() => void reviewResume(policy)}
+                      className="marketplace-value"
+                      disabled={
+                        verifyBeforeEditing ||
+                        !!unresolved ||
+                        pending ||
+                        resuming ||
+                        !!failure?.uncertain ||
+                        !listing.observedAt ||
+                        !stockVerified
+                      }
+                      aria-label={`Edit stock for ${listing.sku} at ${location.id}`}
+                      onClick={() => onEdit({ listing, kind: 'stock', locationId: location.id })}
                     >
-                      Review changes
+                      <strong>{location.quantity ?? 'Not available'}</strong>
+                      <Icon name="edit" />
                     </button>
-                  </>
-                ) : null}
+                    <span>
+                      {policy?.companyName ?? 'Not mapped to Tally'}
+                      {policy?.policy === 'limited' &&
+                        ` · ${formatRemainingSales(policy.remaining)}`}
+                    </span>
+                  </div>
+                  {location.id.length > 20 && listing.locations.length === 1 ? (
+                    <details className="location-id">
+                      <summary title={location.id}>
+                        {location.id.slice(0, 6)}…{location.id.slice(-6)} · {location.status}
+                      </summary>
+                      {location.id}
+                    </details>
+                  ) : (
+                    <small>
+                      {location.id} · {location.status}
+                    </small>
+                  )}
+                  {!stockVerified && (
+                    <small>
+                      Refresh listings to verify this pickup location before editing stock.
+                    </small>
+                  )}
+                  {policy?.billingOnly ? (
+                    <>
+                      <small>Billing only</small>
+                      <button
+                        className="text-button"
+                        disabled={viewer || pending || checking || resuming}
+                        aria-label={`Set up stock sync in Inventory for ${listing.sku} at ${location.id}`}
+                        onClick={(event) => void openStockSetup(policy, event.currentTarget)}
+                      >
+                        Set up stock sync in Inventory
+                      </button>
+                    </>
+                  ) : policy?.paused && policy.companyId ? (
+                    <ResumeSyncButton
+                      sku={listing.sku}
+                      location={location.id}
+                      disabled={viewer || pending || checking || resuming}
+                      onResume={() => void resume(policy)}
+                    />
+                  ) : (
+                    policy && (
+                      <small>
+                        Stockbridge ·{' '}
+                        {policy.automationStatus ??
+                          (policy.paused ? 'Paused' : 'Status unavailable')}
+                      </small>
+                    )
+                  )}
+                  {!policy?.billingOnly &&
+                  !policy?.proposalIssue &&
+                  policy?.paused &&
+                  policy.resumeQuantity != null &&
+                  policy.companyId ? (
+                    <>
+                      <small>Proposed stock on resume: {policy.resumeQuantity}</small>
+                      <button
+                        className="text-button"
+                        disabled={viewer || pending || checking || resuming}
+                        aria-label={`Review changes for ${listing.sku} at ${location.id}`}
+                        onClick={() => void reviewResume(policy)}
+                      >
+                        Review changes
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </td>
+        <td data-label="Settlement">
+          {brand && (
+            <>
+              <a className="text-button" href={brand.sellerHub} target="_blank" rel="noreferrer">
+                Open in {brand.name} ↗
+              </a>
+              <small className="marketplace-help">View settlement in Seller Hub</small>
+            </>
+          )}
+        </td>
+      </tr>
+      {listing.locations.map((location) => {
+        const policy = listing.stockPolicies.find((item) => item.locationId === location.id);
+        if (!policy?.proposalIssue || policy.billingOnly) return null;
+        return (
+          <tr key={location.id} className="listing-issue">
+            <td colSpan={7}>
+              <div role="status" className="review-warning">
+                <strong>
+                  {listing.sku} · {location.id} · Stock unverified
+                </strong>
+                <div>
+                  Last calculation could not verify stock. {policy.proposalIssue}{' '}
+                  {policy.paused
+                    ? 'Choose Resume sync to retry.'
+                    : 'Use Calculate in Inventory to retry.'}
+                </div>
               </div>
-            );
-          })}
-        </div>
-      </td>
-      <td data-label="Settlement">
-        {brand && (
-          <>
-            <a className="text-button" href={brand.sellerHub} target="_blank" rel="noreferrer">
-              Open in {brand.name} ↗
-            </a>
-            <small className="marketplace-help">View settlement in Seller Hub</small>
-          </>
-        )}
-      </td>
-    </tr>
+            </td>
+          </tr>
+        );
+      })}
+    </>
   );
 }

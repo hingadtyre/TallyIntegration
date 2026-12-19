@@ -16,6 +16,8 @@ export type IconName =
   | 'chevrons-up'
   | 'chevrons-down'
   | 'plus'
+  | 'warning'
+  | 'error'
   | 'check'
   | 'close'
   | 'arrow'
@@ -79,6 +81,15 @@ const iconPaths: Record<IconName, ReactNode> = {
   'chevrons-down': <path d="m6 6 6 6 6-6m-12 5 6 6 6-6" />,
   edit: <path d="m14.5 5.5 4 4M4 20l4.5-1 12-12-3.5-3.5-12 12L4 20Z" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  warning: (
+    <path d="M10.3 4.2a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18z M12 9v4m0 3v.5" />
+  ),
+  error: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9 9l6 6m0-6-6 6" />
+    </>
+  ),
   check: <path d="m5 12 4 4L19 6" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   arrow: <path d="M4 12h16m-6-6 6 6-6 6" />,
@@ -160,23 +171,31 @@ export function ResumeSyncButton({
   );
 }
 type CheckResultProps = {
+  indicator?: string;
   action: string;
   at?: string | null;
   failed?: boolean;
   format?: (value: string) => string;
 };
 
-export function CheckResult({ action, at, failed, format = time }: CheckResultProps) {
+export function CheckResult({ action, at, failed, indicator, format = time }: CheckResultProps) {
+  const receipt = at ? (
+    <>
+      {action} <time dateTime={at}>{format(at)}</time>
+    </>
+  ) : (
+    'No successful check yet.'
+  );
   return (
     <>
-      {at ? (
-        <>
-          {action} <time dateTime={at}>{format(at)}</time>
-        </>
+      {indicator ? <span className="check-receipt">{receipt}</span> : receipt}
+      {indicator ? (
+        <span className={'check-indicator ' + (failed ? 'is-warning' : at ? 'is-ok' : '')}>
+          {failed ? 'Latest check failed' : at ? indicator : 'Not checked'}
+        </span>
       ) : (
-        'No successful check yet.'
+        failed && <span className="text-amber">{at ? ' · ' : ' '}Latest check failed</span>
       )}
-      {failed && <span className="text-amber">{at ? ' · ' : ' '}Latest check failed</span>}
     </>
   );
 }
@@ -194,11 +213,13 @@ export function Modal({
   children,
   onClose,
   wide = false,
+  headingDetail,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  headingDetail?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -220,6 +241,7 @@ export function Modal({
     >
       <div className="modal-heading">
         <h2>{title}</h2>
+        {headingDetail}
         <button className="icon-button" aria-label="Close dialog" onClick={onClose}>
           <Icon name="close" />
         </button>
@@ -233,20 +255,16 @@ export function Stat({
   label,
   value,
   detail,
-  icon,
   selected,
   onSelect,
   disabled,
-  warm = false,
 }: {
   label: string;
   value: number;
   detail: string;
-  icon: IconName;
   selected: boolean;
   onSelect: () => void;
   disabled: boolean;
-  warm?: boolean;
 }) {
   return (
     <button
@@ -255,11 +273,8 @@ export function Stat({
       aria-pressed={selected}
       onClick={onSelect}
       disabled={disabled}
-      className={`stat-card ${warm ? 'stat-warm' : ''}`}
+      className="stat-card"
     >
-      <span className="stat-icon">
-        <Icon name={icon} />
-      </span>
       <span className="stat-label">{label}</span>
       <strong>{quantity(value)}</strong>
       <small>{detail}</small>

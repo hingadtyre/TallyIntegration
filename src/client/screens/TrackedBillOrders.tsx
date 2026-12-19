@@ -157,7 +157,7 @@ export function TrackedBillOrders({
         </h2>
         <div className="tracked-orders-refresh">
           <button
-            className="button secondary"
+            className="button primary"
             disabled={!refreshing && (locked || (!saved && loading))}
             aria-disabled={refreshing || undefined}
             onClick={() => void refresh('manual')}
@@ -189,15 +189,27 @@ export function TrackedBillOrders({
       </header>
       {check && (
         <div className="fulfilment-check">
-          <p role="status">
+          <p
+            role="status"
+            className={
+              !error && !check.complete && !missingCounts
+                ? 'check-pair'
+                : 'check-indicator ' + (!error && check.complete ? 'is-ok' : 'is-warning')
+            }
+          >
             <strong>
-              {error
-                ? 'Saved check · Current counts unknown'
-                : check.complete
-                  ? 'Fulfilment check · Complete'
-                  : missingCounts
-                    ? 'Fulfilment check · Incomplete'
-                    : 'Order counts complete · Bill checks incomplete'}
+              {error ? (
+                'Saved check · Current counts unknown'
+              ) : check.complete ? (
+                'Fulfilment check · Complete'
+              ) : missingCounts ? (
+                'Fulfilment check · Incomplete'
+              ) : (
+                <>
+                  <span className="check-indicator is-ok">Order counts complete</span>
+                  <span className="check-indicator is-warning">Bill checks incomplete</span>
+                </>
+              )}
             </strong>
           </p>
           {check.billingIssue && check.billingIssue !== error?.message && (
@@ -282,7 +294,7 @@ export function TrackedBillOrders({
           </select>
         </label>
         {custom && (
-          <>
+          <div className="order-date-range">
             <label className="field">
               <span>From date (India)</span>
               <input
@@ -315,29 +327,31 @@ export function TrackedBillOrders({
             >
               Apply dates
             </button>
-          </>
+          </div>
         )}
-        <label className="field">
-          <span>Search by bill or order number</span>
-          <input
-            type="search"
-            value={query}
-            onChange={(event) =>
-              changeView({
-                search: event.target.value,
-                ...(filter === 'actionable' &&
-                  !search &&
-                  event.target.value.trim() && { filter: 'all' }),
-              })
-            }
-            placeholder="Bill, invoice, order, order item or shipment"
-          />
-        </label>
-        {query && (
-          <button className="text-button" onClick={() => changeView({ search: '' })}>
-            Clear search
-          </button>
-        )}
+        <div className="billing-search">
+          <label className="field">
+            <span>Search by bill or order number</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) =>
+                changeView({
+                  search: event.target.value,
+                  ...(filter === 'actionable' &&
+                    !search &&
+                    event.target.value.trim() && { filter: 'all' }),
+                })
+              }
+              placeholder="Bill, invoice, order, order item or shipment"
+            />
+          </label>
+          {query && (
+            <button className="text-button" onClick={() => changeView({ search: '' })}>
+              Clear search
+            </button>
+          )}
+        </div>
       </div>
       {(refreshing || checking === 'automatic') && (
         <p role="status">Checking Flipkart orders and Tally bills…</p>
@@ -416,27 +430,41 @@ export function TrackedBillOrders({
             )}
           </>
         ) : (
-          <p role="status">
-            {error && !search
-              ? 'No saved order items in this view.'
-              : emptyResultMessage(
-                  filter,
-                  search,
-                  filter === 'all' && !search ? !!missingCounts : check?.complete === false,
-                )}
+          <div role="status" className="order-empty">
+            <strong>
+              {error && !search
+                ? 'No saved order items in this view.'
+                : emptyResultMessage(
+                    filter,
+                    search,
+                    filter === 'all' && !search ? !!missingCounts : check?.complete === false,
+                  )}
+            </strong>
+            {!error &&
+              check &&
+              !check.complete &&
+              !missingCounts &&
+              filter === 'actionable' &&
+              !search && (
+                <p>
+                  Some bills could not be checked. More orders may need attention after the next
+                  successful check.
+                </p>
+              )}
             {filter === 'actionable' && !search && (
-              <>
-                {' '}
-                <button className="text-button" onClick={() => changeView({ filter: 'waiting' })}>
+              <div>
+                <button
+                  className="button secondary"
+                  onClick={() => changeView({ filter: 'waiting' })}
+                >
                   View waiting orders
                 </button>
-                {' · '}
                 <button className="text-button" onClick={() => changeView({ filter: 'all' })}>
                   View all orders
                 </button>
-              </>
+              </div>
             )}
-          </p>
+          </div>
         ))}
       {!viewer &&
         search &&

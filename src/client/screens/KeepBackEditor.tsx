@@ -150,7 +150,9 @@ export function KeepBackEditor({
   return (
     <form className="keep-back-editor" onSubmit={save}>
       <div className="keep-back-field">
-        <label htmlFor={id}>Keep back from marketplaces</label>
+        <label className="stock-field-label" htmlFor={id}>
+          Keep back from marketplaces
+        </label>
         <div className="keep-back-input">
           <input
             id={id}
@@ -195,14 +197,20 @@ export function KeepBackEditor({
         )}
         {!editing && reservations ? (
           <>
-            <span>
-              {reservations.sources && !inputsChanged
-                ? 'Available using saved inputs'
-                : inputsChanged || reservationStatus
-                  ? 'Available at last check'
-                  : 'Available for marketplaces'}
-            </span>
             <div>
+              <span
+                className={
+                  !reservations.sources && !inputsChanged && !reservationStatus
+                    ? 'stock-field-label'
+                    : undefined
+                }
+              >
+                {reservations.sources && !inputsChanged
+                  ? 'Available using saved inputs'
+                  : inputsChanged || reservationStatus
+                    ? 'Available at last check'
+                    : 'Available for marketplaces'}
+              </span>
               <strong>
                 {formatQuantity(
                   availableForMarketplaces(
@@ -213,6 +221,8 @@ export function KeepBackEditor({
                 )}{' '}
                 {reservations.unit || 'units'}
               </strong>
+            </div>
+            <div>
               <ReservationDetails balance={reservations} accounts={accounts} />
               {reservations.sources && reservations.calculatedAt ? (
                 <small>Calculated {formatDateTime(reservations.calculatedAt)}</small>
@@ -225,13 +235,17 @@ export function KeepBackEditor({
           </>
         ) : !editing && needsUnitReview ? null : (
           <>
-            <span>After keep-back</span>
             <div>
+              <span>After keep-back</span>
               <strong>
                 {afterKeepBack === null ? '-' : `${formatQuantity(afterKeepBack)} ${unit}`}
               </strong>
-              {!editing && <small>{reservationStatus || 'Reservation check needed'}</small>}
             </div>
+            {!editing && (
+              <div>
+                <small>{reservationStatus || 'Reservation check needed'}</small>
+              </div>
+            )}
           </>
         )}
       </div>

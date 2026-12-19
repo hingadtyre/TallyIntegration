@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { render, screen, fireEvent, response, act } from '../../support/client-dom.js';
+import { render, screen, fireEvent, response, act, within } from '../../support/client-dom.js';
 import { App } from '../../../src/client/App.js';
 import { initialState } from '../../../src/server/seed.js';
 import type { Settings } from '../../../src/shared/contracts.js';
@@ -38,6 +38,15 @@ test('settings retain edits after rejection and show confirmed values after a su
     '3600',
   );
   const folder = screen.getByRole('textbox', { name: /Backup folder/ }) as HTMLInputElement;
+  for (const [value, expected] of [
+    ['300', '5 min'],
+    ['500', '8 min 20 sec'],
+    ['18000', '5 hr'],
+    ['3661', '1 hr 1 min 1 sec'],
+  ]) {
+    fireEvent.change(interval, { target: { value } });
+    assert.ok(within(interval.closest('label')!).getByText(expected));
+  }
   fireEvent.change(interval, { target: { value: '45' } });
   fireEvent.change(folder, { target: { value: 'new-backups' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));

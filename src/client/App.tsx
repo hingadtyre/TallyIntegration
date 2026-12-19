@@ -139,7 +139,10 @@ export function App() {
       void workspace.refreshSnapshot();
   }
   const dashboard = (
-    <div className={`app-shell ${sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'}`}>
+    <div
+      data-screen={screen}
+      className={`app-shell ${sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'}`}
+    >
       <aside
         className="sidebar"
         id="workspace-sidebar"

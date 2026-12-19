@@ -87,3 +87,99 @@
   height: 72vh;
   margin-bottom: 8px;
 }
+
+.quotation-profile {
+  max-width: 1080px;
+}
+.quotation-profile .section-intro {
+  margin: 0;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--line);
+}
+.quotation-profile .quote-fields {
+  margin: 0;
+  padding: 20px 24px;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  grid-template-areas: 'name phone' 'address email' 'address gstin' 'terms logo';
+  gap: 16px 20px;
+}
+.quotation-profile .field {
+  min-width: 0;
+}
+.profile-name {
+  grid-area: name;
+}
+.profile-phone {
+  grid-area: phone;
+}
+.profile-email {
+  grid-area: email;
+}
+.profile-gstin {
+  grid-area: gstin;
+}
+.profile-terms {
+  grid-area: terms;
+}
+.profile-logo {
+  grid-area: logo;
+}
+.profile-logo input[type='file'] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.profile-logo input::file-selector-button {
+  margin-inline-end: 12px;
+  padding: 8px 12px;
+  min-height: 40px;
+  border: 1px solid #8ab8aa;
+  border-radius: 8px;
+  background: #f4faf7;
+  color: var(--teal);
+  font: inherit;
+  font-weight: 500;
+  cursor: inherit;
+}
+.profile-logo input:enabled:hover::file-selector-button {
+  border-color: var(--teal);
+  background: var(--teal-light);
+}
+.profile-logo input:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.profile-address {
+  grid-area: address;
+  align-self: stretch;
+}
+.quotation-profile .field textarea {
+  min-height: 104px;
+  flex: 1;
+}
+.quotation-profile .quote-actions {
+  margin: 0;
+  padding: 16px 24px;
+  border-top: 1px solid var(--line);
+}
+.quotation-profile .quote-actions small {
+  margin-right: auto;
+  font-size: 14px;
+}
+@media (max-width: 760px) {
+  .quotation-profile .quote-fields {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: none;
+    padding: 16px;
+  }
+  .quotation-profile .quote-fields .field {
+    grid-area: auto;
+  }
+  .quotation-profile .quote-actions,
+  .quotation-profile .section-intro {
+    padding: 16px;
+  }
+}

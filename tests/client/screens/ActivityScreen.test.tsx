@@ -95,3 +95,121 @@ test('a diagnostic failure is visible and switching back to business activity re
   assert.ok(screen.getByLabelText('Search activity'));
   assert.equal(screen.queryByRole('alert'), null);
 });
+
+test('Activity groups filtered events by local day and identifies levels without a separate column', () => {
+  const state = initialState('demo', 'unused');
+  state.activity = [
+    {
+      id: 'a',
+      at: new Date(2026, 11, 19, 10, 1).toISOString(),
+      level: 'info',
+      operation: 'marketplace-refresh',
+      message: 'Sample Retail: 217 listings refreshed from Flipkart.',
+    },
+    {
+      id: 'b',
+      at: new Date(2026, 11, 19, 0, 1).toISOString(),
+      level: 'warning',
+      operation: 'inventory-sync-blocked',
+      message:
+        '185/65R15: automatic stock update waiting. The mapped listing changed. Review the current value.',
+    },
+    {
+      id: 'c',
+      at: new Date(2026, 11, 18, 23, 59).toISOString(),
+      level: 'error',
+      operation: 'test.unknown-operation',
+      message: 'Original reason kept.',
+    },
+  ];
+  const { container } = render(<ActivityScreen state={state} companyId="demo-a" active />);
+  const dates = screen.getAllByRole('heading', { level: 2 });
+  assert.deepEqual(
+    dates.map((e) => e.textContent),
+    ['19 Dec 2026', '18 Dec 2026'],
+  );
+  assert.ok(screen.getByText('2 events'));
+  assert.ok(screen.getByText('1 event'));
+  assert.deepEqual(
+    Array.from(container.querySelectorAll('time'), (e) => e.dateTime),
+    state.activity.map((e) => e.at),
+  );
+  for (const label of ['Information', 'Warning', 'Error']) {
+    const icon = screen.getByRole('img', { name: label });
+    assert.ok(icon.closest('summary'));
+    assert.equal(icon.title, label);
+  }
+  assert.ok(screen.getByText('Test unknown operation'));
+  assert.ok(screen.getByText('Original reason kept.'));
+  assert.ok(screen.getByText('217 listings from Sample Retail'));
+  assert.ok(screen.getByText('185/65R15'));
+  fireEvent.change(screen.getByLabelText('Activity level'), { target: { value: 'warning' } });
+  assert.equal(screen.queryByText('18 Dec 2026'), null);
+  assert.equal(screen.queryByText('2 events'), null);
+  assert.ok(screen.getByText('1 event'));
+  assert.ok(screen.getByText('Stock update waiting'));
+});
+
+test('stock confirmation keeps the full historical destination searchable and expandable', () => {
+  const state = initialState('demo', 'unused');
+  const message =
+    'Flipkart - Sample Retail - 215/60R16_1_1 - LOC98765432101234542: confirmed current stock 15; no write needed.';
+  state.activity = [
+    {
+      id: 'confirmation',
+      at: '2026-12-19T12:34:00Z',
+      operation: 'inventory-confirmed',
+      message,
+      level: 'info',
+    },
+  ];
+  render(<ActivityScreen state={state} companyId="demo-a" active />);
+  const search = screen.getByLabelText('Search activity');
+  for (const value of [
+    'stock confirmed',
+    'inventory-confirmed',
+    '987654321012345',
+    'no write needed',
+    'No update needed',
+  ]) {
+    fireEvent.change(search, { target: { value } });
+    assert.ok(screen.getByText('Stock confirmed'));
+  }
+  const summary = screen.getByText('215/60R16_1_1').closest('summary')!;
+  assert.match(summary.textContent!, /15 in stock · No update needed/);
+  assert.match(summary.textContent!, /Sample Retail · LOC…42/);
+  const details = summary.closest('details')!;
+  assert.equal(details.open, false);
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  assert.ok(screen.getByText(message));
+  fireEvent.click(summary);
+  assert.equal(details.open, false);
+});
+
+test('an unfamiliar destination or partial Tally read keeps its original wording', () => {
+  const state = initialState('demo', 'unused');
+  const ambiguous =
+    'Flipkart - Seller - West - SKU - Pickup: confirmed current stock 12; no write needed.';
+  const partial = 'Refreshed stock for 1 company. Stock read failed for Sample.';
+  state.activity = [
+    {
+      id: 'a',
+      at: '2026-12-19T12:35:00Z',
+      operation: 'inventory-confirmed',
+      message: ambiguous,
+      level: 'info',
+    },
+    {
+      id: 'b',
+      at: '2026-12-19T12:34:00Z',
+      operation: 'tally-refresh',
+      message: partial,
+      level: 'warning',
+    },
+  ];
+  render(<ActivityScreen state={state} companyId="demo-a" active />);
+  assert.ok(screen.getByText(ambiguous).closest('summary'));
+  assert.ok(screen.getByText(partial).closest('summary'));
+  assert.equal(screen.queryByText('Tally check failed'), null);
+});

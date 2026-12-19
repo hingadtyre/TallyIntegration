@@ -72,7 +72,7 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Register an application for your own seller use, then enter its Application ID and
           Application Secret under Marketplaces → Add account → Flipkart. Give each account a name.
           If Flipkart approval is pending, save credentials for later without verifying. After
-          approval, use Check connection on its account tile. Verify and save and Check connection
+          approval, use Check connection in its account row. Verify and save and Check connection
           both attempt a listing import after access is verified. Open listings shows the imported
           catalogue. No hosted Stockbridge authentication service is used. Sample mode does not
           accept credentials or contact Flipkart.

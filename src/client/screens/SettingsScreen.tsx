@@ -3,6 +3,19 @@ import type { Settings, Snapshot } from '../../shared/contracts.js';
 import type { Workspace } from '../useWorkspace.js';
 import { Icon } from '../components.js';
 
+function formatInterval(value: number | string) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86400) return '';
+  const durations = [
+    [Math.floor(seconds / 3600), 'hr'],
+    [Math.floor((seconds % 3600) / 60), 'min'],
+    [seconds % 60, 'sec'],
+  ] as const;
+  return durations
+    .filter(([count]) => count > 0)
+    .map(([count, unit]) => count + ' ' + unit)
+    .join(' ');
+}
 export function SettingsScreen({ state, workspace }: { state: Snapshot; workspace: Workspace }) {
   const [edits, setEdits] = useState<Partial<Record<keyof Settings, string>>>({});
   const settings = { ...state.settings, ...edits };
@@ -32,13 +45,12 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
       <div className="page-heading">
         <div>
           <h1>Settings</h1>
-          <p>These settings apply to every company in this workspace as soon as you save.</p>
+          <p>Saving applies these settings to every company in this workspace</p>
         </div>
       </div>
-      <form className="settings-layout" onSubmit={saveSettings}>
-        <section className="panel settings-panel">
+      <form className="settings-layout panel" onSubmit={saveSettings}>
+        <section className="settings-panel">
           <div className="section-intro">
-            <Icon name="connections" />
             <div>
               <h2>Tally connection</h2>
               <p>
@@ -60,12 +72,11 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
             <small>Keep Tally open with the required company loaded.</small>
           </label>
         </section>
-        <section className="panel settings-panel">
+        <section className="settings-panel">
           <div className="section-intro">
-            <Icon name="refresh" />
             <div>
               <h2>Refresh intervals</h2>
-              <p>Each interval starts when its previous check finishes.</p>
+              <p>Each interval begins after its previous check finishes.</p>
             </div>
           </div>
           <div className="setting-fields">
@@ -84,9 +95,12 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
                 />
                 <span>seconds</span>
               </div>
+              <span className="interval-readout" aria-live="polite">
+                {formatInterval(settings.tallySeconds)}
+              </span>
               <small>
-                Reads stock from companies open in Tally. With company sync on, balance changes can
-                update mapped listings.
+                Reads stock from open Tally companies. With sync on, balance changes can update
+                mapped listings.
               </small>
             </label>
             <label className="field">
@@ -104,9 +118,12 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
                 />
                 <span>seconds</span>
               </div>
+              <span className="interval-readout" aria-live="polite">
+                {formatInterval(settings.marketplaceSeconds)}
+              </span>
               <small>
-                Checks tracked orders against Tally bills. With starting stock confirmed, it also
-                updates the units reserved for unbilled sales.
+                Checks Tally bills and updates unbilled reservations once starting stock is
+                confirmed.
               </small>
             </label>
             <label className="field">
@@ -124,16 +141,17 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
                 />
                 <span>seconds</span>
               </div>
+              <span className="interval-readout" aria-live="polite">
+                {formatInterval(settings.catalogSeconds)}
+              </span>
               <small>
-                Refreshes prices, stock by pickup location, package counts and product links from
-                connected seller catalogues.
+                Refreshes prices, stock by pickup location, package counts and product links.
               </small>
             </label>
           </div>
         </section>
-        <section className="panel settings-panel">
+        <section className="settings-panel backup-section">
           <div className="section-intro">
-            <Icon name="box" />
             <div>
               <h2>Backups</h2>
               <p>Save a verified copy of the workspace database.</p>
@@ -160,7 +178,6 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
               disabled={state.viewer || !!busy}
               onClick={() => void backUpNow()}
             >
-              <Icon name="box" />
               {busy === 'Creating backup' ? 'Creating backup…' : 'Back up now'}
             </button>
             <small>
