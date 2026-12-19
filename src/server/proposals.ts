@@ -4,24 +4,25 @@ import {
   billingOnlyMapping,
   keepBackUnitIssue,
   type Listing,
+  type ListingStock,
   type Proposal,
   type Snapshot,
   type StockItem,
 } from '../shared/contracts.js';
 import { hasCurrentTallyObservation, InputError } from './validation.js';
 
-function tyreFloorEnabled(state: Snapshot, listing: Listing): boolean {
+function tyreFloorEnabled(state: ListingStock, listing: Listing): boolean {
   return listing.tyreFloor ?? state.mode === 'demo';
 }
 
-function ruleVersion(state: Snapshot, listing: Listing): string {
+function ruleVersion(state: ListingStock, listing: Listing): string {
   const base = tyreFloorEnabled(state, listing) ? 'flipkart-tyres-v1' : 'complete-packs-v1';
   return listing.tyreAdvertise100 ? base + '+advertise-100-v1' : base;
 }
 
 /** Explain a previously configured stock source that now needs the seller's attention. */
 export function stockMappingIssue(
-  state: Snapshot,
+  state: ListingStock,
   listing: Listing,
   missingPickup = false,
 ): string | undefined {
@@ -41,7 +42,7 @@ export function stockMappingIssue(
 }
 
 export function requireStockSource(
-  state: Snapshot,
+  state: ListingStock,
   listing: Listing,
   item = state.items.find((row) => row.id === listing.itemId),
   allowLastRead = false,
@@ -75,7 +76,11 @@ export function requireStockSource(
 }
 
 /** A failed stock read needs a checked calculation even when its saved balance is zero. */
-export function needsStockEvidence(state: Snapshot, listing: Listing, item?: StockItem): boolean {
+export function needsStockEvidence(
+  state: ListingStock,
+  listing: Listing,
+  item?: StockItem,
+): boolean {
   const source = requireStockSource(state, listing, item, true);
   const company = state.companies.find((entry) => entry.id === source.item.companyId);
   return (
@@ -86,7 +91,7 @@ export function needsStockEvidence(state: Snapshot, listing: Listing, item?: Sto
 }
 
 export function desiredStock(
-  state: Snapshot,
+  state: ListingStock,
   listing: Listing,
   policy: 'current' | 'manual-ceiling' = 'current',
   availableUnits?: number,
@@ -135,7 +140,7 @@ export function prepareProposal(
 }
 
 export function isStaleProposal(
-  state: Snapshot,
+  state: ListingStock,
   draft: Proposal,
   listing = state.listings.find((row) => row.id === draft.listingId),
   item = state.items.find((row) => row.id === listing?.itemId),

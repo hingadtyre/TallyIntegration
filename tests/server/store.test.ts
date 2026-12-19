@@ -2,6 +2,54 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { queryFile, storageFixture as fixture } from '../support/server-fixture.js';
 import type { StockSyncCoverage } from '../../src/shared/stock-coverage.js';
+import { readPublicationStock } from '../../src/server/inventory-publication.js';
+import { recordActivity } from '../../src/server/activity.js';
+import { writeSnapshot } from '../../src/server/storage/records.js';
+
+test('listing reads preserve every mapping and its source across companies without loading history', (t) => {
+  const f = fixture(t);
+  const store = f.open();
+  store.update((state) => {
+    state.listings[0].fallbackSyncQuantity = 0;
+    state.listings[1].syncPendingItemVersion = 0;
+    state.listings[2].orderSyncPending = 'sale';
+    recordActivity(state, 'test', 'Existing history');
+  });
+  const full = store.read();
+  const mapped = store.readMappedStock();
+  const ids = new Set(full.listings.map((row) => row.itemId));
+  assert.ok(full.items.some((item) => !ids.has(item.id)));
+  assert.ok(full.listings.some((row) => row.paused && row.itemId));
+  assert.equal('activity' in mapped, false);
+  assert.deepEqual(
+    { ...mapped, activity: full.activity, publishingEnabled: false },
+    {
+      ...full,
+      items: full.items.filter((item) => ids.has(item.id)),
+    },
+  );
+  queryFile(f.file, (database) => {
+    // @ts-expect-error A partial read must fail both compilation and runtime validation.
+    assert.throws(() => writeSnapshot(database, mapped), /Invalid stored state/);
+  });
+  assert.deepEqual(store.read(), full);
+
+  // Another connection can change the mapping between two checks.
+  const other = f.open();
+  other.update((state) => {
+    for (const row of state.listings) row.itemId = null;
+  });
+  assert.deepEqual(store.readMappedStock().items, []);
+  const retry = readPublicationStock(store, {
+    companyId: full.companies[0].id,
+    listingId: full.listings[0].id,
+    itemVersion: full.items[0].version,
+    listingVersion: full.listings[0].version,
+    fallbackRetry: 0,
+  });
+  assert.deepEqual(retry.items, full.items);
+  assert.deepEqual(store.read().activity, full.activity);
+});
 
 test('restart retains the last Tally stock failure while requiring fresh verification for every company', (t) => {
   const f = fixture(t);

@@ -35,7 +35,7 @@ import {
   writeMarketplace,
   type MarketplaceData,
 } from './storage/marketplace-records.js';
-import { readSnapshot, writeSnapshot } from './storage/records.js';
+import { readMappedStock, readSnapshot, writeSnapshot } from './storage/records.js';
 import {
   readInventoryReservationScope,
   readInventoryReservations,
@@ -132,9 +132,17 @@ export class Store {
   }
 
   read(): Snapshot {
+    return this.readTransaction(readSnapshot);
+  }
+
+  readMappedStock() {
+    return this.readTransaction(readMappedStock);
+  }
+
+  private readTransaction<T>(read: (database: DatabaseSync) => T): T {
     this.database.exec('BEGIN');
     try {
-      const state = readSnapshot(this.database);
+      const state = read(this.database);
       this.database.exec('COMMIT');
       return state;
     } catch (error) {
@@ -162,15 +170,7 @@ export class Store {
   }
 
   readMarketplace(): MarketplaceData {
-    this.database.exec('BEGIN');
-    try {
-      const market = readMarketplace(this.database);
-      this.database.exec('COMMIT');
-      return market;
-    } catch (error) {
-      this.database.exec('ROLLBACK');
-      throw error;
-    }
+    return this.readTransaction(readMarketplace);
   }
 
   recordConnectionCheck(accountId: string, checkedAt: string, failed: boolean): void {

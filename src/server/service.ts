@@ -1551,7 +1551,7 @@ export class InventoryService {
     zeroOnly: boolean,
   ): Promise<void> {
     if (!this.marketplaces) return;
-    const state = this.store.read();
+    const state = this.store.readMappedStock();
     const work = [];
     for (const listing of state.listings) {
       if (

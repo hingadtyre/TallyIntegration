@@ -12,11 +12,13 @@ import type {
   InventoryPublishRow,
   ItemReservations,
   Listing,
+  ListingStock,
   Snapshot,
 } from '../shared/contracts.js';
 import { checkAutomationDestination, indexAutomationCatalog } from './automation-preview.js';
 import {
   inventoryTarget,
+  readPublicationStock,
   WaitingForListingStock,
   type CalculatedReview,
   type InventoryIntent,
@@ -1128,7 +1130,7 @@ export class MarketplaceService {
     listing: Listing,
     destination: MarketplaceListing,
   ): CalculatedReview {
-    const sourceKey = (snapshot: Snapshot, row: Listing) => {
+    const sourceKey = (snapshot: ListingStock, row: Listing) => {
       const item = snapshot.items.find((entry) => entry.id === row.itemId);
       return JSON.stringify([
         snapshot.settings.tallyUrl,
@@ -1187,7 +1189,7 @@ export class MarketplaceService {
     verifyReview: (() => void) | undefined,
     recheckOtherPickups: boolean,
   ): Promise<InventoryPublishRow> {
-    const state = this.store.read();
+    const state = readPublicationStock(this.store, intent);
     const row = state.listings.find((entry) => entry.id === intent.listingId);
     const identity = { listingId: intent.listingId, sku: row?.sku ?? '' };
     try {
@@ -1239,7 +1241,7 @@ export class MarketplaceService {
         const result = await this.serial(row.accountId, async () => {
           verifySeller();
           const token = await this.verifiedToken(row.accountId);
-          const current = this.store.read();
+          const current = readPublicationStock(this.store, intent);
           if (intent.fallbackRetry !== undefined) {
             const desired = desiredStock(current, row, 'current', evidence?.available);
             if (desired === intent.fallbackRetry) {
@@ -1255,7 +1257,7 @@ export class MarketplaceService {
               verifyReview?.();
               verifySeller();
               evidence?.verify();
-              const verifyTarget = (latest: Snapshot) => {
+              const verifyTarget = (latest: ListingStock) => {
                 const { listing } = inventoryTarget(
                   latest,
                   intent,

@@ -1704,6 +1704,53 @@ test('reviewed Inventory publication sends only the captured destination, confir
   assert.equal(s.f.writes.length, 1);
 });
 
+test('automatic publication agrees with full reads and rechecks a pause during the listing read', async (t) => {
+  async function exercise(fullReads: boolean) {
+    const s = await mappedInventory(t, 'manual', {
+      physical: 10,
+      additionalStock: [{ externalId: 'spare', name: 'Spare', unit: 'pieces', physical: 7 }],
+    });
+    const store = s.f.store;
+    const reads = fullReads
+      ? t.mock.method(store, 'readMappedStock', () => store.read())
+      : t.mock.method(store, 'readMappedStock');
+    const history = store.read().activity;
+    s.service.automation(s.item.companyId, true);
+    await s.service.refresh();
+    assert.equal(s.f.writes.length, 0);
+    assert.ok(store.read().activity.some((event) => event.operation === 'inventory-confirmed'));
+    assert.ok(reads.mock.callCount() >= 2);
+    s.setPhysical(12);
+    await s.service.refresh();
+    s.setPhysical(14);
+    s.f.onNextRead(() => {
+      store.update((state) => {
+        const row = state.listings.find((entry) => entry.id === s.listing.id)!;
+        row.paused = true;
+        row.version++;
+      });
+    });
+    await s.service.refresh();
+    const saved = store.read();
+    const listing = saved.listings.find((row) => row.id === s.listing.id)!;
+    assert.equal(listing.paused, true);
+    assert.deepEqual(
+      s.f.writes.map((write) => write.quantity),
+      [6],
+    );
+    assert.equal(saved.items.find((item) => item.externalId === 'spare')?.physical, 7);
+    assert.deepEqual(saved.activity.slice(-history.length), history);
+    return {
+      calls: s.f.transportCalls,
+      writes: s.f.writes,
+      pending: listing.syncPendingItemVersion,
+      observed: listing.observed,
+      events: saved.activity.map((event) => event.operation),
+    };
+  }
+  assert.deepEqual(await exercise(false), await exercise(true));
+});
+
 test('automatic Inventory follows Tally and saved mappings across restart; it does not replenish a marketplace-only reduction', async (t) => {
   const s = await mappedInventory(t);
   s.service.automation(s.item.companyId, true);

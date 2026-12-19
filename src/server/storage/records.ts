@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { Snapshot } from '../../shared/contracts.js';
+import type { ListingStock, Snapshot } from '../../shared/contracts.js';
 import { schemaVersion } from './schema.js';
 import { validateSnapshot } from './validation.js';
 
@@ -36,6 +36,18 @@ export function markLegacyKeepBackForReview(state: Snapshot, version: number): v
 /** Reconstruct the API read model from explicit records. Store supplies a read
  * transaction so all these queries observe the same committed database state. */
 export function readSnapshot(database: DatabaseSync): Snapshot {
+  return readRecords(database, 'all');
+}
+
+/** Keep all mappings, including paused pickups and other sellers sharing an item.
+ * Exclude activity from the result entirely so even an untyped write fails validation. */
+export function readMappedStock(database: DatabaseSync): ListingStock {
+  const { mode, companies, items, accounts, listings, proposals, settings, connection } =
+    readRecords(database, 'mapped');
+  return { mode, companies, items, accounts, listings, proposals, settings, connection };
+}
+
+function readRecords(database: DatabaseSync, scope: 'all' | 'mapped'): Snapshot {
   const version = schemaVersion(database);
   const metadata = database.prepare('SELECT mode FROM app_metadata WHERE id = 1').get();
   const settings = database
@@ -75,7 +87,9 @@ export function readSnapshot(database: DatabaseSync): Snapshot {
       physical, observed_at AS observedAt, version, low_stock_threshold AS lowStockThreshold,
       ${version >= 12 ? 'keep_back_units' : '0'} AS keepBackUnits
       ${version >= 15 ? ', keep_back_previous_unit AS keepBackPreviousUnit' : ''}
-    FROM stock_items ORDER BY sort_order
+    FROM stock_items
+    ${scope === 'mapped' ? 'WHERE id IN (SELECT item_id FROM listings WHERE item_id IS NOT NULL)' : ''}
+    ORDER BY sort_order
   `,
     )
     .all();
@@ -148,19 +162,22 @@ export function readSnapshot(database: DatabaseSync): Snapshot {
       stale: row.stale === 1,
       resumeOnPublish: row.resumeOnPublish === 1 ? true : undefined,
     }));
-  const activity = database
-    .prepare(
-      `
+  const activity =
+    scope === 'mapped'
+      ? []
+      : database
+          .prepare(
+            `
     SELECT id, at, level, operation, message, company_id AS companyId, listing_id AS listingId
     FROM activity ORDER BY sort_order
   `,
-    )
-    .all()
-    .map((row) => ({
-      ...row,
-      companyId: row.companyId ?? undefined,
-      listingId: row.listingId ?? undefined,
-    }));
+          )
+          .all()
+          .map((row) => ({
+            ...row,
+            companyId: row.companyId ?? undefined,
+            listingId: row.listingId ?? undefined,
+          }));
   const state = validateSnapshot(
     {
       mode: metadata?.mode,

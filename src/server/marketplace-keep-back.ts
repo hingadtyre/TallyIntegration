@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { completePacks } from '../domain/stock-policy.js';
-import type { Snapshot } from '../shared/contracts.js';
+import type { ListingStock } from '../shared/contracts.js';
 import { keepBackUnitIssue } from '../shared/contracts.js';
 import type {
   MarketplaceKeepBackReview,
@@ -14,7 +14,7 @@ export type CheckedAvailability = (
   itemId: string,
 ) => Promise<{ physical: number; reservedUnits: number; available: number; verify: () => void }>;
 
-export function keepBackSource(state: Snapshot, listing: MarketplaceListing, location: string) {
+export function keepBackSource(state: ListingStock, listing: MarketplaceListing, location: string) {
   const mappings = state.listings.filter(
     (row) =>
       row.accountId === listing.accountId && row.sku === listing.sku && row.location === location,
@@ -49,7 +49,7 @@ export function keepBackSource(state: Snapshot, listing: MarketplaceListing, loc
 }
 
 export async function checkManualKeepBack(
-  state: Snapshot,
+  state: ListingStock,
   listing: MarketplaceListing,
   location: string,
   availableStock?: CheckedAvailability,

@@ -1,5 +1,6 @@
 import { marketplaceEditLimits } from '../shared/marketplace-contracts.js';
-import type { Listing, Proposal, Snapshot } from '../shared/contracts.js';
+import type { Listing, ListingStock, Proposal, Snapshot } from '../shared/contracts.js';
+import type { Store } from './store.js';
 import type { MarketplaceApplyInput, MarketplaceListing } from '../shared/marketplace-contracts.js';
 import { desiredStock, isStaleProposal, requireStockSource } from './proposals.js';
 import { InputError } from './validation.js';
@@ -20,7 +21,7 @@ export interface CalculatedReview extends Pick<
   'syncPendingItemVersion' | 'orderSyncPending'
 > {
   observed: number | null;
-  verify: (state: Snapshot, listing: Listing, marketplace: MarketplaceListing) => void;
+  verify: (state: ListingStock, listing: Listing, marketplace: MarketplaceListing) => void;
 }
 
 /** The review belongs to this server session. The saved proposal supplies the quantity. */
@@ -48,8 +49,18 @@ export interface InventoryIntent {
   };
 }
 
+/** Always re-read at each check. A fallback retry can still refer to a previously mapped item. */
+export function readPublicationStock(store: Store, intent: InventoryIntent): ListingStock {
+  return intent.draft ||
+    intent.trial ||
+    intent.calculatedReview ||
+    intent.fallbackRetry !== undefined
+    ? store.read()
+    : store.readMappedStock();
+}
+
 export function inventoryTarget(
-  state: Snapshot,
+  state: ListingStock,
   intent: InventoryIntent,
   marketplace: MarketplaceListing,
   availableUnits?: number,

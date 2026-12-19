@@ -34,6 +34,7 @@ import { InputError, requireText, requireWholeNumber } from './validation.js';
 import {
   activateInventoryIntent,
   inventoryTarget,
+  readPublicationStock,
   type InventoryIntent,
 } from './inventory-publication.js';
 
@@ -507,7 +508,7 @@ export class MarketplacePublication {
     if (intent) {
       if (edit.kind !== 'stock') throw new InputError('Choose a stock update for Inventory.', 409);
       const verifyTarget = (current: MarketplaceListing) => {
-        const state = this.store.read();
+        const state = readPublicationStock(this.store, intent);
         // One detail read covers every pickup of this listing. Even a paused pickup
         // can supply an unbilled sale counted in another pickup's available stock.
         for (const mapping of state.listings) {

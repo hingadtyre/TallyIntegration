@@ -6,7 +6,7 @@ export function isRecentObservation(observedAt: string, maximumAge: number): boo
 }
 
 export function hasCurrentTallyObservation(
-  state: Snapshot,
+  state: Pick<Snapshot, 'mode' | 'connection' | 'settings'>,
   company: Company | undefined,
   observedAt: string | null,
 ): boolean {
