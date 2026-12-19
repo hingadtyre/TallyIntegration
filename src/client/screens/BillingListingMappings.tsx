@@ -33,7 +33,7 @@ function listingGroups(tracked: PendingListingGroup[], report: BillingReport | n
     });
   }
   for (const row of report?.rows ?? []) {
-    if (row.status !== 'unmapped') continue;
+    if (row.status !== 'unmapped' || row.verifiedCancellation) continue;
     const key = destinationKey(row);
     const group = groups.get(key);
     if (!group) {
@@ -359,9 +359,13 @@ export function BillingListingMappings({
                 {result.rows.map((row) => (
                   <li key={row.orderItemId}>
                     <strong>
-                      {row.orderItemId} · {resultLabels[row.status]}
+                      {row.orderItemId} ·{' '}
+                      {row.status === 'reserved' && row.remainingBaseUnits === 0
+                        ? 'No outstanding reservation'
+                        : resultLabels[row.status]}
                     </strong>
-                    {row.baseUnits !== null && ` · ${formatUnits(row.baseUnits, 'Tally')}`}
+                    {row.baseUnits !== null &&
+                      ` · ${formatUnits(row.status === 'reserved' ? (row.remainingBaseUnits ?? row.baseUnits) : row.baseUnits, 'Tally')}`}
                     {row.bill && (
                       <p>
                         Tally bill {row.bill.number} · {formatIndiaDay(row.bill.date)}
@@ -398,14 +402,16 @@ export function BillingListingMappings({
 }
 
 function checkSummary(rows: PendingOrderResult[]) {
-  const awaiting = rows.filter((row) => row.status === 'reserved');
+  const awaiting = rows.filter((row) => row.status === 'reserved' && row.remainingBaseUnits !== 0);
   const count = (status: PendingOrderResult['status']) =>
     rows.filter((row) => row.status === status).length;
   const reserved = awaiting.every((row) => row.baseUnits !== null)
-    ? awaiting.reduce((total, row) => total + row.baseUnits!, 0)
+    ? awaiting.reduce((total, row) => total + (row.remainingBaseUnits ?? row.baseUnits!), 0)
     : null;
   const review = count('review') + count('unmapped');
   const parts = [`${count('matched')} billed`, `${awaiting.length} awaiting a bill`];
+  const settled = count('reserved') - awaiting.length;
+  if (settled) parts.push(`${settled} with no outstanding reservation`);
   if (reserved === null) {
     parts.push('Reserved Tally units unknown');
   } else if (!review || reserved > 0) {

@@ -138,6 +138,7 @@ export default function QuotationsScreen({
       {home && page === 'profile' && (
         <QuotationProfileForm
           profile={home.profile}
+          onDirty={onDirty}
           onSave={saveProfile}
           onCancel={home.profileVersion ? () => setPage('home') : undefined}
         />

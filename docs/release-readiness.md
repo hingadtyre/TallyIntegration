@@ -8,6 +8,8 @@ This is the readiness checklist for the first customer delivery. The [approved a
 
 ## Hosted 0.2.0 customer acceptance
 
+The 19 December 2026 branch checks use simulated sellers and Tally for outage recovery, additional shipments, cancellations, company previews, bill matching and connector registration expiry. Customer rollout and live acceptance remain open. After rollout, complete a successful Tally stock, bill and seller check before relying on previously blocked items. Reconcile affected shared listings against current orders, including earlier split shipments. The upgrade preserves invalidations and does not replay old publications or reconstruct erased bill history.
+
 On 16 December 2026, the [connector recovery build](hosted-pilot.md#recover-or-remove-the-windows-connector) passed 920 project tests. The extracted package ran against a temporary hosted shop and a simulated Tally company. The same worker refreshed stock on the first scheduled check after a simulated hour of Tally downtime. Chrome showed the offline guidance and subsequent online status. Use the checksum of the connector ZIP packaged with the selected release.
 
 The Windows rehearsal built both task definitions and simulated a startup exit, an unresponsive worker, retry exhaustion, stop, repair and both uninstall choices. The wake filter matched a local Kernel-Power 507 event. Actual Task Scheduler registration, sign-in, sleep/resume and customer acceptance remain open. The hosted dashboard and download have not been rolled out. On the designated PC, update under the existing Windows account, verify sign-in and resume with Tally closed for ten minutes, then load the company and confirm a newer stock timestamp after the next scheduled check.

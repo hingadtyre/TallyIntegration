@@ -341,7 +341,7 @@ test('empty tracked orders share the horizontal inset of the status filter', asy
       busy={false}
     />,
   );
-  const message = await screen.findByText('No tracked order items in this date range.');
+  const message = await screen.findByText(/No orders need your action/);
   const filters = screen.getByLabelText('Order status').closest('.billing-filters')!;
   const filterStyle = window.getComputedStyle(filters);
   const messageStyle = window.getComputedStyle(message);
@@ -411,7 +411,7 @@ test('a failed check cannot announce zero orders, and expired or late retries ca
   });
   const view = render(<BillingResults {...props('first')} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Retry Express orders' }));
-  assert.ok(screen.getByText('No order items are available from the completed checks.'));
+  assert.ok(screen.getByText(/No seller action found in the completed checks/));
   assert.equal(screen.queryByText('No tracked order items in this date range.'), null);
   view.rerender(<BillingResults {...props('second')} />);
   await screen.findByText('Could not check second');
@@ -427,10 +427,12 @@ test('a failed check cannot announce zero orders, and expired or late retries ca
   assert.ok(screen.getByText('Could not check second'));
   fireEvent.click(screen.getByRole('button', { name: 'Retry Express orders' }));
   await screen.findByText(/The check expired/);
+  assert.ok(screen.getByText('Saved check · Current counts unknown'));
+  assert.equal(screen.queryByText('Fulfilment check · Complete'), null);
   assert.ok(screen.getByText('Unknown'));
   fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
   await screen.findByText('Fulfilment check · Complete');
-  assert.ok(screen.getByText('No tracked order items in this date range.'));
+  assert.ok(screen.getByText(/No orders need your action/));
 });
 
 test('all filters use the same seller history, including older Smart orders, reviewed claims and verified cancellations', async (t) => {
@@ -895,7 +897,7 @@ test('tracked orders support finding and releasing the original bill after a can
   await waitFor(() => assert.equal(screen.getAllByRole('row').length, 2));
   assert.ok(screen.getByText('previous-link'));
   fireEvent.change(status, { target: { value: 'unresolved' } });
-  assert.ok(screen.getByText('previous-link'));
+  await screen.findByText('previous-link');
   fireEvent.change(status, { target: { value: 'billed' } });
   await waitFor(() => assert.ok(!screen.queryByText('previous-link')));
   fireEvent.change(status, { target: { value: 'all' } });
@@ -930,6 +932,53 @@ test('tracked orders support finding and releasing the original bill after a can
   const freshHistory = within(await screen.findByRole('table', { name: 'Tracked orders' }));
   await freshHistory.findByRole('button', { name: 'Find Tally bill' });
   assert.deepEqual([refreshes, saves, releases], [3, 1, 1]);
+});
+
+test('the preview keeps partial bills visible and excludes verified cancelled remainders from outstanding work', () => {
+  const split: BillingRow = {
+    ...item,
+    quantity: 2,
+    baseUnits: 4,
+    status: 'unmatched',
+    billedQuantity: 1,
+    remainingBaseUnits: 2,
+    candidates: [],
+    reason: 'One shipment needs a bill.',
+  };
+  const rows: BillingRow[] = [
+    split,
+    {
+      ...split,
+      orderItemId: 'second-cancelled',
+      remainingBaseUnits: 0,
+      reason: 'The other shipment was cancelled.',
+    },
+    {
+      ...item,
+      orderItemId: 'cancelled',
+      status: 'unmapped',
+      baseUnits: null,
+      verifiedCancellation: true,
+      candidates: [],
+    },
+  ];
+  render(
+    <BillingResults
+      report={{ ...report, rows }}
+      confirmed={false}
+      busy={false}
+      onMatch={assert.fail}
+      onUnmatch={assert.fail}
+    />,
+  );
+  assert.equal(screen.getAllByText('Partially billed').length, 2);
+  assert.ok(screen.getByText('Cancelled before dispatch'));
+  assert.ok(screen.getByText('0 matched · 1 unresolved · 2 with no outstanding units'));
+  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
+  assert.equal(screen.getAllByText('Partially billed').length, 1);
+  assert.ok(screen.getByText(split.orderItemId));
+  assert.equal(screen.queryByText('second-cancelled'), null);
+  assert.equal(screen.queryByText('cancelled'), null);
 });
 
 test('the preview shows the listing and Tally quantities in their own units', () => {
@@ -1399,7 +1448,9 @@ test('saving a billing-only date immediately checks all fulfilment types without
   assert.equal(previewReads, 0);
   assert.equal(screen.queryByRole('table', { name: 'Order and bill matches' }), null);
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
-  assert.ok(within(screen.getByRole('table', { name: 'Tracked orders' })).getByText('INV-4'));
+  assert.ok(
+    within(await screen.findByRole('table', { name: 'Tracked orders' })).getByText('INV-4'),
+  );
   assert.deepEqual(groupReads, [scope]);
 });
 
@@ -1452,6 +1503,12 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
         target: { value: fromDate },
       });
       fireEvent.click(screen.getByRole('button', { name: 'Save billing start date' }));
+      const work = within(
+        await screen.findByRole('table', { name: 'Tracked orders' }, { timeout: 5000 }),
+      );
+      assert.equal(work.getAllByRole('row').length, 3);
+      assert.equal(work.queryByText('SAMPLE-INV-1'), null);
+      fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'all' } });
       const all = within(
         await screen.findByRole('table', { name: 'Tracked orders' }, { timeout: 5000 }),
       );
@@ -1467,11 +1524,12 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
       );
       assert.ok(matched.getByText('Automatic'));
       fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
-      await waitFor(() => assert.equal(all.getAllByRole('row').length, 2));
-      assert.ok(all.getByRole('row', { name: /SAMPLE-INV-1/ }));
+      const tracked = () => within(screen.getByRole('table', { name: 'Tracked orders' }));
+      await waitFor(() => assert.equal(tracked().getAllByRole('row').length, 2));
+      assert.ok(tracked().getByRole('row', { name: /SAMPLE-INV-1/ }));
       fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
-      await waitFor(() => assert.equal(all.getAllByRole('row').length, 3));
-      const archived = within(all.getByRole('row', { name: /SMART-ARCHIVED-LINE/ }));
+      await waitFor(() => assert.equal(tracked().getAllByRole('row').length, 3));
+      const archived = within(tracked().getByRole('row', { name: /SMART-ARCHIVED-LINE/ }));
       fireEvent.click(archived.getByRole('button', { name: 'Map listing' }));
       const dialog = within(await screen.findByRole('dialog'));
       const picker = dialog.getByRole('combobox', { name: 'Tally stock item' });
@@ -2036,6 +2094,22 @@ test('the order check distinguishes confirmed reservations while another order n
   fireEvent.click(check);
   await screen.findByText(
     '0 billed · 1 awaiting a bill · 2 Tally units in confirmed reservations · 1 needs review',
+  );
+  rows[0] = { ...rows[0], baseUnits: 4, billedQuantity: 1, remainingBaseUnits: 2 };
+  await waitFor(() => assert.equal(check.disabled, false));
+  fireEvent.click(check);
+  await waitFor(() => {
+    assert.equal(check.disabled, false);
+    assert.ok(screen.getByText(/2 Tally units in confirmed reservations/));
+    assert.match(
+      screen.getByText('pair · Reserved for this order').parentElement!.textContent!,
+      /2 Tally units/,
+    );
+  });
+  rows[0] = { ...rows[0], remainingBaseUnits: 0 };
+  fireEvent.click(check);
+  await screen.findByText(
+    '0 billed · 0 awaiting a bill · 1 with no outstanding reservation · 1 needs review',
   );
   rows[0] = { ...rows[0], status: 'matched', reason: 'Recorded in Tally.' };
   await waitFor(() => assert.equal(check.disabled, false));

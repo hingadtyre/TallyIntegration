@@ -52,7 +52,14 @@ function BillingPreview({
 }: Actions & { report: BillingReport; trackingFrom?: string; onOpenInventory?: () => void }) {
   const viewer = useViewer();
   const [filter, setFilter] = useState<'all' | 'unresolved' | 'billed'>('all');
-  const unresolved = report.rows.filter((row) => row.status !== 'matched');
+  const matched = report.rows.filter((row) => row.status === 'matched').length;
+  const unresolved = report.rows.filter(
+    (row) =>
+      row.status !== 'matched' &&
+      !row.verifiedCancellation &&
+      !(row.status === 'unmatched' && row.billedQuantity && row.remainingBaseUnits === 0),
+  );
+  const settled = report.rows.length - matched - unresolved.length;
   const rows = filter === 'unresolved' ? unresolved : report.rows;
   return (
     <>
@@ -95,7 +102,8 @@ function BillingPreview({
         <div className="billing-filters">
           {filter !== 'billed' && (
             <strong>
-              {report.rows.length - unresolved.length} matched · {unresolved.length} unresolved
+              {matched} matched · {unresolved.length} unresolved
+              {settled > 0 && ' · ' + settled + ' with no outstanding units'}
             </strong>
           )}
           <label className="field">
@@ -148,7 +156,11 @@ function BillingPreview({
                 </table>
               </div>
             ) : (
-              <p>All order items in this preview have a matched bill.</p>
+              <p>
+                {settled
+                  ? 'No unresolved order items in this preview.'
+                  : 'All order items in this preview have a matched bill.'}
+              </p>
             )}
           </>
         )}
@@ -203,7 +215,13 @@ function OrderRow({
         <small>{row.location}</small>
       </td>
       <td data-label="Tally bill">
-        <strong>{statusLabel[row.status]}</strong>
+        <strong>
+          {row.verifiedCancellation && !row.bill
+            ? 'Cancelled before dispatch'
+            : row.status === 'unmatched' && row.billedQuantity
+              ? 'Partially billed'
+              : statusLabel[row.status]}
+        </strong>
         {row.bill && (
           <small>
             Bill {row.bill.number} · {formatIndiaDay(row.bill.date)}

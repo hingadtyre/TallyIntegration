@@ -419,10 +419,10 @@ export class Store {
     return readInventoryReservationScope(this.database, companyId);
   }
 
-  readInventoryReservations() {
+  readInventoryReservations(itemIds?: string[]) {
     this.database.exec('BEGIN');
     try {
-      const history = readInventoryReservations(this.database);
+      const history = readInventoryReservations(this.database, itemIds);
       this.database.exec('COMMIT');
       return history;
     } catch (error) {

@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
 import { openAccess, provision, HostedCredentialProtector } from '../../src/hosted/access.js';
 import { HostedBridge } from '../../src/hosted/bridge.js';
+import { connectorProtocol, registrationEnded } from '../../src/shared/connector.js';
 import { startRuntime } from '../../src/server/runtime.js';
 import { TallyIdentityError } from '../../src/adapters/tally.js';
 import { Store } from '../../src/server/store.js';
@@ -221,6 +222,35 @@ test('only the authenticated dashboard and designated connector can reach a host
       });
     });
     const replacement = new HostedBridge(users);
+    const expiring = randomBytes(32).toString('hex');
+    let now = Date.now();
+    const clock = t.mock.method(Date, 'now', () => now);
+    replacement.register(expiring, 'Pending PC', [company]);
+    const pendingId = replacement.status().candidate!.id;
+    const poll = () =>
+      call(
+        '/connector/poll',
+        { 'content-type': 'application/json', authorization: 'Bearer ' + expiring },
+        JSON.stringify({ protocol: connectorProtocol }),
+      );
+    now += 15 * 60_000 - 1;
+    assert.equal((await poll()).status, 409);
+    assert.equal(replacement.status().candidate?.id, pendingId);
+    now++;
+    const ended = await poll();
+    assert.equal(ended.status, 401);
+    assert.equal(JSON.parse(ended.text).error, registrationEnded);
+    assert.equal(replacement.status().candidate, null);
+    const expired = await call(
+      '/api/hosted/activate',
+      headers,
+      JSON.stringify({ id: pendingId, companies: [company.externalId] }),
+    );
+    assert.equal(expired.status, 409);
+    assert.match(JSON.parse(expired.text).error, /expired.*Install\.cmd -Reconnect.*15 minutes/);
+    assert.doesNotThrow(() => replacement.authorized(token));
+    assert.equal(store.read().items[0].observedAt, at);
+    clock.mock.restore();
     replacement.register(randomBytes(32).toString('hex'), 'Replacement PC', [company]);
     const candidateId = replacement.status().candidate!.id;
     const activate = (companies: string[]) =>

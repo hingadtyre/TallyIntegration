@@ -134,13 +134,41 @@ function voucherMentions(bill: TallySalesBill, id: string) {
   );
 }
 
-export function refersTo(bill: TallySalesBill, order: FlipkartBillingOrder) {
+function orderReferences(order: FlipkartBillingOrder) {
   return [
     order.orderId,
     order.orderItemId,
     order.invoiceNumber,
     ...(order.shipments ?? []).map((part) => part.invoiceNumber),
-  ].some((id) => id && voucherMentions(bill, id));
+  ].filter((id): id is string => !!id);
+}
+
+export function refersTo(bill: TallySalesBill, order: FlipkartBillingOrder) {
+  return orderReferences(order).some((id) => voucherMentions(bill, id));
+}
+
+// A missing configured reference permits seller review, but another known sale's
+// identifier in a different voucher field still rules this candidate out. Shared
+// order/invoice references are handled separately by the existing line checks.
+function competingReferenceCheck(evidence: BillingEvidence) {
+  const known = new Set(evidence.orders.flatMap(orderReferences));
+  for (const { order } of evidence.knownOrders ?? [])
+    for (const id of orderReferences(order)) known.add(id);
+  const referenced = new Map<TallySalesBill, string[]>();
+  return (bill: TallySalesBill, order: FlipkartBillingOrder) => {
+    let ids = referenced.get(bill);
+    if (!ids) {
+      ids = [bill.reference.trim(), bill.number.trim()].filter((id) => known.has(id));
+      if (bill.narration) {
+        for (const id of known)
+          if (bill.narration.includes(id) && mentionsIdentifier(bill.narration, id)) ids.push(id);
+      }
+      referenced.set(bill, ids);
+    }
+    if (!ids.length) return false;
+    const own = orderReferences(order);
+    return ids.some((id) => !own.includes(id));
+  };
 }
 
 function sameOrderIdentity(left: FlipkartBillingOrder, right: FlipkartBillingOrder) {
@@ -250,6 +278,26 @@ export function shipmentOrder(
     ...part,
     stockShipmentId: part.shipmentId,
   };
+}
+
+export function canFindShipmentBill(
+  order: FlipkartBillingOrder,
+  shipments: BillingRow['shipments'],
+) {
+  return !!(
+    shipments &&
+    !order.stockIdentityConflict &&
+    validSplitQuantities(order) &&
+    order.shipments?.some((part) => {
+      const current = shipments.find((entry) => entry.shipmentId === part.shipmentId);
+      return (
+        current &&
+        !current.bill &&
+        !current.manualBillId &&
+        isBillEligible(shipmentOrder(order, part))
+      );
+    })
+  );
 }
 
 function failedInvoiceOrders(order: FlipkartBillingOrder) {
@@ -557,6 +605,7 @@ export function matchBills(
   // A shortened seller search can omit a sibling that still claims this voucher.
   // Reconcile those claims together, then report only the requested order items.
   const requestedOrders = new Map(evidence.orders.map((order) => [order.orderItemId, order]));
+  const referencesAnotherOrder = competingReferenceCheck(evidence);
   const retained = new Map(
     evidence.knownOrders
       ?.filter((entry) => entry.accountId === scope.accountId)
@@ -628,6 +677,7 @@ export function matchBills(
     }
     const row: BillingRow = {
       ...billingMarketplaceStatus(order),
+      ...(isVerifiedCancellation(order) && { verifiedCancellation: true }),
       orderItemId: order.orderItemId,
       orderId: order.orderId,
       listingId: order.listingId,
@@ -737,6 +787,7 @@ export function matchBills(
     links.set(order.orderItemId, choices);
     const signature = JSON.stringify([item.externalId, item.unit, units]);
     let competingVoucher = false;
+    let conflictingReference = false;
     let competingInvoice = false;
     let disputedExactReference = false;
     for (const bill of billsByStock.get(signature) ?? []) {
@@ -797,6 +848,11 @@ export function matchBills(
         if (refMatches) disputedExactReference = true;
         continue;
       }
+      if (referencesAnotherOrder(bill, order)) {
+        if (refMatches || prior?.billId === bill.externalId || refersTo(bill, order))
+          conflictingReference = true;
+        continue;
+      }
       const link: BillingLink = {
         ...scope,
         orderItemId: order.orderItemId,
@@ -846,6 +902,11 @@ export function matchBills(
       row.candidates = [];
       row.reason =
         'A voucher for this order has been confirmed for another order. Review the assignments.';
+    } else if (conflictingReference) {
+      row.status = 'review';
+      row.bill = null;
+      row.candidates = [];
+      row.reason = 'The voucher refers to another known order. Review its references in Tally.';
     } else if (disputedExactReference || (competingInvoice && !row.candidates.length)) {
       row.status = 'review';
       row.bill = null;
@@ -1115,11 +1176,7 @@ export function matchBills(
       if (related.some((bill) => !assignedBills.has(bill.externalId))) disputed = true;
       row.billedQuantity = billedQuantity;
       row.canFindBill =
-        !prior &&
-        progress.some(
-          (part) =>
-            !shipmentAssignments.some((link) => link.shipmentId === part.shipmentId) && !part.bill,
-        );
+        !prior && !row.unverifiedShipmentLinks?.length && canFindShipmentBill(order, progress);
       if (disputed || uncertainStatus) {
         row.status = 'review';
         row.reason =
@@ -1160,21 +1217,20 @@ export function matchBills(
           ...releaseDetails(link),
         }));
       if (order.shipments?.length) {
-        row.shipments = order.shipments.map(
-          ({ shipmentId, quantity, invoiceNumber, marketplaceStatus }) => {
-            const prior = shipmentAssignments.find(
-              (link) => link.companyId === scope.companyId && link.shipmentId === shipmentId,
-            );
-            return {
-              shipmentId,
-              quantity,
-              invoiceNumber,
-              marketplaceStatus,
-              bill: null,
-              ...(prior && releaseDetails(prior)),
-            };
-          },
-        );
+        row.shipments = order.shipments.map((part) => {
+          const { shipmentId, quantity, invoiceNumber } = part;
+          const prior = shipmentAssignments.find(
+            (link) => link.companyId === scope.companyId && link.shipmentId === shipmentId,
+          );
+          return {
+            shipmentId,
+            quantity,
+            invoiceNumber,
+            ...billingMarketplaceStatus(shipmentOrder(order, part)),
+            bill: null,
+            ...(prior && releaseDetails(prior)),
+          };
+        });
       }
       if (evidence.uncheckedVoucherOrders?.has(order.orderItemId)) continue;
       const prior = assigned.get(order.orderItemId);

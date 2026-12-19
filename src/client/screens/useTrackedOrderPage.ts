@@ -145,9 +145,10 @@ export function useTrackedOrderPage(
     };
   }, [companyId, accountId, filter, search, fromDay, toDay, page, key, generation, refresh]);
 
-  const error = refreshIssue ?? result?.error;
+  const current = result?.key === key ? result : undefined;
+  const error = refreshIssue ?? current?.error;
   return {
-    saved: error?.rejected ? undefined : result?.page,
+    saved: error?.rejected ? undefined : current?.page,
     loading: result?.key !== key || result?.generation !== generation,
     error,
     checking,

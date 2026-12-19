@@ -250,9 +250,10 @@ export function writeReservationInputs(
   }
 }
 
-/** Only the UI snapshot and database validation load the historical display records. */
+/** Dashboard reads may be scoped to just the listings on a marketplace page. */
 export function readInventoryReservations(
   database: DatabaseSync,
+  itemIds?: string[],
 ): Record<string, InventoryReservationCheck> {
   const companies = new Map<string, InventoryReservationCheck>();
   function company(id: string) {
@@ -270,15 +271,29 @@ export function readInventoryReservations(
     if (row.latest_failed === 1) check.latestWholeCheckFailed = true;
     if (row.issue !== null) check.error = String(row.issue);
   }
-  for (const row of database.prepare('SELECT * FROM inventory_reservation_items').iterate()) {
+  const rows = itemIds
+    ? database
+        .prepare(
+          'SELECT * FROM inventory_reservation_items WHERE item_id IN (SELECT value FROM json_each(?))',
+        )
+        .iterate(JSON.stringify(itemIds))
+    : database.prepare('SELECT * FROM inventory_reservation_items').iterate();
+  for (const row of rows) {
     const check = company(String(row.company_id));
     if (row.observation !== null)
       check.items[String(row.item_id)] = checkedObservation(JSON.parse(String(row.observation)));
     // A later failure of the entire company check supersedes an older item-specific reason.
     const newerCompanyIssue =
       check.error && check.attemptedAt && check.attemptedAt > String(row.attempted_at);
-    if (row.issue !== null && !newerCompanyIssue)
-      check.issues[String(row.item_id)] = String(row.issue);
+    if (row.issue !== null && !newerCompanyIssue) {
+      const id = String(row.item_id);
+      check.issues[id] = String(row.issue);
+      const observation = check.items[id];
+      // A newer failure can retain an older mixed observation. Only flag
+      // fallback when that calculation belongs to this particular attempt.
+      if (observation?.sources && observation.calculatedAt === row.attempted_at)
+        (check.usingSaved ??= {})[id] = true;
+    }
   }
   return Object.fromEntries(companies);
 }

@@ -143,6 +143,7 @@ type CheckedStock = {
   reservedUnits: number;
   available: number;
   fallback?: string;
+  oldestSavedAt?: string;
   verify: () => void;
 };
 type ReviewedOrder = { order: StockCoverageOrder; result: PendingOrderResult };
@@ -176,8 +177,10 @@ export type CompanyBillEvidence = {
   orders: ReconciledOrder[];
   verify: () => void;
 };
-type CheckMode = 'publish' | 'recovery' | 'preview' | 'review' | 'bills' | 'inventory' | 'setup';
-export type StockEvidencePurpose = 'publish' | 'preview' | 'calculate' | 'recovery';
+type CheckMode =
+  'publish' | 'recovery' | 'preview' | 'sync-preview' | 'review' | 'bills' | 'inventory' | 'setup';
+export type StockEvidencePurpose =
+  'publish' | 'preview' | 'sync-preview' | 'calculate' | 'recovery';
 type ReviewScope = { accountId: string; orderItemIds?: string[] | 'all'; verifyClaims?: true };
 
 function configuration(store: Store, companyId: string) {
@@ -587,6 +590,7 @@ export function mergeOrders(
   observed: FlipkartBillingOrder[],
   ctx: ReturnType<typeof configuration>,
   stockCheckedAt?: string,
+  savedInputs?: ReturnType<Store['readReservationInputs']>,
 ) {
   const changedItems = new Set<string>();
   const proposalListings = new Set<string>();
@@ -613,7 +617,18 @@ export function mergeOrders(
     if (prior?.firstStockObservedAt) current.firstStockObservedAt = prior.firstStockObservedAt;
     else if (!prior && stockCheckedAt) current.firstStockObservedAt = stockCheckedAt;
     // A one-shipment bill or return receipt covers only that original quantity.
-    const sameCoverage = prior && !includesPreviousShipment(current, prior);
+    const expanded = prior && includesPreviousShipment(current, prior);
+    const addedShipment =
+      prior &&
+      !current.stockIdentityConflict &&
+      current.shipments?.some((part) => {
+        if (isVerifiedCancellation(shipmentOrder(current, part))) return false;
+        if (expanded)
+          return part.shipmentId !== prior.stockShipmentId || isVerifiedCancellation(prior);
+        const old = prior.shipments?.find((other) => other.shipmentId === part.shipmentId);
+        return old && isVerifiedCancellation(shipmentOrder(prior, old));
+      });
+    const sameCoverage = prior && !expanded;
     const observedProof =
       (order.billingDeduction || order.billingShipmentDeductions) &&
       sameShipmentCoverage(current, order)
@@ -627,6 +642,39 @@ export function mergeOrders(
       current.billingDeduction = observedProof?.billingDeduction ?? prior?.billingDeduction;
     if (sameCoverage && prior.verifiedShipmentDeductions)
       current.verifiedShipmentDeductions = prior.verifiedShipmentDeductions;
+    if (expanded && prior?.verifiedDeduction && prior.stockShipmentId) {
+      // The former single-shipment proof covers only that exact child. Carry it
+      // into the split only after checking its original source and conversion.
+      const mapping = mappedSaleListing(ctx, accountId, current);
+      const item = mapping?.itemId && ctx.items.get(mapping.itemId);
+      // A newer successful check may have put the original units back on hold
+      // after the voucher disappeared. Its old proof cannot cover that hold.
+      if (
+        item &&
+        mapping.packSize &&
+        validSplitQuantities(current) &&
+        !savedInputs?.[item.id]?.[accountId]?.orders?.[prior.orderItemId]
+      ) {
+        const oldToken = stockIdentityToken(
+          ctx,
+          accountId,
+          prior,
+          item,
+          prior.quantity * mapping.packSize,
+        );
+        const newToken = stockIdentityToken(
+          ctx,
+          accountId,
+          current,
+          item,
+          current.quantity * mapping.packSize,
+        );
+        if (newToken && oldToken === prior.verifiedDeduction.stockToken)
+          current.verifiedShipmentDeductions = [
+            { ...prior.verifiedDeduction, shipmentId: prior.stockShipmentId, stockToken: newToken },
+          ];
+      }
+    }
     const billingShipments =
       observedProof?.billingShipmentDeductions ??
       (sameCoverage ? prior.billingShipmentDeductions : undefined);
@@ -634,7 +682,12 @@ export function mergeOrders(
     if (observedProof?.billingDeduction) delete current.billingShipmentDeductions;
     else if (billingShipments) current.billingShipmentDeductions = billingShipments;
     if (prior?.stockSyncQueued) {
-      if (isVerifiedCancellation(prior) && lifecycleUnits(ctx, accountId, current) !== null)
+      // Additional or reopened shipments can need more stock under the same order-item ID.
+      if (
+        addedShipment ||
+        (isVerifiedCancellation(prior) &&
+          (isVerifiedSale(current) || lifecycleUnits(ctx, accountId, current) !== null))
+      )
         delete current.stockSyncQueued;
       else current.stockSyncQueued = true;
     }
@@ -649,9 +702,17 @@ export function mergeOrders(
     if (prior && !isVerifiedCancellation(prior) && isVerifiedCancellation(current)) {
       for (const id of affectedStockItems(ctx, accountId, current)) releasedItems.add(id);
     }
+    // A mixed sale and cancellation is marked uncertain at the order level.
+    // A cancelled child alone does not represent an additional sale.
+    const partialCancellation =
+      prior &&
+      isVerifiedSale(prior) &&
+      !addedShipment &&
+      current.shipments?.some((part) => isVerifiedCancellation(shipmentOrder(current, part)));
     if (
       (isVerifiedSale(current) && (!prior || !isVerifiedSale(prior))) ||
-      (lifecycleUnits(ctx, accountId, current) !== null &&
+      (!partialCancellation &&
+        lifecycleUnits(ctx, accountId, current) !== null &&
         (!prior || lifecycleUnits(ctx, accountId, prior) === null))
     ) {
       const listing = mappedSaleListing(ctx, accountId, current);
@@ -861,18 +922,14 @@ function saveOrderReceipts(
   store: Store,
   ctx: ReturnType<typeof configuration>,
   coverage: StockSyncCoverage,
-  accountId: string,
+  salesToQueue: StockSyncCoverage['orders'],
   changedItems: Set<string>,
   proposalListings: Set<string>,
   releasedItems: Set<string>,
-  reviewOnly: boolean,
 ) {
   const affected = new Set(releasedItems);
-  for (const entry of coverage.orders) {
-    const o = entry.order;
+  for (const { accountId, order: o } of salesToQueue) {
     if (
-      reviewOnly ||
-      entry.accountId !== accountId ||
       o.stockSyncQueued ||
       !(isVerifiedSale(o) || isVerifiedReturn(o) || lifecycleUnits(ctx, accountId, o) !== null)
     )
@@ -913,6 +970,7 @@ type ReconciledOrder = ReviewedOrder & {
   stockToken?: string;
   missingVerifiedBill?: boolean;
   changedBillAssignment?: boolean;
+  packageUnavailable?: boolean;
 };
 
 function physicalReturnToken(entry: ReconciledOrder) {
@@ -1369,6 +1427,18 @@ export function reconcileOrders(
         continue;
       }
       if (ctx.items.get(itemId)?.companyId !== ctx.company.id) continue;
+      if (
+        mapping?.packSource === 'packages' &&
+        !mapping.packageAvailable &&
+        mapping.packageCount === mapping.packSize
+      ) {
+        // A temporary catalogue outage prevents verification without disproving the
+        // confirmed conversion. A changed count or missing pickup was handled above.
+        entry.packageUnavailable = true;
+        result.status = 'review';
+        result.reason = 'Refresh the reported package count before checking the shared stock.';
+        continue;
+      }
       const returned = isVerifiedReturn(order);
       // A missing lifecycle fact can change whether these units are needed, but
       // cannot increase their verified maximum. Keep disputed deductions separate.
@@ -1615,6 +1685,7 @@ function markClaimConflict(
   delete entry.result.returnReceipt;
   delete entry.result.reviewHoldUnits;
   delete entry.missingVerifiedBill;
+  delete entry.packageUnavailable;
   if (entry.result.shipments) {
     entry.result.shipments = entry.result.shipments.map((part) => ({
       ...part,
@@ -1907,8 +1978,8 @@ export class StockAvailabilityService {
     batch?: object,
     purpose: StockEvidencePurpose = 'publish',
   ): Promise<CheckedStock> {
-    if (purpose === 'preview' || purpose === 'recovery') {
-      // Recovery still journals order evidence as before. Neither review changes the dashboard.
+    if (purpose === 'preview' || purpose === 'sync-preview' || purpose === 'recovery') {
+      // Recovery still journals order evidence. The previews are read-only.
       const check = await this.companyCheck(companyId, batch, purpose);
       return check.forItem(itemId);
     }
@@ -2297,9 +2368,13 @@ export class StockAvailabilityService {
     const issue = coverageIssue(coverage, ctx.signature, Date.parse(to));
     if (issue) throw hold(issue);
     if (mode === 'bills' && previewFrom && previewFrom < coverage.from) coverage.from = previewFrom;
-    const allowSaved = mode === 'publish' || mode === 'inventory';
-    const persistOrders = allowSaved || mode === 'review' || mode === 'recovery';
-    const savedInputs = allowSaved ? this.store.readReservationInputs(companyId) : {};
+    // The company review estimates the next sync, including its saved inputs.
+    // It must not journal the order scan or consume a pending sale.
+    const allowSaved = mode === 'publish' || mode === 'inventory' || mode === 'sync-preview';
+    const persistOrders =
+      mode === 'publish' || mode === 'inventory' || mode === 'review' || mode === 'recovery';
+    const savedInputs =
+      allowSaved || persistOrders ? this.store.readReservationInputs(companyId) : {};
     const orderIssues = new Map<string, string>();
     const ledgerIssues = new Map<string, string>();
     let tallyIssue: string | undefined;
@@ -2326,23 +2401,45 @@ export class StockAvailabilityService {
       accountId,
       orders: history.map(({ order }) => order),
     }));
+    const originalOrderCount = coverage.orders.length;
+    const queueSales = mode === 'publish' || mode === 'recovery';
     let boundOrders = false;
     for (const { accountId, history } of initialHistory) {
       if (!history.length) continue;
+      // A covered sale can reach Order matching first and disappear from the next
+      // stock search. Keep existing stock receipts authoritative for their own IDs.
+      const known = new Set(
+        coverage.orders
+          .filter((row) => row.accountId === accountId)
+          .map((row) => row.order.orderItemId),
+      );
+      const missing = history.filter(({ order }) => !known.has(order.orderItemId));
       const mappings = ctx.bindings.filter(
         (listing) =>
           listing.accountId === accountId &&
           !!listing.location &&
           !billingOnlyMapping(listing) &&
-          ctx.items.get(listing.itemId!)?.companyId === companyId &&
-          ((mode === 'setup' && listing.verified) || stockDestinationIssue(ctx, listing)),
+          ctx.items.get(listing.itemId!)?.companyId === companyId,
+      );
+      const recheck = mappings.filter(
+        (listing) => (mode === 'setup' && listing.verified) || stockDestinationIssue(ctx, listing),
       );
       if (
+        recheck.length &&
+        bindHistoricalStockOrders(coverage, ctx, accountId, history, recheck).size
+      )
+        boundOrders = true;
+      if (
+        mode !== 'bills' &&
+        missing.length &&
         mappings.length &&
-        bindHistoricalStockOrders(coverage, ctx, accountId, history, mappings).size
+        bindHistoricalStockOrders(coverage, ctx, accountId, missing, mappings).size
       )
         boundOrders = true;
     }
+    // Only newly bound orders are appended. Save them alongside each seller's
+    // results so a newer cancellation wins before queuing the first proposal.
+    const added = persistOrders ? coverage.orders.splice(originalOrderCount) : [];
     const requireInspectedInvoices =
       mode === 'bills' ||
       ctx.billing.links.some((link) => link.companyId === companyId && isInspectedBillLink(link));
@@ -2397,6 +2494,8 @@ export class StockAvailabilityService {
         expected = journalVersion(coverage);
       }
       for (const rule of rules) {
+        const archived = added.filter((entry) => entry.accountId === rule.accountId);
+        let readFailure: unknown;
         let orders: FlipkartBillingOrder[];
         if (demo) {
           const sampleAt = sampleOrderDate(rule, ctx.state.items, coverage.orders);
@@ -2429,28 +2528,50 @@ export class StockAvailabilityService {
               !requireInvoices && checkCompetingInvoices,
             );
           } catch (error) {
-            if (!allowSaved) throw error;
+            if (!allowSaved && !archived.length) throw error;
             orderIssues.set(rule.accountId, 'The Flipkart order read failed.');
-            continue;
+            if (!archived.length) continue;
+            readFailure = error;
+            orders = [];
           }
         }
         verify();
-        const merged = mergeOrders(coverage, rule.accountId, orders, ctx, to);
+        for (const entry of archived) {
+          entry.order.firstStockObservedAt ??= to;
+          coverage.orders.push(entry);
+        }
+        const merged = mergeOrders(coverage, rule.accountId, orders, ctx, to, savedInputs);
         coverage.orders = merged.orders;
         if (persistOrders) {
+          const sellerOrders = coverage.orders.filter(
+            (entry) => entry.accountId === rule.accountId,
+          );
+          if (archived.length) {
+            const first = new Set(archived.map(({ order }) => order.orderItemId));
+            for (const { accountId, order } of sellerOrders) {
+              if (!first.has(order.orderItemId)) continue;
+              for (const id of affectedStockItems(ctx, accountId, order))
+                merged.changedItems.add(id);
+              if (isVerifiedSale(order) || lifecycleUnits(ctx, accountId, order) !== null) {
+                const listing = mappedSaleListing(ctx, accountId, order);
+                if (listing?.itemId && ctx.items.get(listing.itemId)?.companyId === companyId)
+                  merged.proposalListings.add(listing.id);
+              }
+            }
+          }
           const queued = saveOrderReceipts(
             this.store,
             ctx,
             coverage,
-            rule.accountId,
+            queueSales ? sellerOrders : [],
             merged.changedItems,
             merged.proposalListings,
             merged.releasedItems,
-            mode !== 'publish' && mode !== 'recovery',
           );
           expected = journalVersion(coverage);
           if (queued) this.onPending?.(companyId, batch);
         }
+        if (!allowSaved && orderIssues.has(rule.accountId)) throw readFailure;
       }
       verify();
       // This watermark describes a complete order scan. Publication additionally
@@ -2831,7 +2952,62 @@ export class StockAvailabilityService {
                   throw hold(
                     'The previous bill assignment changed. Recheck the Tally deduction before using the saved reservation.',
                   );
+                if (
+                  saved.orders &&
+                  order.shipments &&
+                  !order.verifiedDeduction &&
+                  !order.sellableReturnToken
+                ) {
+                  // Rebuild only this order's contribution. A newly observed split
+                  // can have the same ID as a previously saved single shipment.
+                  const mapping = mappedSaleListing(ctx, accountId, order);
+                  const total = mappedUnits(order, mapping ?? undefined);
+                  if (
+                    mapping?.itemId !== item.id ||
+                    !mapping.packSize ||
+                    total === null ||
+                    !validSplitQuantities(order)
+                  )
+                    throw hold(
+                      'Verify the shipment quantities and Set of before using saved reservations.',
+                    );
+                  const token = stockIdentityToken(ctx, accountId, order, item, total);
+                  const billed = new Set(
+                    order.verifiedShipmentDeductions
+                      ?.filter((proof) => proof.stockToken === token)
+                      .map((proof) => proof.shipmentId),
+                  );
+                  let remaining = 0;
+                  for (const part of order.shipments) {
+                    if (
+                      billed.has(part.shipmentId) ||
+                      isVerifiedCancellation(shipmentOrder(order, part))
+                    )
+                      continue;
+                    remaining += part.quantity * mapping.packSize;
+                  }
+                  // A proof survives a voucher reversal for return reconciliation.
+                  // Never use it to undo a more recent hold while bills are offline.
+                  const previous = Object.hasOwn(saved.orders, id) ? saved.orders[id] : 0;
+                  units += billed.size ? Math.max(0, remaining - previous) : remaining - previous;
+                  continue;
+                }
                 if (saved.orders && Object.hasOwn(saved.orders, id)) {
+                  if (result.status === 'cancelled' && isVerifiedCancellation(order)) {
+                    units -= saved.orders[id];
+                    continue;
+                  }
+                  // A verified sale can supersede an earlier cancellation. Its
+                  // former zero reservation only applies while it stays cancelled.
+                  if (
+                    !saved.orders[id] &&
+                    !order.verifiedDeduction &&
+                    isVerifiedSale(order) &&
+                    result.status === 'reserved'
+                  ) {
+                    units += reservedOrderUnits(entry);
+                    continue;
+                  }
                   // The seller can report a new uncertainty about a previously cancelled
                   // order before the bill source recovers. Hold the newly exposed units.
                   if (result.reviewHoldUnits !== undefined)
@@ -2886,12 +3062,13 @@ export class StockAvailabilityService {
           } catch (error) {
             if (!(error instanceof InputError)) throw error;
             if (
-              !issue ||
+              (!issue && !entries.some((entry) => entry.packageUnavailable)) ||
               (saved &&
                 entries.some(
                   (entry) =>
                     entry.order.stockIdentityConflict ||
                     (entry.result.status === 'review' &&
+                      !entry.packageUnavailable &&
                       entry.result.reviewHoldUnits === undefined),
                 ))
             )
@@ -3047,11 +3224,10 @@ export class StockAvailabilityService {
             this.store,
             ctx,
             coverage,
-            accountId,
+            [],
             released,
             new Set(),
             released,
-            true,
           );
           this.recentScans.delete(companyId);
           if (queued) this.onPending?.(companyId);
@@ -3218,6 +3394,15 @@ export class StockAvailabilityService {
               evidence.item.keepBackUnits,
             ),
             ...(fallback && { fallback }),
+            ...(mode === 'sync-preview' &&
+              result.sources && {
+                oldestSavedAt: [
+                  ...(result.sources.tallyIssue ? [result.sources.tallyAt] : []),
+                  ...result.sources.sellers
+                    .filter((seller) => seller.issue)
+                    .map((seller) => seller.checkedAt),
+                ].sort()[0],
+              }),
             verify: () => {
               evidence.verify();
               if (result.sources) {

@@ -7,9 +7,13 @@ import type {
 import {
   billingMarketplaceStatus,
   hasUnverifiedCourierReturn,
+  isBillEligible,
+  isVerifiedCancellation,
   isVerifiedSale,
 } from '../shared/stock-coverage.js';
 import {
+  canFindShipmentBill,
+  competingInvoiceMessage,
   fingerprint,
   isInspectedBillLink,
   isWholeOrderBillEligible,
@@ -18,6 +22,7 @@ import {
   mappedUnits,
   shipmentOrder,
   storeReviewedBillLink,
+  usesInvoiceNumber,
   type BillingScope,
 } from './billing-matcher.js';
 import type { BillingService } from './billing-service.js';
@@ -40,8 +45,14 @@ const conflict = (message: string) => new InputError(message, 409);
 
 function trackedBillQuery(input: Record<string, unknown>): TrackedBillQuery {
   const { filter = 'all', search = '', page = 1 } = input;
-  if (filter !== 'all' && filter !== 'unresolved' && filter !== 'billed')
-    throw new InputError('Choose All, Unresolved or Billed.');
+  if (
+    filter !== 'all' &&
+    filter !== 'unresolved' &&
+    filter !== 'billed' &&
+    filter !== 'actionable' &&
+    filter !== 'waiting'
+  )
+    throw new InputError('Choose a valid order filter.');
   if (typeof search !== 'string') throw new InputError('Enter an order, shipment or bill number.');
   if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1)
     throw new InputError('Choose a valid page number.');
@@ -105,6 +116,7 @@ function trackedOrders(
     ...(expanded && { check: expanded.check }),
   };
   const failed = expanded?.failedGroups.get(scope.accountId);
+  const rule = ctx.rules.find((candidate) => candidate.accountId === scope.accountId);
   for (const { accountId, itemId, order, result, match } of evidence.orders) {
     if (
       accountId !== scope.accountId ||
@@ -148,6 +160,19 @@ function trackedOrders(
       ((itemId && expanded?.uncheckedItems.get(itemId)) ||
         (incompleteClaimCheck &&
           'Retry the incomplete fulfilment checks to verify the Tally bill and competing orders.'));
+    // The order search can succeed while its invoice lookup fails. Keep the
+    // prior reference for that review without hiding independently verified bills.
+    const invoiceCheckIncomplete =
+      expanded?.check.complete === false &&
+      result.status === 'review' &&
+      !order.stockIdentityConflict &&
+      (result.reason.endsWith(competingInvoiceMessage) ||
+        (((rule && usesInvoiceNumber(rule)) || orderLinks.some(isInspectedBillLink)) &&
+          ((order.invoiceLookup === 'failed' && isBillEligible(order)) ||
+            order.shipments?.some(
+              (part) =>
+                part.invoiceLookup === 'failed' && isBillEligible(shipmentOrder(order, part)),
+            ))));
     const stockGroup = groups?.size
       ? [...groups].every((group) => group === 'standard' || group === 'selfShip')
       : expanded?.stockOrders.has(order.orderItemId);
@@ -204,17 +229,23 @@ function trackedOrders(
     const reservedUnits = result.reviewHoldUnits ?? result.remainingBaseUnits ?? result.baseUnits;
     const canFindBill =
       checked &&
-      !expanded?.check.billingIssue &&
+      expanded?.check.complete !== false &&
+      !uncheckedClaim &&
+      !(itemId && expanded?.uncheckedItems.has(itemId)) &&
       !saved &&
       !match &&
       !unverifiedShipmentLinks.length &&
       knownQuantity &&
-      (isWholeOrderBillEligible(order) || !!shipments) &&
-      (!shipments || shipments.some((s) => !s.bill && !s.manualBillId));
+      (shipments ? canFindShipmentBill(order, shipments) : isWholeOrderBillEligible(order));
     history.orders.push({
       ...identity,
-      ...(order.stockIdentityConflict && { canReviewConflict: true }),
+      ...((!checked || uncheckedClaim || invoiceCheckIncomplete) && { billCheckIncomplete: true }),
+      ...(isVerifiedCancellation(order) && { verifiedCancellation: true }),
+      ...(checked &&
+        expanded?.check.complete !== false &&
+        order.stockIdentityConflict && { canReviewConflict: true }),
       ...(order.stockShipmentId && { shipmentId: order.stockShipmentId }),
+      ...(!order.shipments && order.invoiceNumber && { invoiceNumber: order.invoiceNumber }),
       ...(unverifiedShipmentLinks.length && { unverifiedShipmentLinks }),
       ...(shipments && {
         quantity: order.quantity,
@@ -267,7 +298,7 @@ function trackedOrders(
                 ? 'Check the listing ID and seller SKU for this order in the seller account, then refresh tracked orders.'
                 : result.status === 'unmapped' && !canMapOrderForBilling(order)
                   ? 'Verify the sale status and listing identity in the seller account before mapping this order.'
-                  : billingOnly
+                  : billingOnly && !hasShipmentBill
                     ? result.status === 'review'
                       ? 'Verify the sale, return or cancellation status for this order.'
                       : 'No verified Tally bill was found for this sale.'

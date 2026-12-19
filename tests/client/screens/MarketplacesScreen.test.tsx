@@ -22,6 +22,7 @@ import { MarketplacesScreen } from '../../../src/client/screens/MarketplacesScre
 import { ViewerContext } from '../../../src/client/viewer.js';
 import { App } from '../../../src/client/App.js';
 import { initialState } from '../../../src/server/seed.js';
+import { listingView } from '../../../src/server/marketplace-catalog.js';
 import { formatDateTime } from '../../../src/client/format.js';
 
 const account = (id = 'seller-a'): MarketplaceAccount => ({
@@ -263,11 +264,15 @@ test('a newer verified import clears a previous manual refresh failure', async (
 });
 
 test('a scheduled seller import updates the open catalogue and a later failure retains its time', async (t) => {
-  let saved = account();
+  let saved = { ...account(), catalogOwnershipVerified: true };
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     if (input === '/api/marketplaces') return response({ accounts: [saved] });
     assert.match(input, /^\/api\/marketplaces\/listings\?/);
-    return response({ ...page(), lastRefreshedAt: saved.lastRefreshedAt });
+    return response({
+      ...page(),
+      lastRefreshedAt: saved.lastRefreshedAt,
+      catalogOwnershipVerified: saved.catalogOwnershipVerified,
+    });
   });
   const view = () => (
     <MarketplacesScreen
@@ -294,10 +299,27 @@ test('a scheduled seller import updates the open catalogue and a later failure r
     stamp.closest('.check-time')!.textContent!,
     /Flipkart listings \(Main store\) · Last refreshed/,
   );
-  saved = { ...saved, lastRefreshFailed: true };
+  const editPrice = screen.getByRole<HTMLButtonElement>('button', { name: /Edit MRP/ });
+  const editStock = screen.getByRole<HTMLButtonElement>('button', {
+    name: /Edit stock .*warehouse-1/,
+  });
+  fireEvent.click(editPrice);
+  const apply = screen.getByRole<HTMLButtonElement>('button', { name: 'Apply' });
+  assert.equal(apply.disabled, false);
+  saved = { ...saved, lastRefreshFailed: true, catalogOwnershipVerified: false };
   rerender(view());
   await screen.findByText(/Latest check failed/);
   assert.equal(stamp.getAttribute('datetime'), saved.lastRefreshedAt);
+  assert.ok(editPrice.disabled && editStock.disabled && apply.disabled);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  saved = {
+    ...saved,
+    lastRefreshFailed: false,
+    catalogOwnershipVerified: true,
+    lastRefreshedAt: '2026-11-20T10:00:00Z',
+  };
+  rerender(view());
+  await waitFor(() => assert.ok(!editPrice.disabled && !editStock.disabled));
 });
 
 test('an open account tile picks up a connection check while its catalogue stays unchanged', async (t) => {
@@ -626,6 +648,48 @@ test('a mapped location stays paused while its calculated stock is prepared for 
     screen.getByRole('button', { name: 'Review changes for SKU-seller-a at warehouse-2' }),
   );
   await waitFor(() => assert.deepEqual(opened, { accountId: 'seller-a', review }));
+});
+
+test('a billing-only pickup opens stock setup in the correct Inventory company instead of retrying Resume', async (t) => {
+  const state = initialState('demo', 'unused');
+  const seller = account();
+  const item = listing();
+  const company = state.companies[1];
+  state.accounts.push({
+    id: seller.id,
+    name: seller.name,
+    marketplace: 'flipkart',
+    status: 'demo',
+  });
+  state.listings.push({
+    ...state.listings[0],
+    id: 'billing-pickup',
+    paused: true,
+    accountId: seller.id,
+    itemId: state.items.find((entry) => entry.companyId === company.id)!.id,
+    location: item.locations[0].id,
+    sku: item.sku,
+    skuMappingId: item.id,
+    packSource: 'manual',
+    packConfirmedAt: '2026-11-18T10:00:00Z',
+    sourceScope: null,
+    proposalIssue: 'Confirm stock source.',
+  });
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
+    assert.notEqual(init.method, 'POST');
+    if (url === '/api/state') return response(state);
+    return baseResponse(url, listingView(item, state));
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Marketplaces' }));
+  await openListings();
+  assert.ok(screen.getByText('Billing only'));
+  assert.equal(within(screen.getByRole('table')).queryByText(/Resume sync/i), null);
+  fireEvent.click(
+    screen.getByRole('button', { name: /Set up stock sync in Inventory.*warehouse-1/ }),
+  );
+  assert.ok(await screen.findByRole('button', { name: 'Set up stock sync' }));
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Tally company').value, company.id);
 });
 
 test('Marketplaces opens Inventory review for the saved resume at its own company and pickup location', async (t) => {

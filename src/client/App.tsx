@@ -99,7 +99,7 @@ export function App() {
     if (
       screen === 'quotations' &&
       unsavedQuotation &&
-      !window.confirm('Quotation edits are still saving. Leave the editor?')
+      !window.confirm('Leave Quotations and discard any unsaved changes?')
     )
       return false;
     const discardInventory = changingCompanyOrSeller && unsavedInventory;

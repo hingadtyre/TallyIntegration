@@ -199,6 +199,11 @@ export class Quotations {
       conflict();
     }
     if (action === 'issue') {
+      if (!quote.issued && quote.date !== quoteDate())
+        throw new InputError(
+          'The quotation date has changed. Go back to edit and preview the PDF again before issuing.',
+          409,
+        );
       if (
         typeof input.key !== 'string' ||
         !this.db

@@ -299,6 +299,7 @@ export class InventoryService {
       row.marketplaceListingId = listing.id;
       if (state.mode === 'live' && listing.productUrl) row.productUrl = listing.productUrl;
     }
+    state.inventoryReservations = this.store.readInventoryReservations();
     this.marketplaces?.describeAutomation(state, market, state.listings, catalog);
     const marketplaceAccounts = new Map(market.accounts.map((account) => [account.id, account]));
     for (const account of state.accounts) {
@@ -310,7 +311,6 @@ export class InventoryService {
         if (seller.connectionCheckFailed) account.connectionCheckFailed = true;
       }
     }
-    state.inventoryReservations = this.store.readInventoryReservations();
     for (const company of state.companies) {
       const coverage = this.store.readInventoryReservationScope(company.id);
       if (!coverage) continue;
@@ -630,19 +630,21 @@ export class InventoryService {
         physical: reservations.physical,
         reservedUnits: reservations.units,
         itemVersion: item.version,
+        ...(reservations.sources && { savedInputs: true }),
       };
     }
     const evidence = await this.marketplaces.availableStock(
       company.id,
       item.id,
       undefined,
-      'preview',
+      'sync-preview',
     );
     evidence.verify();
     return {
       physical: evidence.physical,
       reservedUnits: evidence.reservedUnits,
       itemVersion: evidence.itemVersion,
+      ...(evidence.fallback && { savedInputs: true, oldestSavedAt: evidence.oldestSavedAt }),
     };
   }
 

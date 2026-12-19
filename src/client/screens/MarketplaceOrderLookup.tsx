@@ -33,14 +33,26 @@ export function marketplaceStatusLabel(status?: string | null, held?: boolean) {
 
 export function BillingOrderStatus({
   order,
+  compact = false,
 }: {
   order: BillingMarketplaceStatus & { shipments?: ReadonlyArray<BillingMarketplaceStatus> };
+  compact?: boolean;
 }) {
   const mixed =
     !order.marketplaceStatus &&
     new Set(
       order.shipments?.flatMap((part) => (part.marketplaceStatus ? [part.marketplaceStatus] : [])),
     ).size > 1;
+  const verification = (
+    <>
+      {order.marketplaceStatus && order.statusVerifiedAt && (
+        <small>Last verified {indiaTimestamp(order.statusVerifiedAt)}</small>
+      )}
+      {order.courierReturnUnreported && (
+        <small>Courier-return status was missing from Flipkart’s shipment search.</small>
+      )}
+    </>
+  );
   return (
     <>
       <strong>
@@ -48,15 +60,18 @@ export function BillingOrderStatus({
           ? 'Statuses vary by shipment'
           : marketplaceStatusLabel(order.marketplaceStatus, order.marketplaceHold)}
       </strong>
-      {order.marketplaceStatus && order.statusVerifiedAt && (
-        <small>Last verified {indiaTimestamp(order.statusVerifiedAt)}</small>
-      )}
       {order.marketplaceReturnReported &&
         !['RETURNED', 'RETURN_REQUESTED'].includes(order.marketplaceStatus ?? '') && (
           <small>Flipkart reported a return for this item.</small>
         )}
-      {order.courierReturnUnreported && (
-        <small>Courier-return status was missing from Flipkart’s shipment search.</small>
+      {compact &&
+      (order.courierReturnUnreported || (order.marketplaceStatus && order.statusVerifiedAt)) ? (
+        <details className="billing-shipment-details">
+          <summary>Verification details</summary>
+          {verification}
+        </details>
+      ) : (
+        verification
       )}
     </>
   );

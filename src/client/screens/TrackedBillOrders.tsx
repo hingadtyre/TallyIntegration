@@ -62,6 +62,13 @@ function emptyResultMessage(filter: TrackedOrderView['filter'], search: string, 
     return partial
       ? 'No matches for this search in the completed checks.'
       : 'No order items match your search.';
+  if (filter === 'actionable')
+    return partial
+      ? 'No seller action found in the completed checks.'
+      : 'No orders need your action.';
+  if (filter === 'waiting') return 'No orders are waiting in this view.';
+  if (filter === 'billed' && partial)
+    return 'No bills verified in this view. Some checks are incomplete.';
   if (filter === 'all')
     return partial
       ? 'No order items are available from the completed checks.'
@@ -84,7 +91,7 @@ export function TrackedBillOrders({
   const { views } = scope;
   const [initial] = useState(() => views?.get(viewKey));
   const [view, setView] = useState<TrackedOrderView>(
-    initial?.view ?? { filter: 'all', search: '', page: 1 },
+    initial?.view ?? { filter: viewer ? 'all' : 'actionable', search: '', page: 1 },
   );
   const [reviewedOrder, setReviewedOrder] = useState('');
   const [custom, setCustom] = useState(!!view.fromDay);
@@ -106,6 +113,7 @@ export function TrackedBillOrders({
     ? undefined
     : (check?.lastCompleteAt ?? scope.lastCompleteAt);
   const missingCounts = check?.groups.some((group) => group.count === null);
+  const hasGroupIssue = missingCounts || check?.groups.some((group) => group.error);
   const verifiedSubtotal = check?.observedOrderCount;
   const checkedFrom = check?.from;
   const displayedFrom = checkedFrom ?? trackingFrom;
@@ -183,21 +191,20 @@ export function TrackedBillOrders({
         <div className="fulfilment-check">
           <p role="status">
             <strong>
-              {check.complete
-                ? 'Fulfilment check · Complete'
-                : missingCounts
-                  ? 'Fulfilment check · Incomplete'
-                  : 'Order counts complete · Bill checks incomplete'}
+              {error
+                ? 'Saved check · Current counts unknown'
+                : check.complete
+                  ? 'Fulfilment check · Complete'
+                  : missingCounts
+                    ? 'Fulfilment check · Incomplete'
+                    : 'Order counts complete · Bill checks incomplete'}
             </strong>
-            {!error && (
-              <>
-                {' '}
-                · Orders placed {formatIndiaDay(check.from)} through {indiaTimestamp(check.to)}
-              </>
-            )}
           </p>
-          {check.billingIssue && <p role="alert">{check.billingIssue}</p>}
-          {missingCounts &&
+          {check.billingIssue && check.billingIssue !== error?.message && (
+            <p role="alert">{check.billingIssue}</p>
+          )}
+          {!error &&
+            missingCounts &&
             (verifiedSubtotal !== undefined && check.groups.some(({ count }) => count !== null) ? (
               <p>
                 {verifiedSubtotal} order {verifiedSubtotal === 1 ? 'item' : 'items'} across the
@@ -206,31 +213,38 @@ export function TrackedBillOrders({
             ) : (
               <p>The current order total for this seller is unknown.</p>
             ))}
-          <dl aria-label="Order item counts by fulfilment type">
-            {check.groups.map(({ group, count, error: groupError }) => (
-              <div key={group}>
-                <dt>{fulfilmentLabels[group]}</dt>
-                <dd>{count ?? 'Unknown'}</dd>
-                {!error && (count === null || groupError) && (
-                  <dd>
-                    {groupError && <small>{groupError}</small>}
-                    <button
-                      type="button"
-                      className="text-button"
-                      disabled={locked || loading}
-                      onClick={() => void refresh(group, check.id)}
-                    >
-                      {checking === group
-                        ? 'Checking ' + fulfilmentLabels[group] + ' orders…'
-                        : 'Retry ' +
-                          fulfilmentLabels[group] +
-                          (count === null ? ' orders' : ' checks')}
-                    </button>
-                  </dd>
-                )}
-              </div>
-            ))}
-          </dl>
+          <details open={!!hasGroupIssue && !error}>
+            <summary>
+              Fulfilment details · {formatIndiaDay(check.from)} through {indiaTimestamp(check.to)}
+            </summary>
+            <dl aria-label="Order item counts by fulfilment type">
+              {check.groups.map(({ group, count, error: groupError }) => (
+                <div key={group}>
+                  <dt>{fulfilmentLabels[group]}</dt>
+                  <dd>{count ?? 'Unknown'}</dd>
+                  {!error && (count === null || groupError) && (
+                    <dd>
+                      {groupError && groupError !== check.billingIssue && (
+                        <small>{groupError}</small>
+                      )}
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={locked || loading}
+                        onClick={() => void refresh(group, check.id)}
+                      >
+                        {checking === group
+                          ? 'Checking ' + fulfilmentLabels[group] + ' orders…'
+                          : 'Retry ' +
+                            fulfilmentLabels[group] +
+                            (count === null ? ' orders' : ' checks')}
+                      </button>
+                    </dd>
+                  )}
+                </div>
+              ))}
+            </dl>
+          </details>
         </div>
       )}
       <div className="billing-filters">
@@ -242,6 +256,8 @@ export function TrackedBillOrders({
               changeView({ filter: event.target.value as TrackedOrderView['filter'] })
             }
           >
+            <option value="actionable">Needs action</option>
+            <option value="waiting">Waiting</option>
             <option value="all">All</option>
             <option value="unresolved">Unresolved</option>
             <option value="billed">Billed</option>
@@ -258,7 +274,9 @@ export function TrackedBillOrders({
             }}
           >
             <option value="default">
-              {search || filter === 'unresolved' ? 'All tracked dates' : 'Last 30 days'}
+              {search || (filter !== 'all' && filter !== 'billed')
+                ? 'All tracked dates'
+                : 'Last 30 days'}
             </option>
             <option value="custom">Custom range</option>
           </select>
@@ -304,8 +322,15 @@ export function TrackedBillOrders({
           <input
             type="search"
             value={query}
-            onChange={(event) => changeView({ search: event.target.value })}
-            placeholder="Bill number, order ID or order item ID"
+            onChange={(event) =>
+              changeView({
+                search: event.target.value,
+                ...(filter === 'actionable' &&
+                  !search &&
+                  event.target.value.trim() && { filter: 'all' }),
+              })
+            }
+            placeholder="Bill, invoice, order, order item or shipment"
           />
         </label>
         {query && (
@@ -334,8 +359,8 @@ export function TrackedBillOrders({
               {(check?.complete === false || savedCount > 0) && (
                 <>
                   {' '}
-                  on this page · {visibleOrders.length - savedCount} observed in this check ·{' '}
-                  {savedCount} saved from earlier checks
+                  · {visibleOrders.length - savedCount} observed on this page · {savedCount} saved
+                  from earlier checks
                 </>
               )}
             </p>
@@ -354,6 +379,8 @@ export function TrackedBillOrders({
                     <TrackedOrderRow
                       key={JSON.stringify([viewKey, scope.revision, order.orderItemId])}
                       order={order}
+                      search={search}
+                      billingIssue={check?.billingIssue}
                       match={matches.get(order.orderItemId)}
                       scope={scope}
                       locked={locked || loading || !!error}
@@ -397,6 +424,18 @@ export function TrackedBillOrders({
                   search,
                   filter === 'all' && !search ? !!missingCounts : check?.complete === false,
                 )}
+            {filter === 'actionable' && !search && (
+              <>
+                {' '}
+                <button className="text-button" onClick={() => changeView({ filter: 'waiting' })}>
+                  View waiting orders
+                </button>
+                {' · '}
+                <button className="text-button" onClick={() => changeView({ filter: 'all' })}>
+                  View all orders
+                </button>
+              </>
+            )}
           </p>
         ))}
       {!viewer &&
@@ -419,17 +458,34 @@ export function TrackedBillOrders({
 
 function TrackedOrderRow({
   order,
+  search,
+  billingIssue,
   match,
   scope,
   locked,
   onReviewSaved,
 }: {
   order: TrackedBillOrder;
+  search: string;
+  billingIssue?: string;
   match: BilledOrderItem | undefined;
   scope: TrackedBillScope;
   locked: boolean;
   onReviewSaved: () => void;
 }) {
+  const waiting =
+    !match && (order.billCheckIncomplete || (billingIssue && order.reason === billingIssue));
+  const partial =
+    (order.billedQuantity ?? 0) > 0 && (order.billedQuantity ?? 0) < (order.quantity ?? 0);
+  const label = match
+    ? 'Billed'
+    : order.verifiedCancellation
+      ? 'Cancelled before dispatch'
+      : waiting && !order.canReviewConflict && order.status !== 'unmapped'
+        ? 'Waiting for bill check'
+        : partial && (order.status === 'reserved' || order.status === 'unmatched')
+          ? 'Partially billed'
+          : statusLabel[order.status];
   return (
     <tr>
       <td>
@@ -439,21 +495,19 @@ function TrackedOrderRow({
           {order.sku} · {formatIndiaDay(order.orderDate)}
         </small>
         {order.fulfilment && <small>{fulfilmentLabels[order.fulfilment]}</small>}
+        {search && order.invoiceNumber?.toLowerCase().includes(search.toLowerCase()) && (
+          <small>Flipkart invoice {order.invoiceNumber}</small>
+        )}
+        {search && order.shipmentId?.toLowerCase().includes(search.toLowerCase()) && (
+          <small>Shipment {order.shipmentId}</small>
+        )}
       </td>
       <td data-label="Marketplace status">
-        <BillingOrderStatus order={order} />
+        <BillingOrderStatus order={order} compact={!order.savedOnly} />
         {order.savedOnly && <small>Saved order item · unseen in this check</small>}
       </td>
       <td data-label="Billing status">
-        <strong>
-          {match
-            ? 'Billed'
-            : (order.status === 'reserved' || order.status === 'unmatched') &&
-                order.billedQuantity &&
-                order.billedQuantity < (order.quantity ?? 0)
-              ? 'Partially billed'
-              : statusLabel[order.status]}
-        </strong>
+        <strong>{label}</strong>
         <BillingShipments
           order={order}
           disabled={locked}
@@ -467,19 +521,33 @@ function TrackedOrderRow({
             <small>{match.method === 'seller-confirmed' ? 'Seller-confirmed' : 'Automatic'}</small>
           </>
         )}
-        <small>{order.reason}</small>
+        {!match && order.reason !== billingIssue && <small>{order.reason}</small>}
+        {order.previousBills?.map((bill, index) => (
+          <small key={index}>
+            Previous bill {bill.number} · {formatIndiaDay(bill.date)}
+            {bill.shipmentId && ' · Shipment ' + bill.shipmentId}
+            {bill.verifiedAt && ' · Verified ' + indiaTimestamp(bill.verifiedAt)}
+            {' · Awaiting recheck'}
+          </small>
+        ))}
         {order.reserved && (
           <small>
             {order.reserved.quantity} {order.reserved.unit} reserved
           </small>
         )}
-        {!match && order.manualBillId && (
-          <small>
-            {order.manualBillNumber
-              ? 'Previously linked bill ' + order.manualBillNumber
-              : 'Previously linked Tally voucher ' + order.manualBillId}
-          </small>
-        )}
+        {!match &&
+          order.manualBillId &&
+          !order.previousBills?.some(
+            (bill) =>
+              !bill.shipmentId &&
+              (!order.manualBillNumber || bill.number === order.manualBillNumber),
+          ) && (
+            <small>
+              {order.manualBillNumber
+                ? 'Previously linked bill ' + order.manualBillNumber
+                : 'Previously linked bill · Number unavailable'}
+            </small>
+          )}
       </td>
       <td data-label="Action">
         {order.canReviewConflict && (
@@ -500,7 +568,9 @@ function TrackedOrderRow({
             Received back and sellable
           </button>
         )}
-        {order.status === 'unmapped' && scope.renderMapping?.(order, locked)}
+        {order.status === 'unmapped' &&
+          !order.verifiedCancellation &&
+          scope.renderMapping?.(order, locked)}
         {order.manualBillId && order.linkToken ? (
           <button className="text-button" disabled={locked} onClick={() => scope.onRelease(order)}>
             Release manual match

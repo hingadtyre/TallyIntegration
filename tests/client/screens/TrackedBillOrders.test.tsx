@@ -107,7 +107,7 @@ test('partial counts distinguish retained identities, verified statuses, reserve
   assert.ok(saved.getByText(/Saved order item/));
   assert.ok(saved.getByText('Bill check incomplete.'));
   assert.equal(saved.queryByText(/Last verified/), null);
-  assert.ok(screen.getByText(/1 observed in this check · 1 saved from earlier checks/));
+  assert.ok(screen.getByText(/1 observed on this page · 1 saved from earlier checks/));
   assert.ok(screen.getByText(/1 order item across the verified fulfilment types/));
   assert.ok(screen.getByText('Unknown'));
 });
@@ -306,7 +306,7 @@ test('a missing exact order lookup is seller scoped, read only and exposes the l
     return response({ shipmentCount: 3, checkedAt: from });
   });
   showOrders();
-  await screen.findByText('No tracked order items in this date range.');
+  await screen.findByText(/No orders need your action/);
   const search = screen.getByLabelText('Search by bill or order number');
   fireEvent.change(search, { target: { value: 'OD-old' } });
   fireEvent.click(await screen.findByRole('button', { name: 'Check exact order on Flipkart' }));
@@ -421,6 +421,10 @@ test('a partially billed split stays unresolved, finds either shipment bill, and
         shipmentId: 'shipment-A',
         quantity: 1,
         marketplaceStatus: 'SHIPPED',
+        marketplaceHold: true,
+        marketplaceReturnReported: true,
+        courierReturnUnreported: true,
+        statusVerifiedAt: '2026-11-14T04:00:00Z',
         invoiceNumber: 'invoice-A',
         bill: firstBill,
         method: 'seller-confirmed',
@@ -456,18 +460,24 @@ test('a partially billed split stays unresolved, finds either shipment bill, and
   showOrders();
   const table = within(await screen.findByRole('table', { name: 'Tracked orders' }));
   assert.ok(table.getByText('Partially billed'));
+  const shipment = within(table.getByText('Shipment shipment-A').closest('li')!);
+  assert.ok(shipment.getByText('On hold · Shipped'));
+  assert.ok(shipment.getByText(/reported a return/));
+  assert.ok(shipment.getByText(/Courier-return status was missing/));
+  assert.ok(shipment.getByText(/Last verified 14 Nov/));
   fireEvent.change(screen.getByRole('combobox', { name: 'Order status' }), {
     target: { value: 'unresolved' },
   });
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'BILL-A' } });
+  const results = within(await screen.findByRole('table', { name: 'Tracked orders' }));
   await waitFor(() =>
     assert.equal(
-      table.getByRole<HTMLButtonElement>('button', { name: 'Find Tally bill' }).disabled,
+      results.getByRole<HTMLButtonElement>('button', { name: 'Find Tally bill' }).disabled,
       false,
     ),
   );
-  assert.ok(table.getByText('split-item'));
-  fireEvent.click(table.getByRole('button', { name: 'Find Tally bill' }));
+  assert.ok(results.getByText('split-item'));
+  fireEvent.click(results.getByRole('button', { name: 'Find Tally bill' }));
   const dialog = within(await screen.findByRole('dialog'));
   const target = dialog.getByRole('combobox', { name: 'What does this bill cover?' });
   assert.equal(dialog.queryByRole('option', { name: /Entire order item/ }), null);
@@ -535,7 +545,7 @@ test('reopening a saved seller restores the current page, order filters and posi
   await screen.findByText('seller-a-1-0');
   assert.equal(
     screen.getByLabelText<HTMLSelectElement>('Order dates (India)').selectedOptions[0].text,
-    'Last 30 days',
+    'All tracked dates',
   );
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
   assert.ok(screen.getByRole('option', { name: 'All tracked dates' }));
@@ -560,7 +570,7 @@ test('reopening a saved seller restores the current page, order filters and posi
   const other = open('seller-b');
   await screen.findByText('seller-b-1-0');
   assert.equal(screen.getByRole<HTMLInputElement>('searchbox').value, '');
-  assert.equal(screen.getByLabelText<HTMLSelectElement>('Order status').value, 'all');
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Order status').value, 'actionable');
   other.unmount();
   const restored = open('seller-a');
   await screen.findByText('seller-a-2-0');
@@ -582,6 +592,114 @@ test('reopening a saved seller restores the current page, order filters and posi
   assert.equal(screen.getByText(/Last complete check/).querySelector('time')?.dateTime, checkedAt);
   restored.unmount();
   document.documentElement.scrollTop = 0;
+});
+
+test('an outage has one notice and historical bills in Waiting, and a pending search hides unrelated rows', async (t) => {
+  const outage = 'Tally is offline. Reconnect to check bills.';
+  const search = pendingResponse();
+  const filters: string[] = [];
+  const orders = ['A', 'B'].map((orderItemId) => ({
+    orderItemId,
+    orderId: 'OD-' + orderItemId,
+    sku: 'TYRE',
+    orderDate: from,
+    status: 'review',
+    canFindBill: false,
+    billCheckIncomplete: true,
+    reason: outage,
+    previousBills: [
+      {
+        number: 'INV-' + orderItemId,
+        date: '2026-11-12',
+        method: 'automatic',
+        verifiedAt: '2026-11-13T09:00:00Z',
+      },
+    ],
+  }));
+  const page = (rows: typeof orders) =>
+    response({
+      hasSnapshot: true,
+      page: 1,
+      pageSize: 50,
+      total: rows.length,
+      orders: rows,
+      billed: [],
+      check: {
+        id: 'offline',
+        from,
+        to: '2026-11-14T04:00:00Z',
+        complete: false,
+        groups: [{ group: 'standard', count: 2 }],
+        billingIssue: outage,
+      },
+    });
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/billing/tracked-page');
+    const query = JSON.parse(String(init.body));
+    filters.push(query.filter);
+    if (query.search) return search.promise;
+    return page(query.filter === 'actionable' ? [] : orders);
+  });
+  render(
+    <BillingResults
+      busy={false}
+      tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'View waiting orders' }));
+  await screen.findByText(/Previous bill INV-A · 12 Nov 2026 · Verified 13 Nov 2026/);
+  assert.equal(screen.getAllByText(outage).length, 1);
+  assert.equal(screen.getAllByText('Waiting for bill check').length, 2);
+  assert.equal(screen.queryByText('Needs review'), null);
+  assert.equal(screen.queryByRole('button', { name: 'Find Tally bill' }), null);
+  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'actionable' } });
+  await screen.findByRole('button', { name: 'View waiting orders' });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'INV-A' } });
+  assert.equal(screen.queryByRole('button', { name: 'View waiting orders' }), null);
+  assert.deepEqual(filters, ['actionable', 'waiting', 'actionable', 'all']);
+  await act(async () => search.resolve(page(orders.slice(0, 1))));
+  assert.ok(screen.getByText(/Previous bill INV-A/));
+  assert.equal(screen.queryByText(/Previous bill INV-B/), null);
+});
+
+test('single-shipment search shows the matching public reference without adding unrelated details', async (t) => {
+  const order = {
+    orderId: 'OD-9',
+    orderItemId: 'LINE-9',
+    sku: 'SINGLE',
+    orderDate: from,
+    invoiceNumber: 'FK-INV-09',
+    shipmentId: 'SHIP-09',
+    status: 'unmatched',
+    reason: 'Awaiting a bill.',
+    canFindBill: true,
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, '/api/billing/tracked-page');
+    return response({
+      orders: [order],
+      billed: [],
+      page: 1,
+      pageSize: 50,
+      total: 1,
+      hasSnapshot: true,
+    });
+  });
+  render(
+    <BillingResults
+      busy={false}
+      tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
+    />,
+  );
+  await screen.findByText('LINE-9');
+  assert.equal(screen.queryByText(/FK-INV-09/), null);
+  const input = screen.getByRole('searchbox');
+  fireEvent.change(input, { target: { value: 'fk-inv' } });
+  await screen.findByText('Flipkart invoice FK-INV-09');
+  assert.equal(screen.queryByText(/SHIP-09/), null);
+  fireEvent.change(input, { target: { value: 'ship-09' } });
+  await screen.findByText('Shipment SHIP-09');
+  assert.equal(screen.queryByText(/FK-INV-09/), null);
 });
 
 test('an empty first visit starts one source check in StrictMode and then reads the saved page', async (t) => {

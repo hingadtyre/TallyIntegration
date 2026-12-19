@@ -6,7 +6,7 @@ import type {
   TrackedBillOrder,
   TrackedBillQuery,
 } from '../../../src/shared/billing-contracts.js';
-import { storageFixture } from '../../support/server-fixture.js';
+import { queryFile, storageFixture } from '../../support/server-fixture.js';
 
 const checkedAt = '2026-11-30T16:00:00.000Z';
 const check = {
@@ -172,14 +172,7 @@ test('India calendar days, unresolved history and literal split or manual bill s
   assert.equal(f.read({ filter: 'unresolved' }).total, 4);
   assert.equal(f.read({ filter: 'unresolved', fromDay: '2026-11-02' }).total, 2);
   assert.equal(f.read({ fromDay: '2026-11-01', toDay: '2026-11-01' }).total, 3);
-  for (const search of [
-    'tZ%_12',
-    'SECOND-piece',
-    'man-12',
-    'manual-id',
-    'recorded-link',
-    'voucher-id',
-  ]) {
+  for (const search of ['tZ%_12', 'SECOND-piece', 'man-12', 'unverified-part']) {
     assert.deepEqual(
       f.read({ search }).orders.map((o) => o.orderItemId),
       ['split'],
@@ -190,6 +183,95 @@ test('India calendar days, unresolved history and literal split or manual bill s
     ['old'],
   );
   assert.equal(f.read({ filter: 'billed', search: 'voucher-id' }).total, 0);
+  for (const search of ['manual-id', 'recorded-link', 'voucher-id'])
+    assert.equal(f.read({ search }).total, 0);
+});
+
+test('action and waiting queues cover older orders and never treat release or verified cancellation as an open task', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-10T00:00:00Z') });
+  const f = setup(t);
+  const issue = 'Tally unavailable';
+  const review = { ...item('review'), canFindBill: false, status: 'review' as const };
+  const orders: TrackedBillOrder[] = [
+    item('find', '2026-08-02T01:00:00Z'),
+    { ...review, orderItemId: 'map', mapping: { listingId: 'x', location: 'y', purpose: 'stock' } },
+    { ...review, orderItemId: 'conflict', canReviewConflict: true },
+    { ...review, orderItemId: 'receive', returnReceipt: { quantity: 1, unit: 'ea', token: 'r' } },
+    { ...review, orderItemId: 'release', manualBillId: 'internal', linkToken: 'l' },
+    { ...review, orderItemId: 'old', reason: issue, canReviewConflict: true },
+    { ...review, orderItemId: 'retry', billCheckIncomplete: true },
+    { ...review, orderItemId: 'hold', marketplaceHold: true },
+    { ...item('cancelled'), verifiedCancellation: true, status: 'cancelled' },
+    { ...item('split'), billedQuantity: 1, quantity: 2, remainingBaseUnits: 0 },
+  ];
+  f.save({ check: { ...check, complete: false, billingIssue: issue }, orders, billed: [] });
+  const actions = f.read({ filter: 'actionable' });
+  assert.deepEqual(
+    actions.orders.map((row) => row.orderItemId),
+    ['conflict', 'map', 'receive', 'find'],
+  );
+  assert.equal(f.read({ filter: 'actionable', fromDay: '2026-11-01' }).total, 3);
+  const waiting = f.read({ filter: 'waiting' });
+  assert.deepEqual(
+    waiting.orders.map((row) => row.orderItemId),
+    ['hold', 'old', 'release', 'retry'],
+  );
+  assert.equal(waiting.orders[1].billCheckIncomplete, true);
+  assert.equal(f.read({ filter: 'unresolved' }).total, actions.total + waiting.total);
+  assert.equal(f.read({ search: 'split' }).total, 1);
+});
+
+test('legacy voucher IDs in cached search text do not affect totals or displace public numbers from a page', (t) => {
+  const f = setup(t);
+  const orders = Array.from({ length: 51 }, (_, index) => ({
+    ...item('line-' + index),
+    manualBillId: 'hidden-123',
+    manualBillNumber: index === 50 ? 'TALLY-123' : 'TALLY-456',
+  }));
+  f.save({ check, orders, billed: [] });
+  queryFile(f.fixture.file, (db) =>
+    db.exec("UPDATE tracked_bill_items SET search_text = search_text || char(10) || 'hidden-123'"),
+  );
+  const saved = f.read({ search: '123' });
+  assert.equal(saved.total, 1);
+  assert.equal(saved.orders[0].manualBillNumber, 'TALLY-123');
+  assert.equal(f.read({ search: 'hidden-123' }).total, 0);
+});
+
+test('an unseen split keeps only past bill details until the sale identity or setup changes', (t) => {
+  const f = setup(t);
+  const order = { ...item('split'), invoiceNumber: 'INV-888', status: 'matched' as const };
+  const bill: BilledOrderItem = {
+    ...order,
+    shipmentId: 'first-leg',
+    bill: { id: 'internal', number: 'TALLY-555', date: '2026-11-30' },
+    method: 'seller-confirmed',
+  };
+  f.save({ check, orders: [order], billed: [bill] });
+  const partial = { ...check, complete: false, to: '2026-12-01T16:00:00.000Z' };
+  f.save({ check: partial, orders: [], billed: [] });
+  const saved = f.read({ search: 'TALLY-555', filter: 'waiting' });
+  assert.equal(f.read({ search: 'INV-888' }).total, 1);
+  assert.deepEqual(saved.orders[0].previousBills, [
+    {
+      shipmentId: 'first-leg',
+      number: 'TALLY-555',
+      date: '2026-11-30',
+      method: 'seller-confirmed',
+      verifiedAt: checkedAt,
+    },
+  ]);
+  assert.deepEqual(saved.billed, []);
+  const changed: TrackedBillOrder = { ...order, status: 'review', billCheckIncomplete: true };
+  f.save({ check: partial, orders: [changed], billed: [] }, f.seller, 'different-setup');
+  assert.equal(f.read({ search: 'TALLY-555' }, f.seller, 'different-setup').total, 0);
+  f.save({ check: { ...check, to: partial.to }, orders: [order], billed: [bill] });
+  f.save({
+    check: { ...partial, to: '2026-12-02T16:00:00.000Z' },
+    orders: [{ ...changed, orderId: 'different-sale' }],
+    billed: [],
+  });
+  assert.equal(f.read({ search: 'TALLY-555' }).total, 0);
 });
 
 test('partial refresh and rollback preserve provenance, scope and the latest result without reviving stale actions', (t) => {

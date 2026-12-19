@@ -55,6 +55,7 @@ export interface MarketplaceListingView extends MarketplaceListing {
     listingId: string;
     listingVersion?: number;
     companyId?: string;
+    billingOnly?: boolean;
     keepBackUnits?: number;
     companyName: string;
     automationStatus?: string;

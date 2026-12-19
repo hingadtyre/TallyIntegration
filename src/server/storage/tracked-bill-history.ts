@@ -19,29 +19,82 @@ function searchText(order: TrackedBillOrder, bills: BilledOrderItem[]): string {
     order.orderId,
     order.orderItemId,
     order.shipmentId,
-    order.manualBillId,
+    order.invoiceNumber,
     order.manualBillNumber,
-    ...bills.flatMap((entry) => [entry.bill.id, entry.bill.number, entry.shipmentId]),
+    ...bills.flatMap((entry) => [entry.bill.number, entry.shipmentId]),
+    ...(order.previousBills ?? []).flatMap((entry) => [entry.number, entry.shipmentId]),
     ...(order.shipments ?? []).flatMap((part) => [
       part.shipmentId,
-      part.bill?.id,
       part.bill?.number,
       part.invoiceNumber,
-      part.manualBillId,
       part.manualBillNumber,
     ]),
     ...(order.unverifiedShipmentLinks ?? []).flatMap((part) => [
       part.shipmentId,
-      part.manualBillId,
       part.manualBillNumber,
     ]),
   ];
   return [...new Set(terms.filter(Boolean))].join('\n').toLowerCase();
 }
 
+// Older saved search text also contained private voucher IDs. Check only the
+// prefiltered hits against public references before counting and paging them.
+const searchable = new WeakSet<DatabaseSync>();
+function registerSearch(db: DatabaseSync) {
+  if (searchable.has(db)) return;
+  db.function('tracked_search_text', { deterministic: true, directOnly: true }, (order, bills) =>
+    searchText(JSON.parse(String(order)), JSON.parse(String(bills))),
+  );
+  searchable.add(db);
+}
+
 function category(order: TrackedBillOrder, bills: BilledOrderItem[]): string {
   if (order.status === 'matched' || bills.some((bill) => !bill.shipmentId)) return 'billed';
+  // A split sale with only cancelled units left has no open billing task.
+  if (
+    (order.status === 'reserved' || order.status === 'unmatched') &&
+    order.billedQuantity &&
+    order.remainingBaseUnits === 0
+  )
+    return 'closed';
   return ['accounted', 'received', 'cancelled'].includes(order.status) ? 'closed' : 'unresolved';
+}
+
+function previousBillReferences(
+  order: TrackedBillOrder,
+  row: Record<string, unknown> | undefined,
+  current: BilledOrderItem[],
+  check?: FulfilmentCheck,
+): TrackedBillOrder['previousBills'] {
+  if (!row) return;
+  const old: TrackedBillOrder = JSON.parse(String(row.order_result));
+  if (
+    old.orderId !== order.orderId ||
+    old.sku !== order.sku ||
+    Date.parse(old.orderDate) !== Date.parse(order.orderDate) ||
+    (old.shipmentId && order.shipmentId && old.shipmentId !== order.shipmentId)
+  )
+    return;
+  const bills: BilledOrderItem[] = JSON.parse(String(row.bills));
+  // During a partial invoice outage, one child can be verified again while
+  // another still needs the reference retained from an earlier check.
+  const references = [
+    ...bills.map(({ bill, shipmentId, method }) => ({
+      number: bill.number,
+      date: bill.date,
+      shipmentId,
+      method,
+      ...(check?.complete && { verifiedAt: check.lastCompleteAt }),
+    })),
+    ...(old.previousBills ?? []),
+  ];
+  return references.filter(
+    ({ shipmentId }) =>
+      !current.some((bill) => !shipmentId || !bill.shipmentId || bill.shipmentId === shipmentId) &&
+      (!shipmentId ||
+        !order.shipments ||
+        order.shipments.some((part) => part.shipmentId === shipmentId)),
+  );
 }
 
 // A failed group normally returns its journalled rows with per-order review reasons.
@@ -54,11 +107,13 @@ function unseenOrder(order: TrackedBillOrder): TrackedBillOrder {
     sku: order.sku,
     fulfilment: order.fulfilment,
     shipmentId: order.shipmentId,
+    invoiceNumber: order.invoiceNumber,
     marketplaceStatus: order.marketplaceStatus,
     marketplaceHold: order.marketplaceHold,
     statusVerifiedAt: order.statusVerifiedAt,
     status: 'review',
     savedOnly: true,
+    billCheckIncomplete: true,
     canFindBill: false,
     reason:
       'This order was not verified in the latest check. Refresh tracked orders to check its bill.',
@@ -100,8 +155,17 @@ export function saveTrackedBillHistory(
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(company_id, account_id, order_item_id) DO UPDATE SET
       order_time = excluded.order_time, category = excluded.category, search_text = excluded.search_text,
       order_result = excluded.order_result, bills = excluded.bills
-      WHERE tracked_bill_items.order_result <> excluded.order_result OR tracked_bill_items.bills <> excluded.bills`);
+      WHERE tracked_bill_items.order_result <> excluded.order_result OR tracked_bill_items.bills <> excluded.bills
+        OR tracked_bill_items.category <> excluded.category OR tracked_bill_items.search_text <> excluded.search_text`);
+    const previous = db.prepare(
+      `SELECT order_result, bills FROM tracked_bill_items WHERE ${scope} AND order_item_id = ?`,
+    );
     function save(order: TrackedBillOrder, bills: BilledOrderItem[]) {
+      if (sameSetup && !check.complete && order.billCheckIncomplete) {
+        const row = previous.get(companyId, accountId, order.orderItemId);
+        const previousBills = previousBillReferences(order, row, bills, priorCheck);
+        if (previousBills?.length) order = { ...order, previousBills };
+      }
       saveItem.run(
         companyId,
         accountId,
@@ -160,16 +224,20 @@ export function readTrackedBillPage(
   const terms = [scope];
   const params: (string | number)[] = [companyId, accountId];
   const search = query.search?.trim().toLowerCase();
+  const workFilter = query.filter === 'actionable' || query.filter === 'waiting';
   if (query.filter && query.filter !== 'all') {
     terms.push('category = ?');
-    params.push(query.filter);
+    params.push(workFilter ? 'unresolved' : query.filter);
   }
   if (search) {
-    terms.push('instr(search_text, ?) > 0');
-    params.push(search);
+    registerSearch(db);
+    terms.push(
+      'instr(search_text, ?) > 0 AND instr(tracked_search_text(order_result, bills), ?) > 0',
+    );
+    params.push(search, search);
   }
   let { fromDay, toDay } = query;
-  if (!fromDay && !toDay && !search && query.filter !== 'unresolved') {
+  if (!fromDay && !toDay && !search && query.filter !== 'unresolved' && !workFilter) {
     const now = Date.now();
     fromDay = saleDay(new Date(now - 29 * 86_400_000).toISOString());
     toDay = saleDay(new Date(now).toISOString());
@@ -195,6 +263,23 @@ export function readTrackedBillPage(
     };
     if (check) {
       result.check = check;
+      if (workFilter) {
+        // Historical snapshots have no explicit incomplete flag. Their exact
+        // per-order reason is the check's ledger error in that case.
+        const actionable = `(
+          json_extract(order_result, '$.billCheckIncomplete') IS NOT 1 AND
+          json_extract(order_result, '$.verifiedCancellation') IS NOT 1 AND
+          json_extract(order_result, '$.reason') IS NOT ? AND (
+            json_extract(order_result, '$.canReviewConflict') IS 1 OR
+            json_extract(order_result, '$.reason') IS ? OR
+            json_extract(order_result, '$.mapping') IS NOT NULL OR
+            json_extract(order_result, '$.returnReceipt') IS NOT NULL OR
+            json_extract(order_result, '$.canFindBill') IS 1
+          )
+        )`;
+        terms.push(query.filter === 'actionable' ? actionable : `NOT ${actionable}`);
+        params.push(check.billingIssue ?? '', previousOrderConflictReason);
+      }
       const where = terms.join(' AND ');
       result.total = Number(
         db
@@ -210,6 +295,11 @@ export function readTrackedBillPage(
         .iterate(...params, pageSize, (result.page - 1) * pageSize);
       for (const row of rows) {
         const order: TrackedBillOrder = JSON.parse(String(row.order_result));
+        if (check.billingIssue && order.reason === check.billingIssue) {
+          order.billCheckIncomplete = true;
+          order.canFindBill = false;
+          delete order.canReviewConflict;
+        }
         // Older saved pages only identified this conflict by its specific review reason.
         if (order.status === 'review' && order.reason === previousOrderConflictReason) {
           order.canReviewConflict = true;

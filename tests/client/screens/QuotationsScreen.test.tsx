@@ -6,7 +6,38 @@ import { render, screen, fireEvent, response } from '../../support/client-dom.js
 import { serverFixture } from '../../support/server-fixture.js';
 import QuotationsScreen from '../../../src/client/screens/QuotationsScreen.js';
 import { ViewerContext } from '../../../src/client/viewer.js';
+import { App } from '../../../src/client/App.js';
 import { emptyProfile, blankQuotation } from '../../../src/shared/quotation.js';
+
+test('unsaved business details guard navigation, company changes and browser reloads until saved', async (t) => {
+  const f = serverFixture(t);
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/api/state') return response(f.service.snapshot());
+    assert.ok(path.startsWith('/api/quotations/'));
+    return response(
+      await f.store.quotations.command(path.split('/').at(-1)!, JSON.parse(String(init.body))),
+    );
+  });
+  const confirm = t.mock.method(window, 'confirm', () => false);
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Quotations' }));
+  const name = await screen.findByLabelText<HTMLInputElement>('Printed business name');
+  fireEvent.change(name, { target: { value: 'Shop name' } });
+  const reload = () => window.dispatchEvent(new window.Event('beforeunload', { cancelable: true }));
+  assert.equal(reload(), false);
+  const company = screen.getByLabelText<HTMLSelectElement>('Tally company');
+  fireEvent.change(company, { target: { value: 'demo-b' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Activity' }));
+  assert.equal(confirm.mock.callCount(), 2);
+  assert.equal(company.value, 'demo-a');
+  assert.equal(name.value, 'Shop name');
+  fireEvent.click(screen.getByRole('button', { name: 'Save business details' }));
+  await screen.findByRole('heading', { name: 'Shop name' });
+  assert.equal(reload(), true);
+  fireEvent.click(screen.getByRole('button', { name: 'Activity' }));
+  assert.ok(await screen.findByRole('heading', { name: 'Activity' }));
+  assert.equal(confirm.mock.callCount(), 2);
+});
 
 test('a viewer sees combined totals or individual option prices when opening saved drafts', async (t) => {
   const history = [1, 2].map((number) => ({

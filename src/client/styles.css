@@ -736,6 +736,23 @@ small {
   color: var(--muted);
 }
 
+.inventory-pages {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 10px var(--panel-inset);
+  flex-wrap: wrap;
+  font-size: var(--font-caption);
+  color: var(--text-muted);
+}
+.inventory-pages span {
+  margin-right: auto;
+}
+.inventory-pages select {
+  width: auto;
+  padding-block: 4px;
+}
 .scope-bar {
   display: flex;
   justify-content: space-between;
@@ -2128,6 +2145,14 @@ small {
 }
 .fulfilment-check {
   margin: 0 var(--panel-inset) 16px;
+}
+.fulfilment-check summary {
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.fulfilment-check [role='alert'] {
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 0.75rem;
 }
 .tracked-orders-panel {
   container-type: inline-size;

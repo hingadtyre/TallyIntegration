@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { reservationIssue } from '../shared/contracts.js';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -782,6 +783,7 @@ export class MarketplaceService {
     const companies = new Map(state.companies.map((company) => [company.id, company]));
     const items = new Map(state.items.map((item) => [item.id, item]));
     const trackingIssues = new Map<string, string | null>();
+    let reservations = state.inventoryReservations;
     for (const row of rows) {
       const item = items.get(row.itemId ?? '');
       const company = item && companies.get(item.companyId);
@@ -823,13 +825,28 @@ export class MarketplaceService {
             (queued && this.blockedSyncReasons.get(row.id)) ||
             (row.orderProposalPending && row.proposalIssue) ||
             (needsOrderCheck && this.blockedSyncReasons.get('orders:' + company.id));
+          let evidenceStatus: string | undefined;
+          if (needsOrderCheck && item && state.mode === 'live' && !lastBlocker) {
+            reservations ??= this.store.readInventoryReservations(
+              rows.flatMap((listing) => (listing.itemId ? [listing.itemId] : [])),
+            );
+            const check = reservations[company.id];
+            const issue = reservationIssue(check, item.id);
+            if (issue)
+              evidenceStatus = check?.usingSaved?.[item.id]
+                ? 'Last calculation used saved inputs.'
+                : 'Last reservation check blocked. ' + issue;
+            else if (company.stockIssue === 'read-failed')
+              evidenceStatus = 'Tally stock read failed. The next check needs usable saved inputs.';
+          }
           row.automationStatus =
             lastBlocker ||
             (queued
-              ? 'Queued for a stock check'
-              : trackingIssues.get(company.id)
-                ? 'Ready for the next Tally change. ' + trackingIssues.get(company.id)
-                : 'Ready for the next Tally change or verified sale');
+              ? 'Queued for a stock check' + (evidenceStatus ? '. ' + evidenceStatus : '')
+              : evidenceStatus ||
+                (trackingIssues.get(company.id)
+                  ? 'Ready for the next Tally change. ' + trackingIssues.get(company.id)
+                  : 'Ready for the next Tally change or verified sale'));
         } catch (error) {
           if (!(error instanceof InputError)) throw error;
           row.automationStatus = 'Waiting. ' + error.message;

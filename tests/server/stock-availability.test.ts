@@ -1881,6 +1881,225 @@ for (const problem of ['pickup', 'package'] as const) {
   });
 }
 
+test('a verified cancellation releases only its unbilled reservation during a Tally outage', async (t) => {
+  const s = setup(t, [2]);
+  const sale = s.orders.get('seller-0')![0];
+  sale.stockShipmentId = 'A';
+  const second = { ...sale, orderId: 'second', orderItemId: 'second-line', stockShipmentId: 'B' };
+  s.orders.set('seller-0', [sale, second]);
+  s.confirm();
+  assert.equal((await s.available()).reservedUnits, 4);
+  s.source.unavailableLedger = 'seller-0';
+  s.source.stockRead = () => {
+    throw new Error('Tally offline');
+  };
+  s.orders.set('seller-0', [{ ...sale, stockDisposition: 'cancelled' }]);
+  assert.equal((await s.calculate()).reservedUnits, 2);
+  s.restoreService();
+  s.orders.set('seller-0', []);
+  assert.equal((await s.available()).reservedUnits, 2);
+});
+
+for (const group of ['standard', 'selfShip', 'express'] as const) {
+  test(`a retained ${group} sale omitted by the stock search respects its reservation scope`, async (t) => {
+    const s = setup(t, [2]);
+    const sale = s.orders.get('seller-0')![0];
+    s.orders.set('seller-0', []);
+    s.setStock(10);
+    s.confirm();
+    await s.scan();
+    s.f.store.saveBillingOrders(s.companyId, 'seller-0', group, [sale]);
+    const covered = group !== 'express';
+    assert.equal((await s.calculate()).available, covered ? 8 : 10);
+    assert.equal((await s.available()).available, covered ? 8 : 10);
+    assert.equal(!!s.f.store.read().listings[0].orderSyncPending, covered);
+    if (covered) {
+      s.orders.set('seller-0', [sale]);
+      assert.equal((await s.available()).reservedUnits, 2);
+      assert.equal(s.f.store.readStockCoverage(s.companyId)?.orders.length, 1);
+    }
+  });
+}
+
+for (const omitted of [false, true]) {
+  test(`a sale seen in billing first creates its proposal once when stock ${omitted ? 'omits' : 'repeats'} it`, async (t) => {
+    const s = setup(t, [2]);
+    s.f.store.update((state) => {
+      state.connection.tally = 'online';
+      state.companies[0].automation = false;
+    });
+    s.confirm();
+    await s.track();
+    if (omitted) s.orders.set('seller-0', []);
+    await s.scan();
+    const state = s.f.store.read();
+    assert.deepEqual(
+      state.proposals.map((draft) => draft.quantity),
+      [2],
+    );
+    assert.equal(state.listings[0].orderProposalPending, undefined);
+    assert.equal(state.listings[0].orderSyncPending, undefined);
+    s.f.store.update((state) => {
+      state.proposals = [];
+    });
+    await s.scan();
+    assert.deepEqual(s.f.store.read().proposals, [], 'a discarded proposal stays discarded');
+  });
+}
+
+test('billing-first sales keep a single sync and proposal request across a failed stock search and restart', async (t) => {
+  const s = setup(t, [2]);
+  s.f.store.update((state) => {
+    state.connection.tally = 'online';
+  });
+  s.confirm();
+  await s.track();
+  s.source.unavailable = 'seller-0';
+  await s.scan();
+  const pending = s.f.store.read().listings[0];
+  assert.equal(pending.orderProposalPending, true);
+  assert.ok(pending.orderSyncPending);
+  assert.equal(s.f.store.readStockCoverage(s.companyId)?.checkedThrough, null);
+  s.restoreService();
+  await s.scan();
+  assert.equal(s.f.store.read().listings[0].orderSyncPending, pending.orderSyncPending);
+  s.source.unavailable = '';
+  s.f.store.update((state) => {
+    state.connection.tally = 'online';
+    delete state.companies[0].stockIssue;
+  });
+  s.orders.set('seller-0', []);
+  await s.scan();
+  const recovered = s.f.store.read();
+  assert.equal(recovered.listings[0].orderProposalPending, undefined);
+  assert.equal(recovered.listings[0].orderSyncPending, pending.orderSyncPending);
+  assert.deepEqual(
+    recovered.proposals.map((draft) => draft.quantity),
+    [2],
+  );
+});
+
+for (const split of [false, true]) {
+  test(`a verified sale after a cancellation restores the ${split ? 'split' : 'single'} hold and queues one decrease during a bill outage`, async (t) => {
+    const s = setup(t, [2]);
+    const sale = s.orders.get('seller-0')![0];
+    const observe = (cancelled: boolean, offset: number) => {
+      const part = {
+        shipmentId: 'B',
+        quantity: 1,
+        invoiceNumber: null,
+        marketplaceStatus: cancelled ? 'CANCELLED' : 'PACKED',
+        statusVerifiedAt: new Date(Date.parse(sale.orderDate) + offset).toISOString(),
+        ...(cancelled && { stockDisposition: 'cancelled' as const }),
+      };
+      s.orders.set('seller-0', [
+        split
+          ? summarizeShipments({ ...sale, quantity: 2 }, [
+              { shipmentId: 'A', quantity: 1, invoiceNumber: null },
+              part,
+            ])
+          : { ...sale, ...part, stockShipmentId: part.shipmentId },
+      ]);
+    };
+    observe(false, 0);
+    s.confirm();
+    assert.equal((await s.available()).reservedUnits, split ? 4 : 2);
+    observe(true, 1);
+    assert.equal((await s.available()).reservedUnits, split ? 2 : 0);
+    s.f.store.update((state) => {
+      delete state.listings[0].orderSyncPending;
+    });
+    s.source.unavailableLedger = 'seller-0';
+    observe(false, 2);
+    assert.equal((await s.available()).reservedUnits, split ? 4 : 2);
+    const queued = s.f.store.read().listings[0].orderSyncPending;
+    assert.ok(queued);
+    await s.available();
+    assert.equal(s.f.store.read().listings[0].orderSyncPending, queued);
+  });
+}
+
+for (const expanded of [true, false]) {
+  test(`a reversed bill stays reserved when a split is ${expanded ? 'first seen' : 'repeated'} offline`, async (t) => {
+    const s = setup(t, [2]);
+    s.f.store.updateBilling((data) => {
+      data.rules[0].field = 'number';
+      data.rules[0].reference = 'invoiceNumber';
+    });
+    const sale = s.orders.get('seller-0')![0];
+    sale.stockShipmentId = 'A';
+    sale.invoiceNumber = 'invoice-A';
+    const split = summarizeShipments({ ...sale, quantity: 2 }, [
+      { shipmentId: 'A', quantity: 1, invoiceNumber: 'invoice-A' },
+      { shipmentId: 'B', quantity: 1, invoiceNumber: 'invoice-B' },
+    ]);
+    if (!expanded) s.orders.set('seller-0', [split]);
+    s.bills.set('seller-0', [{ ...s.bill(), number: 'invoice-A', reference: '' }]);
+    s.confirm();
+    assert.equal((await s.available()).reservedUnits, expanded ? 0 : 2);
+    s.bills.set('seller-0', []);
+    assert.equal((await s.available()).reservedUnits, expanded ? 2 : 4);
+    s.source.unavailableLedger = 'seller-0';
+    s.orders.set('seller-0', [split]);
+    assert.equal((await s.available()).reservedUnits, 4);
+    s.restoreService();
+    s.orders.set('seller-0', []);
+    assert.equal((await s.available()).reservedUnits, 4);
+  });
+
+  test(`a cancelled child ${expanded ? 'first seen' : 'updated'} offline does not signal another sale`, async (t) => {
+    const s = setup(t, [2]);
+    const sale = s.orders.get('seller-0')![0];
+    sale.stockShipmentId = 'A';
+    const first = { shipmentId: 'A', quantity: 1, invoiceNumber: null };
+    const second = { shipmentId: 'B', quantity: 1, invoiceNumber: null };
+    const parent = { ...sale, quantity: 2 };
+    if (!expanded) s.orders.set('seller-0', [summarizeShipments(parent, [first, second])]);
+    s.confirm();
+    assert.equal((await s.available()).reservedUnits, expanded ? 2 : 4);
+    s.f.store.update((state) => {
+      delete state.listings[0].orderSyncPending;
+      delete state.listings[0].orderProposalPending;
+    });
+    s.source.unavailableLedger = 'seller-0';
+    s.orders.set('seller-0', [
+      summarizeShipments(parent, [first, { ...second, stockDisposition: 'cancelled' }]),
+    ]);
+    assert.equal((await s.available()).reservedUnits, 2);
+    const listing = s.f.store.read().listings[0];
+    assert.equal(listing.orderProposalPending, undefined);
+    assert.equal(listing.orderSyncPending, undefined);
+  });
+}
+
+test('a split seen offline reserves new units without counting billed or cancelled shipments again', async (t) => {
+  const s = setup(t, [2]);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].field = 'number';
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  const sale = s.orders.get('seller-0')![0];
+  sale.stockShipmentId = 'A';
+  sale.invoiceNumber = 'invoice-A';
+  s.bills.set('seller-0', [{ ...s.bill(), number: 'invoice-A', reference: '' }]);
+  s.confirm();
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.source.unavailableLedger = 'seller-0';
+  s.orders.set('seller-0', [
+    summarizeShipments({ ...sale, quantity: 4 }, [
+      { shipmentId: 'A', quantity: 1, invoiceNumber: 'invoice-A' },
+      { shipmentId: 'B', quantity: 2, invoiceNumber: 'invoice-B' },
+      { shipmentId: 'C', quantity: 1, invoiceNumber: null, stockDisposition: 'cancelled' },
+    ]),
+  ]);
+  assert.equal((await s.available()).reservedUnits, 4);
+  s.restoreService();
+  s.orders.set('seller-0', []);
+  assert.equal((await s.available()).reservedUnits, 4);
+  s.source.unavailableLedger = '';
+  assert.equal((await s.available()).reservedUnits, 4);
+});
+
 test('a Tally or ledger outage retains the old deduction, adds a newly known order once and requires stable books to release it', async (t) => {
   const s = setup(t, [2]);
   const original = s.orders.get('seller-0')![0];

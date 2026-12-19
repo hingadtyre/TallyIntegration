@@ -147,7 +147,9 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           Before enabling company sync, review the seller accounts, locations and expected
-          quantities in Inventory. Try one listing lets you approve a single update and verify it
+          quantities in Inventory. Check the oldest input date on listings using saved inputs.
+          Enabling updates or keeping back fewer units can increase stock while Tally is offline.
+          Try one listing needs fresh checks and lets you approve a single update and verify it
           while company sync stays off. Paused listings stay paused. Waiting listings can start when
           their checks pass. If a Tally company cannot be read, check its last successful read.
           Other verified companies can continue.
@@ -158,7 +160,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           listing title or SKU in any order. The brand filter appears when the company has saved
           brands. The pack size filter appears when a mapped listing for this seller has a Set of.
           Use Collapse all to hide the mapped listings in your filtered view, or Expand all to show
-          them again.
+          them again. Inventory groups up to 50 stock items on a page. Select all filtered listings
+          includes every matching page. Show unsaved edits returns you to a pending edit.
         </p>
         <p>
           Calculate fills unpaused listings with quantities based on Tally stock, reservations,
@@ -215,10 +218,12 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           Tracked orders opens the saved results for the selected seller. The Marketplace orders
-          timer checks orders and bills while Stockbridge is running, even with stock sync off. All
-          and Billed open on the last 30 days. Unresolved and number searches include older tracked
-          orders. Choose Custom range to browse by order date in India, or use the page buttons to
-          browse 50 items at a time. Search by order, order item, shipment or Tally bill number.
+          timer checks orders and bills while Stockbridge is running, even with stock sync off.
+          Owners start in Needs action. Waiting includes orders awaiting further checks. Previous
+          bills are historical until verified again. All and Billed open on the last 30 days. Needs
+          action, Waiting, Unresolved and number searches include older tracked orders. Choose
+          Custom range to browse by order date in India, or use the page buttons to browse 50 items
+          at a time. Search by order, order item, shipment, Flipkart invoice or Tally bill number.
           Each row separates the last known marketplace status from the bill result. In a partial
           check, Unknown marks a missing fulfilment count. Saved order item means the item was seen
           earlier. A numeric count beside a warning means some bill checks still need attention. Use
@@ -259,7 +264,7 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           units, or select the shipment covered by a separate bill. With invoice-number matching,
           Stockbridge can link each shipment automatically when its verified Flipkart invoice and
           the outward quantity agree with one Tally voucher. The item stays under Unresolved until
-          its full quantity is billed.
+          all units are billed or verified as cancelled before dispatch.
         </p>
         <p>
           Choose Set starting stock if verified Standard or Self-ship sales should reserve units

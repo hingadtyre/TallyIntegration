@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { errorMessage } from '../api.js';
 import { Icon } from '../components.js';
 import type { QuotationProfile } from '../../shared/quotation.js';
@@ -23,16 +23,34 @@ async function readLogo(file: File) {
 
 export default function QuotationProfileForm({
   profile,
+  onDirty,
   onSave,
   onCancel,
 }: {
   profile: QuotationProfile;
+  onDirty: (value: boolean) => void;
   onSave: (profile: QuotationProfile) => Promise<void>;
   onCancel?: () => void;
 }) {
   const [value, setValue] = useState(profile);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const dirty = (Object.keys(profile) as (keyof QuotationProfile)[]).some(
+    (key) => value[key] !== profile[key],
+  );
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    onDirty(true);
+    function beforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', beforeUnload);
+      onDirty(false);
+    };
+  }, [dirty, onDirty]);
   return (
     <form
       className="panel settings-panel"

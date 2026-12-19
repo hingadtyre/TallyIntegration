@@ -1,6 +1,6 @@
 import type { ShipmentLinkTarget, SplitBillingProgress } from '../../shared/billing-contracts.js';
 import { formatIndiaDay } from '../format.js';
-import { marketplaceStatusLabel } from './MarketplaceOrderLookup.js';
+import { BillingOrderStatus } from './MarketplaceOrderLookup.js';
 
 export function BillingShipments({
   order,
@@ -32,11 +32,8 @@ export function BillingShipments({
         {shipments.map((shipment) => (
           <li key={shipment.shipmentId}>
             <strong>Shipment {shipment.shipmentId}</strong>
-            <small>
-              Quantity {shipment.quantity}
-              {shipment.marketplaceStatus &&
-                ' · ' + marketplaceStatusLabel(shipment.marketplaceStatus)}
-            </small>
+            <small>Quantity {shipment.quantity}</small>
+            <BillingOrderStatus order={shipment} />
             {shipment.invoiceNumber && <small>Flipkart invoice {shipment.invoiceNumber}</small>}
             {shipment.bill ? (
               <small>
@@ -47,7 +44,7 @@ export function BillingShipments({
             ) : (
               shipment.manualBillId && (
                 <small>
-                  Previously linked bill {shipment.manualBillNumber ?? shipment.manualBillId}
+                  Previously linked bill {shipment.manualBillNumber ?? '· Number unavailable'}
                 </small>
               )
             )}
@@ -67,7 +64,7 @@ export function BillingShipments({
         {order.unverifiedShipmentLinks?.map((link) => (
           <li key={link.shipmentId}>
             Shipment {link.shipmentId} · Previously linked bill{' '}
-            {link.manualBillNumber ?? link.manualBillId}
+            {link.manualBillNumber ?? '· Number unavailable'}
             {onRelease && link.linkToken && (
               <button
                 type="button"

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { AutomationPreview } from '../../shared/automation.js';
-import { billingOnlyMapping } from '../../shared/contracts.js';
+import { billingOnlyMapping, reservationIssue } from '../../shared/contracts.js';
 import type {
   CalculationRow,
   InventoryDraftAction,
@@ -42,6 +42,7 @@ interface InventoryScreenProps {
 }
 
 const sellerPickerId = 'inventory-seller-account';
+const itemsPerPage = 50;
 
 /** App keys this screen by company and seller so pending reviews stay in their original scope. */
 export function InventoryScreen({
@@ -61,14 +62,6 @@ export function InventoryScreen({
   const tableRef = useRef<HTMLTableElement>(null);
   const [query, setQuery] = useState(initialListing?.sku ?? '');
   const pendingFocus = useRef(initialListing?.listingId);
-  useEffect(() => {
-    if (!active || !pendingFocus.current) return;
-    const row = document.getElementById('inventory-listing-' + pendingFocus.current);
-    if (row) {
-      row.focus();
-      pendingFocus.current = undefined;
-    }
-  }, [active, state.listings]);
   const [view, setView] = useState<StockView>('all');
   const [brand, setBrand] = useState('');
   const [pack, setPack] = useState('');
@@ -139,6 +132,29 @@ export function InventoryScreen({
   const proposals = new Map(state.proposals.map((proposal) => [proposal.listingId, proposal]));
   const reviewDraftIds = inventoryReviewDraftIds(state, proposals);
   const groups = inventoryGroups(state, filters, reviewDraftIds);
+  const filterKey = JSON.stringify(filters);
+  const [position, setPosition] = useState(() => {
+    const target = initialListing
+      ? groups.findIndex((group) =>
+          group.listings.some((row) => row.id === initialListing.listingId),
+        )
+      : 0;
+    return { filterKey, page: Math.floor(Math.max(0, target) / itemsPerPage) };
+  });
+  const pages = Math.ceil(groups.length / itemsPerPage);
+  const page =
+    position.filterKey === filterKey ? Math.max(0, Math.min(position.page, pages - 1)) : 0;
+  if (position.filterKey !== filterKey || position.page !== page) setPosition({ filterKey, page });
+  const offset = page * itemsPerPage;
+  const pageGroups = groups.slice(offset, offset + itemsPerPage);
+  useEffect(() => {
+    if (!active || !pendingFocus.current) return;
+    const row = document.getElementById('inventory-listing-' + pendingFocus.current);
+    if (row) {
+      row.focus();
+      pendingFocus.current = undefined;
+    }
+  }, [active, state.listings, page]);
   const scope = actionScope(state, filters, selected, groups);
   const selectedListingIds = selected.length ? scope : [];
   // Calculating in Saved proposals can remove matching rows from that view.
@@ -177,15 +193,12 @@ export function InventoryScreen({
     const observation = reservations?.items[itemId];
     const checkedAt = observation?.calculatedAt ?? observation?.checkedAt;
     // A Calculate or Publish check can verify one item after a company-wide failure.
-    const companyError =
-      checkedAt && reservations?.attemptedAt && checkedAt > reservations.attemptedAt
-        ? undefined
-        : reservations?.error;
     const openingError =
       checkedAt && openingCheck.startedAt && checkedAt > openingCheck.startedAt
         ? undefined
         : openingCheck.error;
-    const issue = reservations?.issues[itemId] || companyError || openingError;
+    const issue = reservationIssue(reservations, itemId) || openingError;
+    if (reservations?.usingSaved?.[itemId] && !openingError) return issue;
     if (issue) return 'Last reservation check failed. ' + issue;
     if (company?.stockIssue) return formatCompanyStockIssue(company.stockIssue) + '.';
     if (!company?.stockTrackingFrom) return 'Confirm starting stock in Order matching.';
@@ -230,9 +243,12 @@ export function InventoryScreen({
     .map(({ item }) => item.id);
   const allExpanded = expandableItemIds.every((id) => !collapsed.has(id));
   const visibleIds = groups.flatMap((group) => group.listings.map((listing) => listing.id));
-  const visibleListings = new Set(visibleIds);
-  const visibleItems = new Set(groups.map((group) => group.item.id));
-  const mountedGroups = new Map(groups.map((group) => [group.item.id, group]));
+  const filteredListings = new Set(visibleIds);
+  const visibleListings = new Set(
+    pageGroups.flatMap((group) => group.listings.map((listing) => listing.id)),
+  );
+  const visibleItems = new Set(pageGroups.map((group) => group.item.id));
+  const mountedGroups = new Map(pageGroups.map((group) => [group.item.id, group]));
   const hiddenEdits = new Set<string>();
   // Keep only editors with unsaved input mounted when their rows drop out of view.
   // Bulk actions and counts continue to use the original matching groups.
@@ -255,7 +271,55 @@ export function InventoryScreen({
         });
     }
   }
-  const hiddenSelected = selectedListingIds.filter((id) => !visibleListings.has(id)).length;
+  const hiddenSelected = selectedListingIds.filter((id) => !filteredListings.has(id)).length;
+  function pageControls(bottom: boolean) {
+    if (pages <= 1) return null;
+    function goTo(next: number) {
+      setPosition({ filterKey, page: next });
+      if (bottom) document.getElementById('inventory-pages')?.focus();
+    }
+    return (
+      <nav
+        className="inventory-pages"
+        id={bottom ? undefined : 'inventory-pages'}
+        tabIndex={-1}
+        aria-label={bottom ? 'Stock item pages below table' : 'Stock item pages'}
+      >
+        <span aria-live={bottom ? undefined : 'polite'}>
+          Items {offset + 1}–{offset + pageGroups.length} of {groups.length}
+        </span>
+        <button
+          className="button secondary compact"
+          disabled={page === 0}
+          onClick={() => goTo(page - 1)}
+        >
+          Previous
+        </button>
+        <label>
+          Page{' '}
+          <select
+            aria-label={bottom ? 'Page below stock items' : 'Stock item page'}
+            value={page}
+            onChange={(event) => goTo(Number(event.target.value))}
+          >
+            {Array.from({ length: pages }, (_, index) => (
+              <option key={index} value={index}>
+                {index + 1}
+              </option>
+            ))}
+          </select>{' '}
+          of {pages}
+        </label>
+        <button
+          className="button secondary compact"
+          disabled={page + 1 === pages}
+          onClick={() => goTo(page + 1)}
+        >
+          Next
+        </button>
+      </nav>
+    );
+  }
   const reviewIds = scope.filter((id) => reviewDraftIds.has(id) && !blockedIds.has(id));
   const scopedProposalCount = reviewIds.length;
   const draftCount = companyListings.filter((listing) => reviewDraftIds.has(listing.id)).length;
@@ -547,17 +611,31 @@ export function InventoryScreen({
               <button
                 className="text-button"
                 onClick={() => {
-                  const edit = tableRef.current?.querySelector<HTMLInputElement>(
-                    'tr[hidden] input[data-unsaved]',
+                  const reset = {
+                    companyId,
+                    accountId,
+                    query: '',
+                    brand: '',
+                    pack: '',
+                    view: 'all' as const,
+                  };
+                  const target = inventoryGroups(state, reset).findIndex(({ item }) =>
+                    hiddenEdits.has(item.id),
                   );
                   flushSync(() => {
+                    setPosition({
+                      filterKey: JSON.stringify(reset),
+                      page: Math.floor(Math.max(0, target) / itemsPerPage),
+                    });
                     setQuery('');
                     setBrand('');
                     setPack('');
                     setView('all');
                     setItemsExpanded(hiddenEdits, true);
                   });
-                  edit?.focus();
+                  tableRef.current
+                    ?.querySelector<HTMLInputElement>('tr:not([hidden]) input[data-unsaved]')
+                    ?.focus();
                 }}
               >
                 Show unsaved edits
@@ -690,6 +768,7 @@ export function InventoryScreen({
             <strong>
               {scope.length} {selected.length ? 'selected' : 'filtered'}{' '}
               {scope.length === 1 ? 'listing' : 'listings'}
+              {pages > 1 && ' across all pages'}
             </strong>
             <span>
               {selected.length
@@ -780,6 +859,7 @@ export function InventoryScreen({
             onFixPack={(item, listingId) => setMapping({ item, listingId })}
           />
         )}
+        {pageControls(false)}
         {groups.length === 0 ? (
           <div className="empty-state">
             <Icon name="search" />
@@ -887,6 +967,7 @@ export function InventoryScreen({
             </table>
           </div>
         )}
+        {pageControls(true)}
       </section>
       <div className="info-strip">
         <Icon name="info" />

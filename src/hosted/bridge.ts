@@ -12,6 +12,10 @@ import { connectorProtocol, registrationEnded } from '../shared/connector.js';
 import { InputError } from '../server/validation.js';
 import { digest } from './access.js';
 
+function registrationCutoff() {
+  return Date.now() - 15 * 60_000;
+}
+
 function companies(value: unknown): TallyCompany[] {
   if (
     !Array.isArray(value) ||
@@ -80,7 +84,7 @@ export class HostedBridge {
   private computer(active: boolean): Computer | null {
     const row = this.db
       .prepare('SELECT * FROM computers WHERE active=? AND (active=1 OR registered>?)')
-      .get(Number(active), Date.now() - 15 * 60_000);
+      .get(Number(active), registrationCutoff());
     return row
       ? {
           id: digest(String(row.token)),
@@ -129,6 +133,14 @@ export class HostedBridge {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const candidate = this.computer(false);
+      if (!candidate) {
+        const expired = this.db.prepare('SELECT token FROM computers WHERE active=0').get();
+        if (expired && id === digest(String(expired.token)))
+          throw new InputError(
+            'This registration expired. Run Install.cmd -Reconnect on the intended Tally computer and confirm it in Connections within 15 minutes.',
+            409,
+          );
+      }
       if (!candidate || id !== candidate.id || !Array.isArray(selection) || !selection.length)
         throw new InputError('Open a current computer registration and select companies.', 409);
       const chosen = candidate.companies.filter((c) => selection.includes(c.externalId));
@@ -159,7 +171,10 @@ export class HostedBridge {
     for (const work of [...this.pending.values()]) work.reject(error);
   }
   authorized(token: string) {
-    const row = this.db.prepare('SELECT active FROM computers WHERE token=?').get(digest(token));
+    // Existing connectors stop polling only on the workspace's exact registration-ended response.
+    const row = this.db
+      .prepare('SELECT active FROM computers WHERE token=? AND (active=1 OR registered>?)')
+      .get(digest(token), registrationCutoff());
     if (!row) throw new InputError(registrationEnded, 401);
     if (!row.active) throw new InputError('Confirm this computer in Connections.', 409);
   }

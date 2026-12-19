@@ -8,6 +8,7 @@ import {
 } from '../../src/adapters/flipkart-listings.js';
 import {
   FlipkartBillingClient,
+  summarizeShipments,
   type FlipkartBillingOrder,
 } from '../../src/adapters/flipkart-billing.js';
 import type { TallySalesBill, TallyStockItem } from '../../src/adapters/tally.js';
@@ -615,6 +616,60 @@ test('learning the seller ID on the same catalogue keeps both mapped items synci
     'seller-a',
   );
 });
+
+test('an unavailable package count holds a sale without losing the last good reservation input', async (t) => {
+  const s = await twoMappedItems(t, { packSource: 'packages' });
+  const { companyId, id } = s.item;
+  const saved = () => s.f.store.readReservationInputs(companyId)[id]?.[s.account.id];
+  const refresh = () => s.service.refreshInventory(companyId, s.account.id);
+  const baseline = saved();
+  assert.equal(baseline?.units, 0);
+  s.setTallyOutage('all');
+  recordMappedSale(s);
+  await refresh();
+  assert.deepEqual(s.quantities(), [3, 6, 11]);
+  s.f.setFailImport(true);
+  const failure = await refresh();
+  assert.equal(failure.refresh.partial, true);
+  assert.deepEqual(saved(), baseline);
+  assert.deepEqual(s.quantities(), [3, 6, 11]);
+  s.f.setFailImport(false);
+  s.orders.push({ ...s.orders[0], orderId: 'next', orderItemId: 'next-line' });
+  await refresh();
+  await refresh();
+  assert.deepEqual(saved(), baseline);
+  assert.deepEqual(s.quantities(), [2, 4, 11]);
+  s.remote.packageCount = 3;
+  await refresh();
+  assert.equal(saved(), undefined, 'a changed package count still requires review');
+});
+
+for (const offline of [true, false]) {
+  test(`a previously synchronized shipment expands once while Tally is ${offline ? 'offline' : 'online'}`, async (t) => {
+    const s = await twoMappedItems(t);
+    const { companyId, id } = s.item;
+    const refresh = () => s.service.refreshInventory(companyId, s.account.id);
+    recordMappedSale(s);
+    s.orders[0].stockShipmentId = 'A';
+    await refresh();
+    assert.deepEqual(s.quantities(), [7, 7, 11]);
+    if (offline) s.setTallyOutage('all');
+    s.remote.locations[0].quantity = 5;
+    s.orders[0] = summarizeShipments({ ...s.orders[0], quantity: 3 }, [
+      { shipmentId: 'A', quantity: 1, invoiceNumber: null },
+      { shipmentId: 'B', quantity: 2, invoiceNumber: null },
+    ]);
+    const expanded = await refresh();
+    assert.equal(expanded.inventoryReservations?.[companyId].items[id].units, 3);
+    assert.deepEqual(s.quantities(), [5, 5, 11]);
+    const writes = s.f.writes.length;
+    await refresh();
+    s.setTallyOutage(null);
+    await refresh();
+    assert.equal(s.f.writes.length, writes);
+    assert.deepEqual(s.quantities(), [5, 5, 11]);
+  });
+}
 
 test('a reported package change holds a shared sale until its conversion is verified', async (t) => {
   const s = await twoMappedItems(t, { packSource: 'packages' });
@@ -1348,6 +1403,84 @@ test('company preview holds the mapped order’s four units while its status nee
   assert.equal(verified.status, 'ready');
   assert.equal(verified.proposed, 0);
   assert.equal(s.f.writes.length, 0);
+});
+
+test('company preview estimates saved stock without making a sale receipt or allowing a trial', async (t) => {
+  const s = await mappedInventory(t, 'manual', { packSize: 1, physical: 10, tyreFloor: false });
+  const { companyId, id } = s.item;
+  await s.service.refresh(companyId);
+  s.setTallyOutage('all');
+  await s.service.refresh(companyId);
+  const before = s.f.store.readStockCoverage(companyId);
+  const inputs = s.f.store.readReservationInputs(companyId);
+  const observations = s.f.store.readInventoryReservations();
+  const first = await s.service.automationReviews.preview(companyId);
+  const [row] = first.rows;
+  assert.deepEqual(
+    [row.status, row.observed, row.proposed],
+    ['saved', 5, 10],
+    row.reason ?? undefined,
+  );
+  assert.ok(row.oldestSavedAt);
+  assert.ok(Date.parse(row.oldestSavedAt) <= Date.parse(first.createdAt));
+  await assert.rejects(
+    s.service.automationReviews.trial(companyId, first.id, row.listingId),
+    /ready listing/,
+  );
+  const reviewed = await s.service.automationReviews.preview(companyId);
+  recordMappedSale(s);
+  await assert.rejects(
+    s.service.automationReviews.enable(companyId, reviewed.id, () =>
+      s.service.automation(companyId, true),
+    ),
+    /scope or stock changed/,
+  );
+  const next = await s.service.automationReviews.preview(companyId);
+  assert.equal(next.rows[0].proposed, 9);
+  const keepBack = await s.service.previewKeepBack(companyId, id);
+  assert.deepEqual(
+    [keepBack.physical, keepBack.reservedUnits, keepBack.savedInputs],
+    [10, 1, true],
+  );
+  assert.equal(s.f.writes.length, 0);
+  assert.deepEqual(s.f.store.readStockCoverage(companyId), before);
+  assert.deepEqual(s.f.store.readReservationInputs(companyId), inputs);
+  assert.deepEqual(s.f.store.readInventoryReservations(), observations);
+  await s.service.automationReviews.enable(companyId, next.id, () =>
+    s.service.automation(companyId, true),
+  );
+  assert.equal(s.service.snapshot().companies.find((c) => c.id === companyId)?.automation, true);
+});
+
+test('a saved-input calculation and a newer blocked reservation show different states on both screens', async (t) => {
+  const s = await mappedInventory(t);
+  const { companyId, id } = s.item;
+  await s.service.refresh(companyId);
+  s.service.automation(companyId, true);
+  s.setOrdersOffline(true);
+  await s.service.calculateAvailable(companyId, [s.listing.id]);
+  const status = () => {
+    const snapshot = s.service.snapshot();
+    const inventory = snapshot.listings.find((row) => row.id === s.listing.id)!;
+    const listing = s.f.service
+      .page(new URLSearchParams({ accountId: s.account.id }))
+      .listings.find((row) => row.id === s.remote.id)!;
+    assert.equal(
+      listing.stockPolicies.find((row) => row.locationId === s.listing.location)?.automationStatus,
+      inventory.automationStatus,
+    );
+    return inventory.automationStatus!;
+  };
+  assert.match(status(), /Last calculation used saved inputs/);
+  s.f.store.saveInventoryReservationCheck(
+    companyId,
+    new Date(Date.now() + 100).toISOString(),
+    {},
+    { [id]: 'Confirm the item quantity.' },
+    { scope: s.f.store.readInventoryReservationScope(companyId)! },
+  );
+  assert.match(status(), /Last reservation check blocked. Confirm the item quantity/);
+  assert.doesNotMatch(status(), /Ready|used saved inputs/);
 });
 
 test('company preview and trial use calculated stock, preserve drafts, and require fresh approval for each destination', async (t) => {
@@ -4227,6 +4360,32 @@ test('price Apply preserves companion price and leaves stock/pause policies unch
   assert.deepEqual(f.writes, [{ token: 'seller-a', kind: 'price', mrp: 5000, price: 3500 }]);
   assert.equal(result.listing.locations[0].quantity, 5);
   assert.ok(f.store.read().listings.every((row) => !row.paused));
+});
+
+test('a price discrepancy shows the two values and explains the stock block without resending', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  const listing = f.listing(account.id);
+  f.onNextRead(() =>
+    f.onNextRead(() => {
+      f.remote.get('seller-a')![0].sellingPrice = 3650;
+    }),
+  );
+  const result = await f.service.apply({
+    accountId: account.id,
+    listingId: listing.id,
+    version: listing.version,
+    edit: { kind: 'price', field: 'sellingPrice', value: 3700 },
+  });
+  assert.equal(result.change.state, 'uncertain');
+  assert.match(
+    result.change.message,
+    /selling price ₹3700.*₹3650.*Stock and price updates.*on hold/,
+  );
+  await assert.rejects(f.stock(account.id, 0));
+  const checked = await f.service.reconcile({ accountId: account.id, changeId: result.change.id });
+  assert.equal(checked.change.state, 'uncertain');
+  assert.equal(f.writes.length, 1);
 });
 
 test('applying stock at a location with unknown status preserves sync and records no attempt', async (t) => {

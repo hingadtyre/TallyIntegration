@@ -462,7 +462,16 @@ function MarketplaceListings({
           readInFlight.current = false;
       });
     return () => controller.abort();
-  }, [account.id, account.lastRefreshedAt, query, revision, importRevision, resultRevision]);
+  }, [
+    account.id,
+    account.lastRefreshedAt,
+    account.lastRefreshFailed,
+    account.catalogOwnershipVerified,
+    query,
+    revision,
+    importRevision,
+    resultRevision,
+  ]);
   const awaitingStock =
     !demo &&
     data?.changes.some(
@@ -532,10 +541,13 @@ function MarketplaceListings({
   const loading = !data && !readError;
   const refreshing = catalogueImport?.pending || (loadedRevision !== importRevision && !readError);
   const firstImport = refreshing && !data?.total && !data?.lastRefreshedAt;
+  const refreshFailed =
+    !!refreshError || (!!account.lastRefreshFailed && lastSuccess === account.lastRefreshedAt);
   const verifyBeforeEditing =
     !demo &&
-    (Boolean(refreshError) ||
-      (data?.catalogOwnershipVerified ?? account.catalogOwnershipVerified) === false);
+    (refreshFailed ||
+      account.catalogOwnershipVerified === false ||
+      data?.catalogOwnershipVerified === false);
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
   return (
     <>
@@ -567,10 +579,7 @@ function MarketplaceListings({
             source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
             action="Last refreshed"
             at={lastSuccess}
-            failed={
-              !!refreshError ||
-              (account.lastRefreshFailed && lastSuccess === account.lastRefreshedAt)
-            }
+            failed={refreshFailed}
           />
         </div>
       </div>
@@ -698,7 +707,7 @@ function MarketplaceListings({
                     pending={pendingListings.includes(listing.id)}
                     failure={rowErrors[listing.id]}
                     onReload={() => setRevision((value) => value + 1)}
-                    onOpenReview={(review) => onOpenInventory({ accountId: account.id, review })}
+                    onOpenInventory={onOpenInventory}
                     onEdit={setEditor}
                     onResult={applyResult}
                     onReviewRecovery={openRecovery}
@@ -747,6 +756,7 @@ function MarketplaceListings({
       {editor && (
         <MarketplaceListingEditor
           account={account}
+          verifyBeforeEditing={verifyBeforeEditing}
           savedChanges={data?.changes}
           savedListing={data?.listings.find((listing) => listing.id === editor.listing.id)}
           target={editor}
@@ -796,7 +806,7 @@ function MarketplaceListingRow({
   pending,
   failure,
   onReload,
-  onOpenReview,
+  onOpenInventory,
   onEdit,
   onResult,
   onReviewRecovery,
@@ -808,7 +818,7 @@ function MarketplaceListingRow({
   pending: boolean;
   failure?: { message: string; uncertain: boolean };
   onReload: () => void;
-  onOpenReview: (review: Review) => void;
+  onOpenInventory: OpenInventory;
   onEdit: (target: MarketplaceEditorTarget) => void;
   onResult: (result: MarketplaceApplyResult) => void;
   onReviewRecovery: (change: MarketplaceChange) => void;
@@ -865,9 +875,34 @@ function MarketplaceListingRow({
         },
         controller.signal,
       );
-      if (!controller.signal.aborted) onOpenReview(review);
+      if (!controller.signal.aborted)
+        await onOpenInventory({ accountId: listing.accountId, review });
     } catch (failure) {
       if (!controller.signal.aborted) setError(errorMessage(failure));
+    } finally {
+      setResuming(false);
+    }
+  }
+  async function openStockSetup(
+    policy: MarketplaceListingView['stockPolicies'][number],
+    trigger: HTMLButtonElement,
+  ) {
+    if (resuming || !policy.companyId) return;
+    setError('');
+    setResuming(true);
+    try {
+      await onOpenInventory(
+        {
+          companyId: policy.companyId,
+          accountId: listing.accountId,
+          listingId: policy.listingId,
+          sku: listing.sku,
+          location: policy.locationId,
+        },
+        () => trigger.isConnected,
+      );
+    } catch (failure) {
+      if (trigger.isConnected) setError(errorMessage(failure));
     } finally {
       setResuming(false);
     }
@@ -1029,7 +1064,19 @@ function MarketplaceListingRow({
                   {policy?.companyName ?? 'Not mapped to Tally'}
                   {policy?.policy === 'limited' && ` · ${formatRemainingSales(policy.remaining)}`}
                 </small>
-                {policy?.paused && policy.companyId ? (
+                {policy?.billingOnly ? (
+                  <>
+                    <small>Billing only</small>
+                    <button
+                      className="text-button"
+                      disabled={viewer || pending || checking || resuming}
+                      aria-label={`Set up stock sync in Inventory for ${listing.sku} at ${location.id}`}
+                      onClick={(event) => void openStockSetup(policy, event.currentTarget)}
+                    >
+                      Set up stock sync in Inventory
+                    </button>
+                  </>
+                ) : policy?.paused && policy.companyId ? (
                   <ResumeSyncButton
                     sku={listing.sku}
                     location={location.id}
@@ -1044,7 +1091,7 @@ function MarketplaceListingRow({
                     </small>
                   )
                 )}
-                {policy?.proposalIssue ? (
+                {policy?.billingOnly ? null : policy?.proposalIssue ? (
                   <small className="text-amber" role="status">
                     Last calculation could not verify stock. {policy.proposalIssue}{' '}
                     {policy.paused

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Listing, Snapshot } from '../shared/contracts.js';
+import { billingOnlyMapping, type Listing, type Snapshot } from '../shared/contracts.js';
 import type {
   MarketplaceListing,
   MarketplaceListingView,
@@ -43,7 +43,9 @@ export function listingView(listing: MarketplaceListing, state: Snapshot): Marke
       .map((row) => {
         const item = state.items.find((entry) => entry.id === row.itemId);
         const companyId = item?.companyId;
+        const billingOnly = !!item && billingOnlyMapping(row);
         const resume =
+          !billingOnly &&
           row.paused &&
           state.proposals.find(
             (draft) =>
@@ -56,6 +58,7 @@ export function listingView(listing: MarketplaceListing, state: Snapshot): Marke
           listingVersion: row.version,
           locationId: row.location,
           companyId,
+          ...(billingOnly && { billingOnly }),
           ...(item?.keepBackUnits && { keepBackUnits: item.keepBackUnits }),
           companyName:
             state.companies.find((company) => company.id === companyId)?.name ?? 'Not mapped',
@@ -63,7 +66,7 @@ export function listingView(listing: MarketplaceListing, state: Snapshot): Marke
           remaining: row.remaining,
           paused: row.paused,
           automationStatus: row.automationStatus,
-          ...(row.proposalIssue && { proposalIssue: row.proposalIssue }),
+          ...(!billingOnly && row.proposalIssue && { proposalIssue: row.proposalIssue }),
           ...(resume && !row.proposalIssue && { resumeQuantity: resume.quantity }),
         };
       }),

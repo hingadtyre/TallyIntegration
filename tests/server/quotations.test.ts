@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
+import pdfMake from 'pdfmake';
 import { serverFixture, listen, close } from '../support/server-fixture.js';
 import { createApp } from '../../src/server/http.js';
 import { Store } from '../../src/server/store.js';
@@ -97,6 +98,79 @@ test('quotation preview, issue, retrieve and restore use one company and preserv
   } finally {
     restored.close();
   }
+});
+
+test('an unissued preview expires at midnight in India and retries of an issued PDF still succeed', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T18:29:59Z') });
+  const { quotations } = serverFixture(t).store;
+  const command = (action: string, input: object) =>
+    quotations.command(action, { companyId: 'demo-a', ...input });
+  await command('profile', { version: 0, profile: { ...emptyProfile, name: 'Sample' } });
+  const draft = { id: 'overnight', version: 1 };
+  const details = {
+    ...blankQuotation(''),
+    validUntil: '2026-12-01',
+    lines: [{ ...blankLine('Tyre'), price: '100' }],
+  };
+  await command('new', { id: draft.id });
+  await command('save', { ...draft, version: 0, details });
+  const preview = await command('preview', draft);
+  assert.ok('key' in preview);
+  t.mock.timers.setTime(Date.parse('2026-12-01T18:30:00Z'));
+  await assert.rejects(command('issue', { ...draft, key: preview.key }), /preview the PDF again/);
+  await assert.rejects(command('preview', draft), /validity date/);
+  await command('save', { ...draft, details: { ...details, validUntil: '' } });
+  const current = { ...draft, version: 2 };
+  const updated = await command('preview', current);
+  assert.ok('key' in updated);
+  const issue = () => command('issue', { ...current, key: updated.key });
+  const issued = await issue();
+  assert.ok('issued' in issued && issued.issued);
+  assert.equal(issued.date, '2026-12-02');
+  t.mock.timers.setTime(Date.parse('2026-12-02T18:30:00Z'));
+  assert.deepEqual(await issue(), issued);
+  assert.deepEqual(await command('issued-pdf', current), { pdf: updated.pdf });
+});
+
+test('long unbroken quotation fields wrap without pushing prices beyond the A4 margins', async () => {
+  const code = 'A'.repeat(48);
+  const doc = quotationDocument(
+    { ...emptyProfile, name: 'S'.repeat(80) },
+    {
+      id: 'a',
+      number: 1,
+      date: '2026-12-06',
+      issued: false,
+      version: 0,
+      party: code,
+      details: {
+        ...blankQuotation('T'.repeat(150)),
+        party: code,
+        reference: 'R'.repeat(100),
+        lines: [{ ...blankLine(code, 'pcs'), price: '100' }],
+      },
+    },
+  );
+  // Inspect the rendered lines, since the template alone cannot tell us where pdfmake put them.
+  const stream = await pdfMake.createPdf(doc).getStream();
+  type Line = { x: number; getWidth(): number; inlines: { text: string }[] };
+  const pages = (
+    stream as typeof stream & {
+      _pdfMakePages: { items: { type: string; item: Line }[] }[];
+    }
+  )._pdfMakePages;
+  stream.end();
+  const text = pages.flatMap((page) =>
+    page.items
+      .filter(({ type }) => type === 'line')
+      .map(({ item }) => {
+        const line = item.inlines.map((inline) => inline.text).join('');
+        assert.ok(item.x >= 37.99 && item.x + item.getWidth() <= 557.29, line);
+        return line;
+      }),
+  );
+  assert.equal(text.filter((line) => line === '₹100.00').length, 3);
+  assert.equal(text.filter((line) => /^A+$/.test(line)).join(''), code + code);
 });
 
 test('quotation template keeps inclusive amounts, hides empty party fields and totals alternatives independently', () => {

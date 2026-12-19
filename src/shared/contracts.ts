@@ -74,11 +74,23 @@ export interface VerifiedItemReservations extends ItemReservations {
 export interface InventoryReservationCheck {
   items: Record<string, VerifiedItemReservations>;
   issues: Record<string, string>;
+  /** The latest attempt calculated this item successfully using older inputs. */
+  usingSaved?: Record<string, true>;
   error?: string;
   attemptedAt?: string;
   /** Original order cutoff for the latest full check that verified every company item. */
   lastSuccessfulAt?: string;
   latestWholeCheckFailed?: boolean;
+}
+
+export function reservationIssue(check: InventoryReservationCheck | undefined, itemId: string) {
+  if (!check) return undefined;
+  const observation = check.items[itemId];
+  const checkedAt = observation?.calculatedAt ?? observation?.checkedAt;
+  return (
+    check.issues[itemId] ||
+    (checkedAt && check.attemptedAt && checkedAt > check.attemptedAt ? undefined : check.error)
+  );
 }
 /** Token issuance is not verification of seller identity, listings or publication access. */
 export interface FlipkartConnectionStatus {

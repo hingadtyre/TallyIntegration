@@ -502,6 +502,8 @@ test('wrong seller, listing identity, location, company, item, unit, quantity or
 test('manual choices preserve identical candidates until the seller confirms and a voucher line can only pay for one order', () => {
   const f = fixture();
   f.rule.field = 'manual';
+  f.bill.reference = '';
+  f.bill.number = 'unassigned';
   const otherOrder = { ...f.order, orderItemId: 'OI-2', orderId: 'OD-13' };
   const otherBill = { ...f.bill, externalId: 'another-guid', number: 'another-number' };
   const orders = [f.order, otherOrder];
@@ -531,6 +533,45 @@ test('manual choices preserve identical candidates until the seller confirms and
     const row = f.match(orders, changed).rows[0];
     assert.equal(row.status, 'review');
     assert.equal(row.bill, null);
+  }
+});
+
+test('ordinary confirmation refuses another sale’s identifiers and rechecks a previously saved choice', () => {
+  const f = fixture();
+  const other = { ...f.order, orderId: 'OD-13', orderItemId: 'OI-2', invoiceNumber: 'INV/13' };
+  const orders = [f.order, other];
+  f.bill.reference = '';
+  f.bill.number = 'TALLY-12';
+  for (const field of ['reference', 'manual'] as const) {
+    f.rule.field = field;
+    const initial = f.match(orders);
+    f.saved.links.push(initial.links.get(f.order.orderItemId)!.get(f.bill.externalId)!);
+    assert.equal(f.match(orders).rows[0].status, 'matched');
+    for (const edit of [
+      { narration: 'Sale for OD-13.' },
+      { narration: 'Sale for OI-2' },
+      { number: 'INV/13' },
+      { reference: 'OD-13' },
+    ]) {
+      const disputed = f.match(orders, [{ ...f.bill, ...edit }]);
+      assert.equal(disputed.rows[0].status, 'review');
+      assert.equal(disputed.rows[0].bill, null);
+      assert.equal(disputed.links.get(f.order.orderItemId)?.size, 0);
+    }
+    f.saved.links.pop();
+    const conflict = { ...f.bill, narration: 'Sale for OD-13.' };
+    const preview = f.match(orders, [conflict]);
+    assert.deepEqual(preview.rows[0].candidates, []);
+    assert.equal(preview.rows[1].candidates.length, 1);
+    assert.equal(
+      f.match(orders, [{ ...f.bill, narration: 'OD-130' }]).rows[0].candidates.length,
+      1,
+    );
+    assert.deepEqual(
+      f.find(conflict.number, [{ accountId: 'another-seller', order: other }], [conflict]).rows[0]
+        .candidates,
+      [],
+    );
   }
 });
 

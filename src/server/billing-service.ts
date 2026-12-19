@@ -102,7 +102,11 @@ function evidenceDigest(rule: BillingRule, match: Matches): string {
       );
     }
   }
-  const rows = match.rows.map((row) => ({ ...row, statusVerifiedAt: undefined }));
+  const rows = match.rows.map((row) => ({
+    ...row,
+    statusVerifiedAt: undefined,
+    shipments: row.shipments?.map((shipment) => ({ ...shipment, statusVerifiedAt: undefined })),
+  }));
   return fingerprint([rule, rows, candidates.sort()]);
 }
 

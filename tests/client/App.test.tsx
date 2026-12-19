@@ -64,6 +64,48 @@ test('Inventory labels the three source checks and identifies the selected selle
   assert.ok(logo.closest('[title="Flipkart"]'));
 });
 
+test('Inventory pages whole items while keeping edits, filters and bulk selections across pages', async (t) => {
+  const state = initialState('demo', 'unused');
+  const base = state.items.find((item) => item.id === 'item-a')!;
+  const mapping = state.listings.find((row) => row.itemId === base.id)!;
+  state.items = Array.from({ length: 51 }, (_, i) => ({
+    ...base,
+    name: 'Tyre ' + String(i + 1).padStart(2, '0'),
+    id: 'tyre-' + i,
+  }));
+  state.listings = state.items.map((item) => ({
+    ...mapping,
+    id: 'listing-' + item.id,
+    itemId: item.id,
+    sku: 'SKU-' + item.name,
+  }));
+  state.proposals = [];
+  t.mock.method(globalThis, 'fetch', async () => response(state));
+  render(<App />);
+  const selectAll = await screen.findByLabelText('Select all filtered listings');
+  assert.equal(document.querySelectorAll('.parent-row').length, 50);
+  assert.equal(screen.queryByText('Tyre 51'), null);
+  fireEvent.click(selectAll);
+  assert.ok(screen.getByText(/51 selected listings across all pages/));
+  const page = screen.getByLabelText('Stock item page');
+  fireEvent.change(page, { target: { value: '1' } });
+  assert.equal(screen.getByLabelText<HTMLInputElement>('Select SKU-Tyre 51').checked, true);
+  const label = 'Keep back from marketplaces for Tyre 51';
+  fireEvent.change(screen.getByLabelText(label), { target: { value: '4' } });
+  fireEvent.change(page, { target: { value: '0' } });
+  assert.equal(screen.queryByText(/hidden by filters/), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Show unsaved edits' }));
+  assert.equal(screen.getByLabelText<HTMLInputElement>(label).value, '4');
+  assert.equal(document.activeElement, screen.getByLabelText(label));
+  const search = screen.getByLabelText('Search stock items and listings');
+  fireEvent.change(search, { target: { value: 'Tyre 01' } });
+  assert.ok(screen.getByText(/50 hidden by filters/));
+  fireEvent.change(search, { target: { value: '' } });
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Stock item page').value, '0');
+  fireEvent.click(screen.getByRole('button', { name: 'Show unsaved edits' }));
+  assert.equal(screen.getByLabelText<HTMLInputElement>(label).value, '4');
+});
+
 test('Inventory orders mapped listings by the displayed Set of, then SKU and pickup location', async (t) => {
   const state = initialState('demo', 'unused');
   const base = state.listings.find((listing) => listing.itemId === 'item-a')!;
@@ -626,6 +668,72 @@ for (const scenario of [
     });
   });
 }
+
+test('an open keep-back draft rechecks changed reservations and outages without repeating identical polls', async (t) => {
+  const state = initialState('demo', 'unused');
+  const item = state.items.find((row) => row.id === 'item-a')!;
+  const company = state.companies.find((row) => row.id === item.companyId)!;
+  const checkedAt = '2026-12-01T10:00:00.000Z';
+  company.automation = true;
+  company.stockTrackingFrom = checkedAt;
+  item.keepBackUnits = 2;
+  item.physical = 10;
+  const balance = {
+    physical: 10,
+    itemVersion: item.version,
+    checkedAt,
+    keepBackUnits: 2,
+    units: 0,
+    unit: item.unit,
+    bySeller: [],
+  };
+  state.inventoryReservations = { [company.id]: { items: { [item.id]: balance }, issues: {} } };
+  const fresh = { physical: 10, reservedUnits: 0, itemVersion: item.version };
+  const slow = pendingResponse();
+  const latest = pendingResponse();
+  let checks = 0;
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const poll = () => act(async () => t.mock.timers.tick(15_000));
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/state') return response(state);
+    assert.equal(url, '/api/items/keep-back/preview');
+    checks++;
+    if (checks === 1) return response(fresh);
+    return checks === 2 ? slow.promise : latest.promise;
+  });
+  render(<App />);
+  const field = await screen.findByLabelText<HTMLInputElement>(
+    `Keep back from marketplaces for ${item.name}`,
+  );
+  const form = within(field.closest('form')!);
+  fireEvent.change(field, { target: { value: '0' } });
+  await form.findByText('Available for marketplaces');
+  await poll();
+  assert.equal(checks, 1);
+  balance.units = 3;
+  await poll();
+  assert.equal(checks, 2);
+  assert.equal(form.queryByText('Available for marketplaces'), null);
+  assert.ok(form.getByText('Checking unbilled orders…'));
+  assert.ok(form.getByText(/Keeping back fewer units can increase/));
+  company.stockIssue = 'read-failed';
+  await poll();
+  assert.equal(checks, 3);
+  fireEvent.change(field, { target: { value: '1' } });
+  await act(async () =>
+    latest.resolve(
+      response({ ...fresh, reservedUnits: 3, savedInputs: true, oldestSavedAt: checkedAt }),
+    ),
+  );
+  await act(async () => slow.resolve(response(fresh)));
+  await poll();
+  assert.equal(checks, 3);
+  assert.equal(field.value, '1');
+  assert.ok(form.getByText('Available using saved inputs'));
+  assert.ok(form.getByText('6 ' + item.unit));
+  assert.ok(form.getByText('Oldest saved input · ' + formatDateTime(checkedAt)));
+  assert.ok(form.getByText(/Keeping back fewer units can increase/));
+});
 
 test('edits keep-back on a collapsed Tally item, previews order reservations, and saves only on request', async (t) => {
   const state = initialState('demo', 'unused');
@@ -1863,6 +1971,19 @@ test('company activation reviews every seller across filters and requires a fres
       itemName: 'Pair',
     },
     {
+      listingId: 'saved-b',
+      sku: 'SAVED',
+      accountId: 'b',
+      account: 'Seller B',
+      location: 'West',
+      observed: 5,
+      proposed: 10,
+      status: 'saved',
+      oldestSavedAt: '2026-11-15T10:00:00.000Z',
+      reason: null,
+      itemName: 'Tyre',
+    },
+    {
       listingId: 'blocked-b',
       sku: 'UNKNOWN',
       accountId: 'b',
@@ -1930,10 +2051,14 @@ test('company activation reviews every seller across filters and requires a fres
   const review = await screen.findByRole('dialog', { name: 'Review automatic updates' });
   assert.ok(within(review).getByRole('heading', { name: 'Seller B' }));
   assert.ok(within(review).getByText('Verify Set of.'));
-  assert.ok(within(review).getByText('1 would change'));
+  assert.ok(within(review).getByText('2 would change'));
+  assert.ok(within(review).getByText(/including increases/));
+  assert.ok(within(review).getByText(/Oldest input/));
   assert.ok(within(review).getByText('Already matches'));
   assert.deepEqual(writes, []);
   fireEvent.click(within(review).getByRole('button', { name: 'Try one listing' }));
+  assert.equal(within(review).queryByRole('button', { name: /Choose SAVED/ }), null);
+  assert.ok(within(review).getByText('Fresh check required'));
   fireEvent.click(
     within(review).getByRole('button', { name: 'Choose TRIAL at North for Seller A' }),
   );
@@ -1944,7 +2069,7 @@ test('company activation reviews every seller across filters and requires a fres
   assert.equal(within(review).queryByRole('button', { name: /Publish this/ }), null);
   assert.equal(within(review).queryByRole('button', { name: /Enable automatic/ }), null);
   fireEvent.click(within(review).getByRole('button', { name: 'Refresh company preview' }));
-  await within(review).findByText('0 would change');
+  await within(review).findByText('1 would change');
   fireEvent.click(
     within(review).getByRole('button', { name: 'Enable automatic updates for this company' }),
   );

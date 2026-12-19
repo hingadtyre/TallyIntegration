@@ -873,6 +873,53 @@ test('a failed shipment retry replaces the earlier read for that fulfilment type
   assert.equal(restored.billed.length, 2);
 });
 
+test('a voucher naming a competing order is rejected before saving and invalidates an older seller confirmation', async (t) => {
+  const f = fixture(t);
+  const target = f.sale('OI-A', 'OD-A');
+  const competitor = f.sale('OI-B', 'OD-B');
+  f.orders.set('standard', [target, competitor]);
+  const bill = f.voucher('SALE-22', '');
+  f.bills.push(bill);
+  const tally = f.sources.tally('');
+  f.sources.tally = () => ({
+    ...tally,
+    listLedgers: async () => [{ externalId: 'ledger', name: 'Ledger' }],
+  });
+  const billing = new BillingService(f.store, f.sources);
+  const command = (action: string, input: object) =>
+    billing.command(
+      '/api/billing/' + action,
+      { companyId: f.companyId, accountId: f.accountId, ...input },
+      async () => f.accountId,
+    );
+  const preview = () =>
+    command('preview', {
+      ledgerId: 'ledger',
+      field: 'reference',
+      reference: 'orderId',
+      days: 7,
+    }) as Promise<BillingReport>;
+  const save = (previewId: string) =>
+    command('match', { previewId, orderItemId: target.orderItemId, billId: bill.externalId });
+  const original = await preview();
+  assert.equal(original.rows[0].candidates.length, 1);
+  bill.narration = 'Sale for OD-B';
+  await assert.rejects(save(original.previewId), /evidence changed/);
+  const disputed = await preview();
+  assert.deepEqual(disputed.rows[0].candidates, []);
+  await assert.rejects(save(disputed.previewId), /available candidate/);
+  assert.deepEqual(f.store.readBilling().links, []);
+  bill.narration = '';
+  await save((await preview()).previewId);
+  assert.equal((await f.history()).billed[0].orderItemId, target.orderItemId);
+  bill.narration = 'Sale for OD-B';
+  const rechecked = await f.history();
+  assert.deepEqual(rechecked.billed, []);
+  const stale = rechecked.orders.find((order) => order.orderItemId === target.orderItemId)!;
+  assert.equal(stale.status, 'review');
+  assert.ok(stale.linkToken);
+});
+
 test('a saved manual match waits for complete shipment and invoice evidence while an independent order-ID match stays billed', async (t) => {
   const f = fixture(t);
   const manual = f.sale('manual-line');
@@ -915,6 +962,10 @@ test('a saved manual match waits for complete shipment and invoice evidence whil
   const pending = denied.orders.find((row) => row.orderItemId === manual.orderItemId)!;
   assert.equal(pending.status, 'review');
   assert.equal(pending.manualBillNumber, 'MANUAL');
+  assert.equal(
+    denied.orders.find((row) => row.orderItemId === automatic.orderItemId)?.billCheckIncomplete,
+    undefined,
+  );
   f.orders.set('standard', [{ ...manual, invoiceNumber: 'FK-MANUAL' }, automatic]);
   const retry = await f.history({ checkId: denied.check.id, retryGroup: 'standard' });
   assert.equal(retry.check?.complete, true);
@@ -1171,6 +1222,128 @@ test('a failed invoice lookup on a billable shipment offers a retry while its si
     [['sent', 'SALE-SENT']],
   );
   assert.equal(retried.orders[0].status, 'review');
+  assert.equal(
+    retried.orders[0].shipments?.find((part) => part.shipmentId === 'held')?.marketplaceHold,
+    true,
+  );
+  assert.equal(retried.orders[0].canFindBill, false);
+  const waiting = (await f.command('tracked-page', { filter: 'waiting' })) as TrackedBillPage;
+  assert.equal(waiting.orders[0].orderItemId, order.orderItemId);
+});
+
+test('single and split Flipkart invoice numbers are searchable independently of the Tally bill numbers', async (t) => {
+  const f = fixture(t, true, 'tracked', 'invoiceNumber');
+  const single = {
+    ...f.sale('one'),
+    stockShipmentId: 'first',
+    invoiceNumber: 'INV-21',
+    marketplaceStatus: 'PACKED',
+  };
+  const split = summarizeShipments({ ...f.sale('many'), quantity: 2 }, [
+    { shipmentId: 'a', quantity: 1, invoiceNumber: 'INV-22', marketplaceStatus: 'PACKED' },
+    { shipmentId: 'b', quantity: 1, invoiceNumber: 'INV-23', marketplaceStatus: 'PACKED' },
+  ]);
+  f.orders.set('standard', [single, split]);
+  f.bills.push(f.voucher('TALLY-01', 'INV-21'), f.voucher('TALLY-02', 'INV-22'));
+  await f.command('tracked-refresh');
+  const page = (search: string) =>
+    f.command('tracked-page', { search }) as Promise<TrackedBillPage>;
+  const result = await page('inv-21');
+  assert.equal(result.total, 1);
+  assert.equal(result.orders[0].invoiceNumber, single.invoiceNumber);
+  assert.equal(result.billed[0].bill.number, 'TALLY-01');
+  for (const search of ['INV-22', 'INV-23']) {
+    const saved = await page(search);
+    assert.equal(saved.total, 1);
+    assert.equal(saved.orders[0].orderItemId, split.orderItemId);
+  }
+});
+
+for (const split of [false, true]) {
+  test(`a failed ${split ? 'split' : 'single'} invoice lookup preserves only earlier unverified bill references`, async (t) => {
+    const f = fixture(t, true, 'tracked', 'invoiceNumber');
+    const first = {
+      shipmentId: 'a',
+      quantity: 1,
+      invoiceNumber: 'INV-A',
+      marketplaceStatus: 'PACKED',
+    };
+    const second = {
+      shipmentId: 'b',
+      quantity: 2,
+      invoiceNumber: 'INV-B',
+      marketplaceStatus: 'PACKED',
+    };
+    const sale = f.sale('line');
+    const report = (failed: boolean) => {
+      const child = failed
+        ? { ...first, invoiceNumber: null, invoiceLookup: 'failed' as const }
+        : first;
+      f.orders.set('standard', [
+        split
+          ? summarizeShipments({ ...sale, quantity: 3 }, [child, second])
+          : { ...sale, ...child, stockShipmentId: first.shipmentId },
+      ]);
+    };
+    const page = (search: string) =>
+      f.command('tracked-page', { search }) as Promise<TrackedBillPage>;
+    f.bills.push(f.voucher('TALLY-A', 'INV-A'));
+    if (split) {
+      const sibling = f.voucher('TALLY-B', 'INV-B');
+      sibling.lines[0].quantity = 4;
+      f.bills.push(sibling);
+    }
+    report(false);
+    const complete = await f.history();
+    assert.equal(complete.billed.length, split ? 2 : 1);
+    report(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const partial = await f.history();
+      assert.equal(partial.check?.complete, false);
+      const saved = await page('TALLY-A');
+      assert.equal(saved.total, 1);
+      assert.equal(saved.orders[0].billCheckIncomplete, true);
+      assert.deepEqual(
+        saved.orders[0].previousBills?.map((row) => row.number),
+        ['TALLY-A'],
+      );
+      assert.deepEqual(
+        saved.billed.map((row) => row.bill.number),
+        split ? ['TALLY-B'] : [],
+      );
+    }
+    report(false);
+    await f.history();
+    const recovered = await page('TALLY-A');
+    assert.equal(recovered.orders[0].previousBills, undefined);
+    assert.equal(recovered.billed.length, split ? 2 : 1);
+  });
+}
+
+test('a verified split bill with a cancelled remainder stays searchable without creating a new open order', async (t) => {
+  const f = fixture(t, true, 'tracked', 'invoiceNumber');
+  const order = summarizeShipments({ ...f.sale('mixed'), quantity: 2 }, [
+    { shipmentId: 'active', quantity: 1, invoiceNumber: 'FK-A', marketplaceStatus: 'PACKED' },
+    {
+      shipmentId: 'cancel',
+      quantity: 1,
+      invoiceNumber: null,
+      marketplaceStatus: 'CANCELLED',
+      stockDisposition: 'cancelled',
+    },
+  ]);
+  f.orders.set('express', [order]);
+  f.bills.push(f.voucher('SALE-A', 'FK-A'));
+  await f.command('tracked-refresh');
+  const page = (filter: string) =>
+    f.command('tracked-page', { filter, search: 'SALE-A' }) as Promise<TrackedBillPage>;
+  const saved = await page('all');
+  assert.equal(saved.billed[0].shipmentId, 'active');
+  assert.equal(saved.orders[0].billedQuantity, 1);
+  assert.equal(saved.orders[0].remainingBaseUnits, 0);
+  assert.doesNotMatch(saved.orders[0].reason, /No verified Tally bill/);
+  assert.equal((await page('actionable')).total, 0);
+  assert.equal((await page('unresolved')).total, 0);
 });
 
 test('an order with two shipments accepts two scoped vouchers and releases only the selected shipment', async (t) => {
@@ -1211,6 +1384,7 @@ test('an order with two shipments accepts two scoped vouchers and releases only 
   const partial = await f.history();
   assert.equal(partial.orders[0].billedQuantity, 1);
   assert.equal(partial.orders[0].remainingBaseUnits, 2);
+  assert.doesNotMatch(partial.orders[0].reason, /No verified Tally bill/);
   assert.deepEqual(
     partial.billed.map((b) => b.shipmentId),
     ['shipment-a'],
@@ -1529,6 +1703,57 @@ test('a Tally outage preserves independently verified marketplace counts and sta
   assert.equal(result.orders[0].canFindBill, false);
   assert.equal(result.orders[0].reserved, undefined);
   assert.deepEqual(result.billed, []);
+});
+
+test('a Tally outage preserves searchable past bill numbers without restoring current deductions or cancellation tasks', async (t) => {
+  const f = fixture(t);
+  const page = (filter: string, search?: string) =>
+    f.command('tracked-page', { filter, search }) as Promise<TrackedBillPage>;
+  f.orders.set('standard', [
+    { ...f.sale('paid'), marketplaceStatus: 'PACKED' },
+    { ...f.sale('cancel'), marketplaceStatus: 'CANCELLED', stockDisposition: 'cancelled' },
+  ]);
+  const bill = { ...f.voucher('SALE-10', 'paid'), externalId: 'hidden-id' };
+  f.bills.push(bill);
+  const first = await f.history();
+  assert.equal(first.billed[0].bill.number, bill.number);
+  assert.equal((await page('all', bill.externalId)).total, 0);
+  assert.equal((await page('actionable')).total, 0);
+  const tally = f.sources.tally;
+  f.sources.tally = () => ({
+    ...tally(''),
+    readSalesBills: async () => {
+      throw new Error('offline');
+    },
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.command('tracked-refresh');
+    f.reopenLookup();
+    assert.equal((await page('billed')).total, 0);
+    assert.equal((await page('actionable')).total, 0);
+    const cancelled = (await page('waiting', 'cancel')).orders[0];
+    assert.equal(cancelled.verifiedCancellation, true);
+    const saved = await page('waiting', 'sale-10');
+    assert.equal(saved.total, 1);
+    assert.equal(saved.orders[0].billCheckIncomplete, true);
+    assert.equal(saved.orders[0].reserved, undefined);
+    assert.equal(saved.orders[0].canFindBill, false);
+    assert.deepEqual(saved.billed, []);
+    assert.deepEqual(saved.orders[0].previousBills, [
+      {
+        number: bill.number,
+        date: bill.date,
+        method: 'automatic',
+        verifiedAt: first.check?.lastCompleteAt,
+      },
+    ]);
+  }
+  f.sources.tally = tally;
+  f.bills.length = 0;
+  await f.command('tracked-refresh');
+  assert.equal((await page('all', 'sale-10')).total, 0);
+  assert.equal((await page('actionable')).orders[0].orderItemId, 'paid');
+  await assert.rejects(page('wrong-filter'), /valid order filter/);
 });
 
 test('a shipped sale missing only courier-return can create a paused billing mapping and match its exact bill', async (t) => {

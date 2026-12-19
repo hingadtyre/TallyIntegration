@@ -75,9 +75,8 @@ export interface ShipmentLinkTarget {
   linkToken?: string;
 }
 
-export interface BillingShipmentRow extends ShipmentLinkTarget {
+export interface BillingShipmentRow extends ShipmentLinkTarget, BillingMarketplaceStatus {
   quantity: number;
-  marketplaceStatus?: string;
   invoiceNumber?: string | null;
   bill: BillCandidate | null;
   method?: 'automatic' | 'seller-confirmed';
@@ -124,6 +123,7 @@ export interface BillLookup extends BillingMarketplaceStatus {
 }
 
 export interface BillingRow extends BillingMarketplaceStatus, SplitBillingProgress {
+  verifiedCancellation?: true;
   orderItemId: string;
   orderId: string;
   listingId: string;
@@ -197,9 +197,20 @@ export interface PendingOrderResult extends SplitBillingProgress {
 }
 
 export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBillingProgress {
+  billCheckIncomplete?: true;
+  verifiedCancellation?: true;
+  /** Display only. These bills could not be checked again and do not count as billed. */
+  previousBills?: {
+    number: string;
+    date: string;
+    shipmentId?: string;
+    method: 'automatic' | 'seller-confirmed';
+    verifiedAt?: string;
+  }[];
   canReviewConflict?: boolean;
   orderItemId: string;
   shipmentId?: string;
+  invoiceNumber?: string | null;
   quantity?: number;
   orderId: string;
   orderDate: string;
@@ -246,7 +257,7 @@ export interface TrackedBillHistory {
 }
 
 export interface TrackedBillQuery {
-  filter?: 'all' | 'unresolved' | 'billed';
+  filter?: 'all' | 'unresolved' | 'billed' | 'actionable' | 'waiting';
   search?: string;
   fromDay?: string;
   toDay?: string;

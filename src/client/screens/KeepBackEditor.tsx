@@ -11,6 +11,8 @@ import { requestJson, type ActionResult } from '../api.js';
 import { formatDateTime, formatQuantity } from '../format.js';
 
 interface OrderCheck {
+  savedInputs?: boolean;
+  oldestSavedAt?: string;
   itemVersion: number;
   physical: number;
   reservedUnits: number;
@@ -41,7 +43,10 @@ export function KeepBackEditor({
 }) {
   const id = useId();
   const [draft, setDraft] = useState<{ text: string; version: number } | null>(null);
-  const [check, setCheck] = useState<OrderCheck | 'unavailable' | null>(null);
+  const [preview, setPreview] = useState<{
+    key: string;
+    result: OrderCheck | 'unavailable';
+  } | null>(null);
   const [error, setError] = useState('');
   const editing = draft !== null;
   const saved = item.keepBackUnits ?? 0;
@@ -54,6 +59,19 @@ export function KeepBackEditor({
     amount >= 0 &&
     amount <= Number.MAX_SAFE_INTEGER;
   const changed = draft !== null && draft.version !== item.version;
+  // Polls replace snapshot objects, but an order or an outage can change the balance without
+  // changing the stock item's version. Compare evidence by value and keep the draft independent.
+  const previewKey = editing
+    ? JSON.stringify([
+        item.companyId,
+        item.id,
+        item.version,
+        item.observedAt,
+        reservations,
+        reservationStatus,
+      ])
+    : null;
+  const check = preview?.key === previewKey ? preview.result : null;
   const verified =
     editing && typeof check === 'object' && check?.itemVersion === item.version ? check : null;
   const physical = verified?.physical ?? item.physical;
@@ -76,6 +94,11 @@ export function KeepBackEditor({
     if (!editing) return;
     const editId = `keep-back:${item.id}`;
     onDirty(editId, true);
+    return () => onDirty(editId, false);
+  }, [editing, item.id, onDirty]);
+
+  useEffect(() => {
+    if (!previewKey) return;
     const controller = new AbortController();
     requestJson<OrderCheck>(
       '/items/keep-back/preview',
@@ -83,20 +106,19 @@ export function KeepBackEditor({
       controller.signal,
     )
       .then((result) => {
-        if (!controller.signal.aborted) setCheck(result);
+        if (!controller.signal.aborted) setPreview({ key: previewKey, result });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setCheck('unavailable');
+        if (!controller.signal.aborted) setPreview({ key: previewKey, result: 'unavailable' });
       });
     return () => {
       controller.abort();
-      onDirty(editId, false);
+      setPreview(null);
     };
-  }, [editing, item.companyId, item.id, item.version, onDirty]);
+  }, [previewKey, item.companyId, item.id]);
 
   function reset() {
     setDraft(null);
-    setCheck(null);
     setError('');
   }
   async function save(event: FormEvent) {
@@ -218,7 +240,11 @@ export function KeepBackEditor({
           {verified ? (
             <div aria-live="polite">
               <p>
-                <strong>Available for marketplaces</strong>
+                <strong>
+                  {verified.savedInputs
+                    ? 'Available using saved inputs'
+                    : 'Available for marketplaces'}
+                </strong>
                 {' · '}
                 <strong>{available === null ? '—' : `${formatQuantity(available)} ${unit}`}</strong>
               </p>
@@ -227,6 +253,9 @@ export function KeepBackEditor({
                 {valid ? formatQuantity(amount) : '…'} kept back −{' '}
                 {formatQuantity(verified.reservedUnits)} reserved for orders.
               </p>
+              {verified.oldestSavedAt && (
+                <p>Oldest saved input · {formatDateTime(verified.oldestSavedAt)}</p>
+              )}
             </div>
           ) : (
             <p>
@@ -242,6 +271,14 @@ export function KeepBackEditor({
               {tyreExample.advertised} before any sales allowance.
             </p>
           )}
+          {syncOn &&
+            mappedListings.some((listing) => !listing.paused) &&
+            (!verified || verified.savedInputs) && (
+              <p className="text-amber">
+                Saving can change stock on the next sync using saved inputs. Keeping back fewer
+                units can increase advertised stock.
+              </p>
+            )}
           <p>
             {!mappedListings.length
               ? 'This value will apply when you map a marketplace listing to this item.'

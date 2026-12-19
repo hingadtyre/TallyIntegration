@@ -10,7 +10,8 @@ export interface AutomationPreviewRow {
   itemName: string;
   observed: number | null;
   proposed: number | null;
-  status: 'ready' | 'waiting' | 'paused';
+  status: 'ready' | 'saved' | 'waiting' | 'paused';
+  oldestSavedAt?: string;
   reason: string | null;
 }
 

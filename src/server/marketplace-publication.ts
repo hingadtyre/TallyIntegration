@@ -994,9 +994,22 @@ export class MarketplacePublication {
           : ' The review changed during publication. Its requested sync change was skipped.';
     }
     let waitingForStockReadback = false;
-    let pendingMessage =
-      'The marketplace has not confirmed the price update. Check result before making another change.';
-    if (change.edit.kind === 'stock') {
+    let pendingMessage: string;
+    if (change.edit.kind === 'price') {
+      const field = change.edit.field === 'mrp' ? 'MRP' : 'selling price';
+      const actual = listing?.[change.edit.field];
+      pendingMessage =
+        'Requested ' +
+        field +
+        ' ₹' +
+        change.edit.value +
+        '. ' +
+        (readProblem ??
+          (actual == null
+            ? 'Flipkart did not verify this price.'
+            : 'Flipkart returned ₹' + actual + '.')) +
+        ' Stock and price updates for this listing are on hold. Choose Check result. If the price still differs, verify it in Seller Hub and contact seller support.';
+    } else {
       const edit = change.edit;
       const quantity = listing?.locations.find(
         (location) => location.id === edit.locationId,

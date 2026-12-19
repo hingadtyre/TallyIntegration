@@ -31,7 +31,9 @@ test('activity includes global and current-company events and combines search wi
       companyId: 'demo-b',
     },
   ];
-  render(<ActivityScreen state={state} companyId="demo-a" active />);
+  const { rerender, container } = render(
+    <ActivityScreen state={state} companyId="demo-a" active />,
+  );
   assert.ok(screen.getByText('Polling settings saved.'));
   assert.ok(screen.getByText('Stock observation is stale.'));
   assert.equal(screen.queryByText('Other company cannot connect.'), null);
@@ -45,6 +47,11 @@ test('activity includes global and current-company events and combines search wi
   assert.ok(screen.getByText('Polling settings saved.'));
   fireEvent.change(screen.getByLabelText('Activity level'), { target: { value: 'warning' } });
   assert.ok(screen.getByText('Stock observation is stale.'));
+  rerender(<ActivityScreen state={state} companyId="demo-a" active={false} />);
+  assert.equal(container.childElementCount, 0);
+  rerender(<ActivityScreen state={state} companyId="demo-a" active />);
+  assert.ok(screen.getByText('Stock observation is stale.'));
+  assert.equal(screen.queryByText('Polling settings saved.'), null);
 });
 
 test('diagnostics load only on the active diagnostic view and display the returned log', async (t) => {
@@ -54,12 +61,17 @@ test('diagnostics load only on the active diagnostic view and display the return
   });
   const state = initialState('demo', 'unused');
   const { rerender } = render(<ActivityScreen state={state} companyId="demo-a" active={false} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Diagnostics' }));
   assert.equal(fetch.mock.callCount(), 0);
 
   rerender(<ActivityScreen state={state} companyId="demo-a" active />);
+  fireEvent.click(screen.getByRole('button', { name: 'Diagnostics' }));
   await screen.findByText('Refresh completed: request-123');
   assert.equal(fetch.mock.callCount(), 1);
+  rerender(<ActivityScreen state={state} companyId="demo-a" active={false} />);
+  assert.equal(screen.queryByLabelText('Application diagnostic log'), null);
+  rerender(<ActivityScreen state={state} companyId="demo-a" active />);
+  assert.equal(fetch.mock.callCount(), 2);
+  await screen.findByText('Refresh completed: request-123');
   assert.match(
     screen.getByLabelText('Application diagnostic log').textContent ?? '',
     /request-123/,

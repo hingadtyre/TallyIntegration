@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import type { AutomationPreview, AutomationPreviewRow } from '../../shared/automation.js';
 import type { InventoryPublishRow } from '../../shared/contracts.js';
 import { Modal } from '../components.js';
-import { formatStockWait } from '../format.js';
+import { formatDateTime, formatStockWait } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
 
 const outcomes: Record<InventoryPublishRow['status'], string> = {
@@ -84,7 +84,9 @@ export function AutomationDialog({
     }
   }
   const title = choosing ? 'Try one listing' : 'Review automatic updates';
-  const changed = ready.filter((row) => row.observed !== row.proposed).length;
+  const saved = preview.rows.filter((row) => row.status === 'saved');
+  const calculated = [...ready, ...saved];
+  const changed = calculated.filter((row) => row.observed !== row.proposed).length;
   return (
     <Modal
       title={title}
@@ -113,11 +115,18 @@ export function AutomationDialog({
               can join later. Paused listings stay paused until resumed.
             </p>
             <p>
-              <strong>{changed} would change</strong> · {ready.length - changed} already match ·{' '}
-              {preview.rows.filter((r) => r.status === 'waiting').length} waiting ·{' '}
+              <strong>{changed} would change</strong> · {calculated.length - changed} already match
+              · {preview.rows.filter((r) => r.status === 'waiting').length} waiting ·{' '}
               {preview.rows.filter((r) => r.status === 'paused').length} paused
             </p>
           </>
+        )}
+        {!!saved.length && !selected && (
+          <p className="text-amber" role="status">
+            {choosing
+              ? 'One-time trials require fresh stock and order checks.'
+              : 'Enabling updates can change stock immediately using saved inputs, including increases. Check the dates below.'}
+          </p>
         )}
         {!preview.rows.length && <p>No listings are mapped to this company yet.</p>}
         {!selected &&
@@ -174,6 +183,11 @@ export function AutomationDialog({
                             >
                               Choose
                             </button>
+                          ) : row.status === 'saved' ? (
+                            <>
+                              {choosing ? 'Fresh check required' : 'Uses saved inputs'}
+                              <small>Oldest input · {formatDateTime(row.oldestSavedAt)}</small>
+                            </>
                           ) : row.status === 'paused' ? (
                             'Paused'
                           ) : row.status === 'waiting' ? (

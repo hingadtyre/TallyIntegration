@@ -30,6 +30,13 @@ const muted = '#575B62';
 const rule = '#DADCE0';
 const wash = '#FFF1E5';
 const inset = 38;
+// A4 width in points. Fixed columns let pdfmake wrap long, unbroken SKUs and contact details
+// instead of expanding the whole table past the right margin.
+const printableWidth = 595.28 - 2 * inset;
+const sideColumn = 170;
+const columnGap = 20;
+const pairedWidth = printableWidth - sideColumn - columnGap;
+const itemPadding = 10;
 const flush: CustomTableLayout = {
   hLineWidth: () => 0,
   vLineWidth: () => 0,
@@ -60,15 +67,18 @@ function caption(text: string): Content {
 }
 
 function itemRow(cells: TableCell[], header = false): Content {
+  const numbers = [66, 84, 100];
+  const description =
+    printableWidth - numbers.reduce((sum, width) => sum + width, 0) - 8 * itemPadding;
   return {
-    table: { widths: ['*', 66, 84, 100], body: [cells] },
+    table: { widths: [description, ...numbers], body: [cells] },
     layout: {
       ...flush,
       hLineWidth: (i) => (i === 1 ? (header ? 1.5 : 0.5) : 0),
       hLineColor: () => (header ? orange : rule),
       fillColor: () => (header ? '#F0F0F1' : null),
-      paddingLeft: () => 10,
-      paddingRight: () => 10,
+      paddingLeft: () => itemPadding,
+      paddingRight: () => itemPadding,
       paddingTop: () => (header ? 9 : 11),
       paddingBottom: () => (header ? 9 : 11),
     },
@@ -109,11 +119,15 @@ export function quotationDocument(
     {
       columns: [
         ...(profile.logo
-          ? [{ width: 170, image: profile.logo, fit: [166, 65] as [number, number] }]
+          ? [{ width: sideColumn, image: profile.logo, fit: [166, 65] as [number, number] }]
           : []),
-        { width: '*', stack: seller, alignment: profile.logo ? 'right' : 'left' },
+        {
+          width: profile.logo ? pairedWidth : printableWidth,
+          stack: seller,
+          alignment: profile.logo ? 'right' : 'left',
+        },
       ],
-      columnGap: 20,
+      columnGap,
       margin: [0, 0, 0, 20],
     },
     // The title band runs to the paper edges; its text follows the same grid as the items.
@@ -162,7 +176,7 @@ export function quotationDocument(
         ...(recipient.length
           ? [
               {
-                width: '*',
+                width: meta.length ? pairedWidth : printableWidth,
                 stack: [
                   caption('Prepared for'),
                   ...recipient.map((text, i) => ({
@@ -175,9 +189,11 @@ export function quotationDocument(
               },
             ]
           : []),
-        ...(meta.length ? [{ width: recipient.length ? 170 : '*', stack: meta }] : []),
+        ...(meta.length
+          ? [{ width: recipient.length ? sideColumn : printableWidth, stack: meta }]
+          : []),
       ],
-      columnGap: 20,
+      columnGap,
       margin: [0, 18, 0, 0],
     });
 
@@ -225,7 +241,7 @@ export function quotationDocument(
     closing.push({
       margin: [0, 21, 0, 0],
       table: {
-        widths: ['*'],
+        widths: [printableWidth - 2.5],
         body: [
           [
             {

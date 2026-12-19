@@ -19,15 +19,6 @@ export function ActivityScreen({
   const [followLogs, setFollowLogs] = useState(true);
   const [logsError, setLogsError] = useState('');
   const logsRef = useRef<HTMLPreElement>(null);
-  const query = activityQuery.trim().toLocaleLowerCase();
-  const filtered = Boolean(query || activityLevel);
-  const activeActivity = state.activity.filter(
-    (event) =>
-      (!event.companyId || event.companyId === companyId) &&
-      (!activityLevel || event.level === activityLevel) &&
-      `${event.message} ${event.operation}`.toLocaleLowerCase().includes(query),
-  );
-
   useEffect(() => {
     if (!active || !diagnostics) return;
     const abort = new AbortController();
@@ -58,7 +49,19 @@ export function ActivityScreen({
   }, [active, diagnostics, followLogs]);
   useEffect(() => {
     if (followLogs && logsRef.current) logsRef.current.scrollTop = logsRef.current.scrollHeight;
-  }, [logText, followLogs]);
+  }, [active, diagnostics, logText, followLogs]);
+  // Keep filters and the selected view mounted without walking the history on every poll.
+  if (!active) return null;
+  const query = activityQuery.trim().toLocaleLowerCase();
+  const filtered = Boolean(query || activityLevel);
+  const activeActivity = diagnostics
+    ? []
+    : state.activity.filter(
+        (event) =>
+          (!event.companyId || event.companyId === companyId) &&
+          (!activityLevel || event.level === activityLevel) &&
+          (!query || `${event.message} ${event.operation}`.toLocaleLowerCase().includes(query)),
+      );
   return (
     <>
       <div className="page-heading">

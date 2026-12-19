@@ -8,7 +8,12 @@ import { fingerprint } from './billing-matcher.js';
 import type { InventoryIntent } from './inventory-publication.js';
 import { automaticRetryAt, blocksListing } from './marketplace-publication.js';
 import type { MarketplaceService } from './marketplace-service.js';
-import { desiredStock, requireStockSource, stockMappingIssue } from './proposals.js';
+import {
+  desiredStock,
+  needsStockEvidence,
+  requireStockSource,
+  stockMappingIssue,
+} from './proposals.js';
 import type { MarketplaceData } from './storage/marketplace-records.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany } from './validation.js';
@@ -63,14 +68,14 @@ export function checkAutomationDestination(
   catalog: ReturnType<typeof indexAutomationCatalog>,
   sellerVerified: boolean,
   item: StockItem,
-  purpose: 'preview' | 'ongoing' = 'preview',
+  purpose: 'preview' | 'sync-preview' | 'ongoing' = 'preview',
 ): MarketplaceListing {
   const matches = catalog.listingsFor(listing);
   if (!matches.some((remote) => hasObservedStockPickup(listing, remote))) {
     const issue = stockMappingIssue(state, listing, true);
     if (issue) waiting(issue);
   }
-  requireStockSource(state, listing, item, purpose === 'ongoing');
+  requireStockSource(state, listing, item, purpose !== 'preview');
   if (state.mode === 'live' && listing.sourceScope !== 'company')
     waiting('Confirm which Tally stock supplies this location.');
   if (!sellerVerified) waiting('Refresh the seller account to verify its identity.');
@@ -90,7 +95,7 @@ export function checkAutomationDestination(
     }
     waiting('Check the previous update result before publishing this listing.');
   }
-  checkLocation(listing, remote, purpose === 'preview');
+  checkLocation(listing, remote, purpose !== 'ongoing');
   return remote;
 }
 
@@ -254,6 +259,7 @@ export class AutomationReviews {
           input.catalog,
           this.market.catalogVerified(listing.accountId),
           item,
+          cutover ? 'preview' : 'sync-preview',
         );
         const key = JSON.stringify([remote.accountId, remote.id]);
         if (!remoteReads.has(key))
@@ -262,19 +268,30 @@ export class AutomationReviews {
         guards.add(verify);
         const observed = checkLocation(listing, current);
         row.observed = observed;
-        let quantity = desiredStock(input.state, listing, 'current', undefined, item);
-        if (checkOrders && (cutover || listing.orderProposalPending || quantity > 0)) {
+        let quantity: number;
+        let savedAt: string | undefined;
+        if (checkOrders && (cutover || needsStockEvidence(input.state, listing, item))) {
           if (!availableReads.has(item.id))
             availableReads.set(
               item.id,
-              this.market.availableStock(input.company.id, item.id, batch, 'preview'),
+              this.market.availableStock(
+                input.company.id,
+                item.id,
+                batch,
+                cutover ? 'preview' : 'sync-preview',
+              ),
             );
           const evidence = await availableReads.get(item.id)!;
           if (cutover && evidence.fallback)
             waiting('Refresh current stock and orders before resuming this location.');
           guards.add(evidence.verify);
+          savedAt =
+            evidence.oldestSavedAt ??
+            (!inputIsFresh(input.state, listing, item)
+              ? (item.observedAt ?? undefined)
+              : undefined);
           quantity = desiredStock(input.state, listing, 'current', evidence.available, item);
-        }
+        } else quantity = desiredStock(input.state, listing, 'current', undefined, item);
         if (
           quantity > marketplaceEditLimits.stock.max ||
           !Number.isSafeInteger(quantity) ||
@@ -296,6 +313,12 @@ export class AutomationReviews {
             'A previous stock update was rejected. An upcoming stock check will retry after backoff.',
           );
         row.proposed = quantity;
+        if (savedAt) {
+          row.status = 'saved';
+          row.oldestSavedAt = savedAt;
+          // Only fully fresh calculations can create a one-listing trial.
+          continue;
+        }
         row.status = 'ready';
         const intent: InventoryIntent = {
           companyId: input.company.id,

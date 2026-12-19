@@ -45,6 +45,7 @@ export function changeLabel(change: MarketplaceChange): string {
 export function MarketplaceListingEditor({
   target,
   account,
+  verifyBeforeEditing,
   savedChanges,
   savedListing,
   demo,
@@ -58,6 +59,7 @@ export function MarketplaceListingEditor({
 }: {
   target: MarketplaceEditorTarget;
   account: MarketplaceAccount;
+  verifyBeforeEditing: boolean;
   savedChanges?: MarketplaceChange[];
   savedListing?: MarketplaceListingView;
   demo: boolean;
@@ -321,6 +323,11 @@ export function MarketplaceListingEditor({
         <p className="marketplace-help">
           Current observed {label.toLowerCase()}: <strong>{original ?? 'Not available'}</strong>
         </p>
+        {verifyBeforeEditing && !finished && (
+          <p className="marketplace-error" role="alert">
+            Close this editor and refresh the seller’s listings to verify access before continuing.
+          </p>
+        )}
         {!listing.observedAt && (
           <p className="marketplace-error" role="alert">
             Refresh required. There is no current observation for this listing.
@@ -456,7 +463,7 @@ export function MarketplaceListingEditor({
             </button>
             <button
               className="button primary"
-              disabled={pending}
+              disabled={pending || verifyBeforeEditing}
               onClick={() => void changePolicy()}
             >
               Confirm automatic policy
@@ -490,7 +497,7 @@ export function MarketplaceListingEditor({
             <StockRecoveryAction
               provider={provider}
               change={change}
-              disabled={pending || lostResponse}
+              disabled={pending || lostResponse || verifyBeforeEditing}
               onReview={onReviewRecovery}
             />
           </div>
@@ -509,14 +516,20 @@ export function MarketplaceListingEditor({
               {pending ? 'Reloading result…' : 'Reload saved result'}
             </button>
           ) : needsReconcile ? (
-            <button className="button primary" disabled={pending} onClick={() => void apply(true)}>
+            <button
+              className="button primary"
+              disabled={pending || verifyBeforeEditing}
+              onClick={() => void apply(true)}
+            >
               {pending ? 'Checking result…' : 'Check result'}
             </button>
           ) : (
             !finished && (
               <button
                 className="button primary"
-                disabled={pending || !valid || !!conflict || needsConfirmation}
+                disabled={
+                  pending || verifyBeforeEditing || !valid || !!conflict || needsConfirmation
+                }
                 onClick={() => void apply()}
               >
                 {pending
