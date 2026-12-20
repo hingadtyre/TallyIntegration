@@ -117,6 +117,8 @@ The [Inventory service](../src/server/service.ts) starts `snapshot()` with `cons
 
 The query uses `company_id AS companyId` to expose the database column under the property name the application uses. SQLite prepares the query with `.prepare(...)`, and `.all()` retrieves the matching rows.
 
+For stock items and activity, `readRows` checks the database version and the names and order of the selected columns. With the current schema and a matching query, it asks SQLite for arrays of values and assigns the checked names to each row. Older schemas, changed queries and runtimes without array support use SQLite's named rows. Both paths go through the same validation.
+
 A table contains rows and named columns. One stock-item row holds one item's identifiers, name, physical quantity and observation information. Table definitions are in [schema.ts](../src/server/storage/schema.ts).
 
 The same reader retrieves metadata, settings, connection status, companies, seller accounts, listings, proposals and activity. It then assembles and validates the result in [records.ts](../src/server/storage/records.ts). The API snapshot combines several tables; there is no single `Snapshot` SQL table.

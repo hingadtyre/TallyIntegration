@@ -1,6 +1,6 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import type { ListingStock, Snapshot } from '../../shared/contracts.js';
-import { schemaVersion } from './schema.js';
+import { CURRENT_SCHEMA_VERSION, schemaVersion } from './schema.js';
 import { validateSnapshot } from './validation.js';
 
 type ColumnValue = string | number | null;
@@ -48,6 +48,57 @@ export function readStock(database: DatabaseSync, scope: StockScope): ListingSto
   return { mode, companies, items, accounts, listings, proposals, settings, connection };
 }
 
+/** Use arrays only for known projections. Older schemas and changed queries
+ * keep SQLite's named rows so values never shift into another field. */
+function readRows(
+  statement: StatementSync,
+  version: number,
+  expected: string[],
+): Record<string, SQLOutputValue | undefined>[] {
+  if (
+    version !== CURRENT_SCHEMA_VERSION ||
+    typeof statement.setReturnArrays !== 'function' ||
+    typeof statement.columns !== 'function'
+  )
+    return statement.all();
+  const columns = statement.columns();
+  if (
+    columns.length !== expected.length ||
+    columns.some((column, i) => column.name !== expected[i])
+  )
+    return statement.all();
+
+  statement.setReturnArrays(true);
+  // Node's type for all() only describes its default named rows.
+  const rows = statement.all() as unknown as SQLOutputValue[][];
+  return rows.map((values) => {
+    const row: Record<string, SQLOutputValue> = {};
+    for (let i = 0; i < expected.length; i++) row[expected[i]] = values[i];
+    return row;
+  });
+}
+
+function readActivity(database: DatabaseSync, version: number) {
+  const statement = database.prepare(`
+    SELECT id, at, level, operation, message, company_id AS companyId, listing_id AS listingId
+    FROM activity ORDER BY sort_order
+  `);
+  const rows = readRows(statement, version, [
+    'id',
+    'at',
+    'level',
+    'operation',
+    'message',
+    'companyId',
+    'listingId',
+  ]);
+  for (const row of rows) {
+    row.companyId ??= undefined;
+    row.listingId ??= undefined;
+  }
+  return rows;
+}
+
 function readRecords(database: DatabaseSync, scope: 'snapshot' | StockScope): Snapshot {
   const version = schemaVersion(database);
   const metadata = database.prepare('SELECT mode FROM app_metadata WHERE id = 1').get();
@@ -81,9 +132,7 @@ function readRecords(database: DatabaseSync, scope: 'snapshot' | StockScope): Sn
   const accounts = database
     .prepare('SELECT id, marketplace, name, status FROM seller_accounts ORDER BY sort_order')
     .all();
-  const items = database
-    .prepare(
-      `
+  const itemQuery = database.prepare(`
     SELECT id, company_id AS companyId, external_id AS externalId, name, brand, unit,
       physical, observed_at AS observedAt, version, low_stock_threshold AS lowStockThreshold,
       ${version >= 12 ? 'keep_back_units' : '0'} AS keepBackUnits
@@ -91,9 +140,21 @@ function readRecords(database: DatabaseSync, scope: 'snapshot' | StockScope): Sn
     FROM stock_items
     ${scope === 'mapped' ? 'WHERE id IN (SELECT item_id FROM listings WHERE item_id IS NOT NULL)' : ''}
     ORDER BY sort_order
-  `,
-    )
-    .all();
+  `);
+  const items = readRows(itemQuery, version, [
+    'id',
+    'companyId',
+    'externalId',
+    'name',
+    'brand',
+    'unit',
+    'physical',
+    'observedAt',
+    'version',
+    'lowStockThreshold',
+    'keepBackUnits',
+    'keepBackPreviousUnit',
+  ]);
   const packs = new Map(
     (version >= 4 ? database.prepare('SELECT * FROM listing_pack_settings').all() : []).map(
       (row) => [row.listing_id, row],
@@ -163,22 +224,7 @@ function readRecords(database: DatabaseSync, scope: 'snapshot' | StockScope): Sn
       stale: row.stale === 1,
       resumeOnPublish: row.resumeOnPublish === 1 ? true : undefined,
     }));
-  const activity =
-    scope !== 'snapshot'
-      ? []
-      : database
-          .prepare(
-            `
-    SELECT id, at, level, operation, message, company_id AS companyId, listing_id AS listingId
-    FROM activity ORDER BY sort_order
-  `,
-          )
-          .all()
-          .map((row) => ({
-            ...row,
-            companyId: row.companyId ?? undefined,
-            listingId: row.listingId ?? undefined,
-          }));
+  const activity = scope === 'snapshot' ? readActivity(database, version) : [];
   const state = validateSnapshot(
     {
       mode: metadata?.mode,
