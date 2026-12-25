@@ -355,10 +355,23 @@ try {
   await startBackend(false);
   await api('/hosted/login', 'username=shop&password=' + password, true);
   const offline = await api('/api/refresh', {});
-  assert.equal(offline.connection.tally, 'offline');
+  assert.equal(offline.connection.tally, 'not-checked');
+  assert.equal(offline.connectorUnavailable, true);
+  assert.match(offline.connection.message, /connector was unavailable/);
   assert.equal(offline.items.find((i) => i.externalId === 'item').physical, 12);
   await startWorker();
-  assert.equal((await api('/api/refresh', {})).connection.tally, 'online');
+  const discovered = await api('/api/refresh', { discoveryOnly: true });
+  assert.equal(discovered.connection.tally, 'online');
+  assert.equal(discovered.connectorUnavailable, undefined);
+  assert.equal(discovered.connection.nextPoll, offline.connection.nextPoll);
+  assert.equal(discovered.companies[0].lastSuccess, offline.companies[0].lastSuccess);
+  const recovered = await api('/api/inventory/refresh', {
+    companyId: discovered.companies[0].id,
+    background: true,
+  });
+  assert.equal(recovered.connection.tally, 'online');
+  assert.notEqual(recovered.companies[0].lastSuccess, offline.companies[0].lastSuccess);
+  assert.ok(recovered.refresh.backgroundId);
   const replacement = join(root, 'replacement-pc');
   mkdirSync(join(replacement, 'Stockbridge Connector'), { recursive: true });
   await register(replacement);

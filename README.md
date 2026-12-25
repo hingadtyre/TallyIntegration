@@ -125,7 +125,7 @@ For the real workspace on the customer's Tally computer:
 npm start
 ```
 
-Open `http://127.0.0.1:4310`, enable Tally’s local HTTP server and load the intended company. Choose **Check & discover companies** in **Connections** to read its items. The connector reads company-wide stock. Confirm that balance supplies the Flipkart location when creating a mapping. **Marketplaces** also works independently of Tally.
+Open `http://127.0.0.1:4310`, enable Tally’s local HTTP server and load the intended company. Choose **Check & discover companies** in **Connections** to find open companies. In **Inventory**, select the company and choose **Refresh inventory** to read its stock. Flipkart checks continue in the background. Scheduled Tally checks keep their configured interval even after a failed read or while Flipkart is busy. The connector reads company-wide stock. Confirm that balance supplies the Flipkart location when creating a mapping. **Marketplaces** also works independently of Tally.
 
 The run commands use the existing build; they do not rebuild changed source. See [the development workflow](CONTRIBUTING.md#build-and-reload-behavior) for rebuilding and frontend development with automatic reload. The optional Windows launcher, [scripts/app.ps1](scripts/app.ps1), calls the same npm scripts while selecting a project-local Node runtime when available. Prefer npm directly when Node.js 24 is already selected.
 

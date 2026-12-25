@@ -9,6 +9,7 @@ export interface Company {
   lastSuccess: string | null;
   stockTrackingFrom?: string;
   stockIssue?: 'read-failed' | 'unloaded' | 'not-checked';
+  missedByConnector?: boolean;
   reservationCheckOnOpen?: string;
   checkingReservations?: boolean;
 }
@@ -193,7 +194,13 @@ export interface CalculationResult extends Snapshot {
   calculation: CalculationRow[];
 }
 export interface InventoryRefreshResult extends Snapshot {
-  refresh: { message: string; partial: boolean };
+  refresh: { message: string; partial: boolean; backgroundId?: string };
+}
+export interface InventoryRefreshProgress {
+  id: string;
+  pending: boolean;
+  message: string;
+  partial: boolean;
 }
 export interface Activity {
   id: string;
@@ -218,6 +225,8 @@ export interface ConnectionStatus {
   nextPoll: string | null;
 }
 export interface Snapshot {
+  inventoryRefreshes?: InventoryRefreshProgress[];
+  connectorUnavailable?: boolean;
   hosted?: boolean;
   needsComputer?: boolean;
   hostedReadOnly?: boolean;

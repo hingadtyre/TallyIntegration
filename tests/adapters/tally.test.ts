@@ -36,6 +36,26 @@ async function withServer(
   }
 }
 
+test('clients serialize exports per Tally endpoint and keep going after a failed read', async (t) => {
+  const url = 'http://127.0.0.1:9000';
+  let finish!: (value: Response) => void;
+  const blocked = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  let calls = 0;
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) return blocked;
+    return new Response(envelope(companyXml));
+  });
+  const first = new TallyClient(url).listCompanies();
+  const second = new TallyClient(url + '/').listCompanies();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(await new TallyClient('http://127.0.0.1:9001').listCompanies(), [company]);
+  finish(new Response('', { status: 503 }));
+  await assert.rejects(first, /503/);
+  assert.deepEqual(await second, [company]);
+});
+
 test('company discovery returns every loaded company with its stable identity', async () => {
   await withServer(
     (_body, response) =>

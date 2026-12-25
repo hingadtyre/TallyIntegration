@@ -10,6 +10,14 @@ import { InventoryService } from '../../src/server/service.js';
 import { Store } from '../../src/server/store.js';
 import type { Snapshot } from '../../src/shared/contracts.js';
 
+export function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((accept) => {
+    resolve = accept;
+  });
+  return { promise, resolve };
+}
+
 function removeFixture(folder: string): void {
   const target = resolve(folder);
   if (

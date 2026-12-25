@@ -122,9 +122,13 @@ async function runCommand(
 ): Promise<unknown> {
   switch (path) {
     case '/api/refresh':
-      return service.refresh(input.companyId);
+      return input.discoveryOnly === true
+        ? service.discoverCompanies()
+        : service.refresh(input.companyId);
     case '/api/inventory/refresh':
-      return service.refreshInventory(input.companyId, input.accountId);
+      return service.refreshInventory(input.companyId, input.accountId, {
+        background: input.background === true,
+      });
     case '/api/calculate':
       return service.calculateAvailable(input.companyId, input.listingIds);
     case '/api/zero':

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createServer } from 'node:http';
+import { ConnectorUnavailableError } from '../../src/shared/connector.js';
 import type { TallyCompany, TallyStockItem } from '../../src/adapters/tally.js';
 import type { Listing } from '../../src/shared/contracts.js';
 import { InputError } from '../../src/server/service.js';
@@ -38,6 +39,68 @@ function sourceFixture(t: TestContext, mode: 'live' | 'demo' = 'live') {
   });
   return { ...f, source };
 }
+
+test('company discovery lists newly loaded companies without reading stock or advancing past balances', async (t) => {
+  const f = sourceFixture(t);
+  const first = await f.service.refresh();
+  f.source.reads.length = 0;
+  f.source.companies.push({ externalId: 'new', name: 'New' });
+  f.source.items.get('company-a')![0].physical = 0;
+  const result = await f.service.discoverCompanies();
+  assert.deepEqual(f.source.reads, ['companies']);
+  assert.equal(result.companies.length, 2);
+  assert.equal(result.companies.find((row) => row.name === 'New')?.lastSuccess, null);
+  assert.equal(result.companies[0].lastSuccess, first.companies[0].lastSuccess);
+  assert.deepEqual(result.items, first.items);
+});
+
+test('a missed connector read leaves another company’s successful observation current', async (t) => {
+  let missed = true;
+  const f = fixture(t, 'live', {
+    createTallyReader: () => ({
+      listCompanies: async () => [
+        { externalId: 'a', name: 'A' },
+        { externalId: 'b', name: 'B' },
+      ],
+      async readStock(company) {
+        if (missed && company.externalId === 'b')
+          throw new ConnectorUnavailableError('Disconnected');
+        return [{ externalId: 'i', name: 'Tyre', unit: 'pcs', physical: 4 }];
+      },
+    }),
+  });
+  const state = await f.service.refresh();
+  assert.equal(state.connection.tally, 'online');
+  assert.equal(state.companies[0].stockIssue, undefined);
+  assert.ok(state.items[0].observedAt);
+  assert.equal(state.companies[1].missedByConnector, true);
+  missed = false;
+  const discovery = await f.service.discoverCompanies();
+  assert.equal(discovery.companies[1].missedByConnector, true);
+  const recovered = await f.service.refresh();
+  assert.equal(recovered.companies[1].missedByConnector, undefined);
+  assert.ok(recovered.companies[1].lastSuccess);
+});
+
+test('connector unavailability is distinct from an unsuccessful Tally discovery', async (t) => {
+  let error: Error = new ConnectorUnavailableError('PC unavailable');
+  const f = fixture(t, 'live', {
+    createTallyReader: () => ({
+      listCompanies: async () => {
+        throw error;
+      },
+      readStock: async () => [],
+    }),
+  });
+  const missed = await f.service.refresh();
+  assert.equal(missed.connectorUnavailable, true);
+  assert.equal(missed.connection.tally, 'not-checked');
+  assert.match(missed.connection.message, /connector was unavailable/);
+  error = new Error('Tally not responding');
+  const failed = await f.service.discoverCompanies();
+  assert.equal(failed.connectorUnavailable, undefined);
+  assert.equal(failed.connection.tally, 'offline');
+});
 
 test('refresh imports new stock and keeps identical company and item names isolated by identity', async (t) => {
   const f = sourceFixture(t);

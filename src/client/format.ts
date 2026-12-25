@@ -9,7 +9,8 @@ export function formatIndiaDay(value: string): string {
   return indiaDay.format(new Date(value));
 }
 
-export function formatCompanyStockIssue(issue: NonNullable<Company['stockIssue']>): string {
+export function formatCompanyStockIssue({ stockIssue: issue, missedByConnector }: Company): string {
+  if (missedByConnector) return 'Connector unavailable at last check';
   if (issue === 'unloaded') return 'Company unloaded in Tally';
   if (issue === 'read-failed') return 'Stock read failed';
   return 'Fresh stock check needed';

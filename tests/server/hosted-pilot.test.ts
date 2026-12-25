@@ -7,7 +7,11 @@ import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
 import { openAccess, provision, HostedCredentialProtector } from '../../src/hosted/access.js';
 import { HostedBridge } from '../../src/hosted/bridge.js';
-import { connectorProtocol, registrationEnded } from '../../src/shared/connector.js';
+import {
+  ConnectorUnavailableError,
+  connectorProtocol,
+  registrationEnded,
+} from '../../src/shared/connector.js';
 import { startRuntime } from '../../src/server/runtime.js';
 import { TallyIdentityError } from '../../src/adapters/tally.js';
 import { Store } from '../../src/server/store.js';
@@ -294,6 +298,7 @@ test('Tally reads, including billing, are scoped to the selected computer and co
   bridge.register(token, 'PC A', [a, b]);
   bridge.activate(bridge.status().candidate!.id, ['A'], []);
   const reader = bridge.reader('http://127.0.0.1:9000');
+  await assert.rejects(reader.listCompanies(), ConnectorUnavailableError);
   await assert.rejects(reader.readStock(a), /unavailable/);
   let poll = bridge.poll(token, 1);
   const discovery = reader.listCompanies();
@@ -301,6 +306,16 @@ test('Tally reads, including billing, are scoped to the selected computer and co
   assert.equal(job?.read.kind, 'companies');
   bridge.finish(token, job!.id, [a, b], undefined, false);
   assert.deepEqual(await discovery, [a]);
+  // A recent heartbeat can outlast the connector. Neither timeout proves Tally failed.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const unsent = assert.rejects(reader.listCompanies(), ConnectorUnavailableError);
+  t.mock.timers.tick(60_000);
+  await unsent;
+  const sent = assert.rejects(reader.listCompanies(), ConnectorUnavailableError);
+  assert.equal((await bridge.poll(token, 1))?.read.kind, 'companies');
+  t.mock.timers.tick(60_000);
+  await sent;
+  t.mock.timers.reset();
   await assert.rejects(reader.readStock(b), TallyIdentityError);
   const bills = reader.readSalesBills(a, 'ledger', '2026-12-01', '2026-12-10');
   job = await bridge.poll(token, 1);

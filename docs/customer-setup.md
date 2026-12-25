@@ -71,7 +71,7 @@ If Start reports a problem, leave the message visible and use the troubleshootin
 3. Select **Save settings**. Confirm the saved message. A failed save leaves the previous settings in place.
 4. Select **Connections**, then **Check & discover companies**.
 5. Wait for the result. Successful discovery shows **Connected**, the check time and the companies found. A red error or **Offline** means the check did not succeed, even if older stock is still visible.
-6. Open **Inventory**, then use the company selector at the top to choose the intended Tally company.
+6. Discovery only lists companies. Open **Inventory**, select the intended Tally company and choose **Refresh inventory** to read its stock.
 
 Keep the Tally port and dashboard port distinct: **9000** is normally Tally; **4310** is Stockbridge's browser dashboard. Putting 4310 in the Tally address is not a connection fix.
 
@@ -296,7 +296,7 @@ For a large order history, a full check may repeatedly take longer than the two-
 
 ## 6. Understand refresh and background checks
 
-In **Inventory**, choose **Refresh inventory** to check the selected company now. Stockbridge reads its Tally stock and refreshes listing details and package counts for its participating sellers. It includes the seller selected in Inventory when that account is ready to refresh. If a seller’s catalogue import is already running, Stockbridge can use that import. With starting stock confirmed, it also checks orders from the tracking date and updates reservations for verified unbilled sales. Company sync can publish eligible pending stock changes during the refresh. You can continue browsing saved stock during the refresh. Paused listings keep their pause. The result belongs to the company and seller you selected. Read it to see which checks completed. To run the checks again, choose **Refresh inventory**.
+In **Inventory**, choose **Refresh inventory** to read the selected company's Tally stock. You can continue working as soon as the Tally result appears. Stockbridge refreshes Flipkart listings and package counts in the background for participating sellers and the selected seller when eligible. With starting stock confirmed, it checks orders from the tracking date and updates reservations for verified unbilled sales. Company sync can publish eligible pending stock changes. Paused listings stay paused. Return to the same company and seller in this tab to see progress and the final result. Check each source's timestamp before relying on the figures.
 
 At the top of **Inventory**, **Tally stock** shows the last successful stock read for the selected company. The marketplace logo and seller name identify the account whose **Listings last refreshed** time you see. Choose another seller to see its time. If no seller is selected, the **Marketplace listings** row says **No seller selected**. **Stock reservations** shows the order cutoff covered by the last successful reservation check across the company’s participating sellers. For example, if that check finished at 1:23 pm and covered orders through 1:20 pm, the line shows 1:20 pm. Calculate or Publish can verify one item more recently. Its row shows its own cutoff.
 
@@ -308,7 +308,7 @@ Scheduled and manual checks update these times. A failed check leaves the previo
 | **Marketplace orders** | 5 minutes (300 seconds) | Tracked orders and Tally bills for sellers with billing set up, plus reservations for companies with confirmed starting stock. |
 | **Listings**           | 1 hour (3,600 seconds)  | Listing details, observed stock and package counts for seller accounts already imported.                                       |
 
-To change a schedule, enter its interval in seconds in **Settings**, check the duration shown beside the field and choose **Save settings**. Each interval starts after the previous check finishes. A failed check can delay the next one. Upgrades retain the saved values. The dashboard periodically picks up the results as they are saved.
+To change a schedule, enter its interval in seconds in **Settings**, check the duration shown beside the field and choose **Save settings**. The Tally interval starts when the scheduled stock read finishes, even if it failed. Flipkart work can continue during that interval. Reconnecting the connector leaves the schedule unchanged. For an earlier stock check, choose **Refresh inventory**. Failed marketplace checks can delay their own retries. Upgrades retain saved intervals.
 
 In **Connections**, open **Connection details** to see when Stockbridge last checked Tally. Each company shows its last successful stock read separately. If the hosted connector is offline, follow the recovery steps on the designated Tally computer. **Marketplaces > Check connection** shows the seller’s last access check. **Open listings > Refresh listings** shows the same seller catalogue time as Inventory.
 

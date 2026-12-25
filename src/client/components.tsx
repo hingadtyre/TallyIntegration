@@ -171,6 +171,7 @@ export function ResumeSyncButton({
   );
 }
 type CheckResultProps = {
+  failureLabel?: string;
   indicator?: string;
   action: string;
   at?: string | null;
@@ -178,7 +179,14 @@ type CheckResultProps = {
   format?: (value: string) => string;
 };
 
-export function CheckResult({ action, at, failed, indicator, format = time }: CheckResultProps) {
+export function CheckResult({
+  action,
+  at,
+  failed,
+  indicator,
+  format = time,
+  failureLabel = 'Latest check failed',
+}: CheckResultProps) {
   const receipt = at ? (
     <>
       {action} <time dateTime={at}>{format(at)}</time>
@@ -191,10 +199,15 @@ export function CheckResult({ action, at, failed, indicator, format = time }: Ch
       {indicator ? <span className="check-receipt">{receipt}</span> : receipt}
       {indicator ? (
         <span className={'check-indicator ' + (failed ? 'is-warning' : at ? 'is-ok' : '')}>
-          {failed ? 'Latest check failed' : at ? indicator : 'Not checked'}
+          {failed ? failureLabel : at ? indicator : 'Not checked'}
         </span>
       ) : (
-        failed && <span className="text-amber">{at ? ' · ' : ' '}Latest check failed</span>
+        failed && (
+          <span className="text-amber">
+            {at ? ' · ' : ' '}
+            {failureLabel}
+          </span>
+        )
       )}
     </>
   );

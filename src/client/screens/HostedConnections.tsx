@@ -51,6 +51,8 @@ function DesignateComputer({
 function connectorAdvice(status: ConnectorStatus, state: Snapshot) {
   if (status.needsUpdate)
     return 'Download the latest connector and run Install.cmd on this computer.';
+  if (state.connectorUnavailable)
+    return 'The connector is online again. Use Check & discover companies to check Tally or Refresh inventory to read stock now.';
   if (state.connection.tally === 'offline')
     return 'The connector is online. The last Tally check failed. Check that Tally is running and its HTTP port matches Settings.';
   const missing = state.companies.filter((c) => c.stockIssue === 'unloaded');
@@ -60,6 +62,8 @@ function connectorAdvice(status: ConnectorStatus, state: Snapshot) {
       missing.map((c) => c.name).join(', ') +
       '. The next stock check will retry automatically.'
     );
+  if (state.companies.some((c) => c.missedByConnector))
+    return 'The connector missed a stock check. Use Refresh inventory to read stock now or wait for the next scheduled check.';
   if (state.companies.some((c) => c.stockIssue === 'read-failed'))
     return 'A stock read failed. Check that the selected companies are open in Tally. See the last successful read below.';
   return 'Last contact shows connector activity. Check Last read below for each company’s most recent stock balance.';

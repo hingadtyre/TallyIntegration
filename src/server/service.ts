@@ -11,6 +11,7 @@ import type {
   ListingStock,
   InventoryPublishResult,
   InventoryPublishRow,
+  InventoryRefreshProgress,
   InventoryRefreshResult,
   Proposal,
   Review,
@@ -61,6 +62,7 @@ interface InventoryDependencies {
 }
 
 interface StockPass {
+  phase: 'zero stock' | 'reservations' | 'pending stock';
   ordersChecked: number;
   orderFailures: number;
   reservationIssues: string[];
@@ -184,7 +186,12 @@ function describeStockPass(pass: StockPass) {
 export class InventoryService {
   readonly diagnostics: Diagnostics;
   private readonly stockRefresh: StockRefresh;
-  private readonly inventoryRefreshes = new Set<Promise<InventoryRefreshResult>>();
+  private readonly inventoryRefreshes = new Set<Promise<unknown>>();
+  private readonly refreshImports = new Map<string, InventoryRefreshProgress>();
+  private readonly activeRefreshes = new Set<InventoryRefreshProgress>();
+  private readonly recentRefreshes: InventoryRefreshProgress[] = [];
+  private tallySync?: Promise<void>;
+  private tallySyncRequested = false;
   private readonly instanceId = randomUUID();
   private readonly inventoryVisits = new Map<string, { scope: string; pending?: Promise<void> }>();
   private readonly reservationScans = new Map<string, Promise<string | void>>();
@@ -228,7 +235,12 @@ export class InventoryService {
     this.intervals = store.readPollingIntervals();
     const liveMarketplace = () => !!this.marketplaces && store.mode === 'live';
     this.polling = new PollingLoop({
-      task: () => this.refreshAndSync(),
+      task: async () => {
+        const success = await this.stockRefresh.run();
+        this.requestTallySync();
+        return success;
+      },
+      backoffOnFailure: false,
       intervalMilliseconds: () => this.intervals.tallySeconds * 1000,
       enabled: () => store.mode === 'live',
       nextRunChanged: (nextPoll) =>
@@ -277,6 +289,11 @@ export class InventoryService {
 
   snapshot(): Snapshot {
     const state = this.store.read();
+    this.stockRefresh.describeConnection(state);
+    if (this.activeRefreshes.size || this.recentRefreshes.length)
+      state.inventoryRefreshes = [...this.activeRefreshes, ...this.recentRefreshes].map(
+        (progress) => ({ ...progress }),
+      );
     if (this.dependencies.hosted) {
       state.hosted = true;
       const hosted = this.dependencies.hosted();
@@ -1362,16 +1379,30 @@ export class InventoryService {
     return createBackup(this.store);
   }
 
+  async discoverCompanies(): Promise<Snapshot> {
+    await this.polling.runScoped(async () => {
+      await this.stockRefresh.run(undefined, 'discovery');
+    });
+    return this.snapshot();
+  }
+
   async refresh(companyId?: unknown): Promise<Snapshot> {
     const selectedCompany =
       companyId === undefined ? undefined : requireCompany(this.snapshot(), companyId);
-    await this.polling.runNow(() => this.refreshAndSync(selectedCompany?.id, true));
-    return this.snapshot();
+    return this.trackRefresh(
+      this.polling
+        .runNow(() => this.stockRefresh.run(selectedCompany?.id))
+        .then(async () => {
+          if (this.marketplaces) await this.syncPending(selectedCompany?.id, 'full-refresh');
+          return this.snapshot();
+        }),
+    );
   }
 
   async refreshInventory(
     companyId?: unknown,
     accountId?: unknown,
+    options: { background?: boolean } = {},
   ): Promise<InventoryRefreshResult> {
     const state = this.snapshot();
     // Before the first company is discovered, Refresh can read Tally without operating on
@@ -1395,7 +1426,13 @@ export class InventoryService {
       if (!account) throw new InputError('Select a valid seller account.');
       accounts.add(account.id);
     }
-    const run = this.refreshInventorySources(company?.id, accounts);
+    const scope = JSON.stringify([company?.id, accountId]);
+    return this.trackRefresh(
+      this.refreshInventorySources(company?.id, accounts, options.background ? scope : undefined),
+    );
+  }
+
+  private async trackRefresh<T>(run: Promise<T>): Promise<T> {
     this.inventoryRefreshes.add(run);
     try {
       return await run;
@@ -1407,11 +1444,74 @@ export class InventoryService {
   private async refreshInventorySources(
     companyId: string | undefined,
     accounts: ReadonlySet<string>,
+    scope?: string,
   ): Promise<InventoryRefreshResult> {
-    const marketplaces = this.marketplaces;
-    const catalogues = marketplaces ? await marketplaces.refreshInventoryCatalogues(accounts) : [];
+    const stock = { message: '', partial: false };
+    await this.polling.runScoped(async () => {
+      stock.partial = !(await this.stockRefresh.run(companyId));
+      stock.message = this.store.readStockWithoutActivity().connection.message;
+    });
+    if (scope === undefined || !this.marketplaces) {
+      const report = await this.refreshMarketplaceSources(companyId, accounts);
+      return {
+        ...this.snapshot(),
+        refresh: {
+          message: stock.message + ' ' + report.message,
+          partial: stock.partial || report.partial,
+        },
+      };
+    }
+
+    const job =
+      this.refreshImports.get(scope) ?? this.startMarketplaceRefresh(scope, companyId, accounts);
+    return { ...this.snapshot(), refresh: { ...stock, backgroundId: job.id } };
+  }
+
+  private startMarketplaceRefresh(
+    scope: string,
+    companyId: string | undefined,
+    accounts: ReadonlySet<string>,
+  ) {
+    const progress: InventoryRefreshProgress = {
+      id: randomUUID(),
+      pending: true,
+      message: 'Refreshing Flipkart listings…',
+      partial: false,
+    };
+    this.refreshImports.set(scope, progress);
+    this.activeRefreshes.add(progress);
+    const run = this.refreshMarketplaceSources(companyId, accounts, { scope, progress })
+      .then((report) => {
+        Object.assign(progress, report);
+      })
+      .catch((error) => {
+        this.diagnostics.error('inventory-refresh', error);
+        progress.message = 'Flipkart refresh failed. Check Diagnostics and retry.';
+        progress.partial = true;
+      })
+      .finally(() => {
+        progress.pending = false;
+        if (this.refreshImports.get(scope) === progress) this.refreshImports.delete(scope);
+        this.activeRefreshes.delete(progress);
+        // Other tabs may start another refresh before the original tab's next state poll.
+        this.recentRefreshes.unshift(progress);
+        this.recentRefreshes.length = Math.min(this.recentRefreshes.length, 32);
+      });
+    void this.trackRefresh(run);
+    return progress;
+  }
+
+  private async refreshMarketplaceSources(
+    companyId: string | undefined,
+    accounts: ReadonlySet<string>,
+    job?: { scope: string; progress: InventoryRefreshProgress },
+  ) {
     const messages: string[] = [];
     let partial = false;
+    const marketplaces = this.marketplaces;
+    const started = Date.now();
+    const catalogues = marketplaces ? await marketplaces.refreshInventoryCatalogues(accounts) : [];
+    this.logSlowPhase('inventory-catalogue', started, catalogues.length);
     if (!marketplaces) {
       messages.push('Marketplace checks are unavailable.');
       partial = true;
@@ -1433,32 +1533,55 @@ export class InventoryService {
         );
       partial = failed.length > 0 || skipped.length > 0;
     }
-    await this.polling.runScoped(async () => {
-      const tallyOk = await this.stockRefresh.run(companyId);
-      messages.unshift(this.store.read().connection.message);
-      if (!tallyOk) partial = true;
-      if (companyId && marketplaces) {
-        await this.orderPolling.runScoped(async () => {
-          const pass = await this.syncPending(companyId, true);
-          const report = describeStockPass(pass);
-          messages.push(report.message);
-          if (report.partial) partial = true;
-        });
-      }
-    });
-    return { ...this.snapshot(), refresh: { message: messages.join(' '), partial } };
+    if (companyId && marketplaces) {
+      if (job) job.progress.message = 'Waiting to check Flipkart orders and pending stock updates…';
+      await this.orderPolling.runScoped(async () => {
+        // Once publication starts, a newer Tally balance needs its own pass.
+        if (job) {
+          this.refreshImports.delete(job.scope);
+          job.progress.message = 'Checking Flipkart orders and pending stock updates…';
+        }
+        const pass = await this.syncPending(companyId, 'inventory-refresh');
+        const report = describeStockPass(pass);
+        messages.push(report.message);
+        if (report.partial) partial = true;
+      });
+    }
+    return { message: messages.join(' '), partial };
   }
 
-  private async refreshAndSync(companyId?: string, checkOrders = false): Promise<boolean> {
-    const success = await this.stockRefresh.run(companyId);
-    if (!this.marketplaces) return success;
-    await this.syncPending(companyId, checkOrders);
-    return success;
+  // A slow publication can span many reads. Build one follow-up from the latest
+  // versions after confirmation, never replay a captured list of quantities.
+  private requestTallySync() {
+    if (!this.marketplaces || !this.unsubscribeOrders) return;
+    this.tallySyncRequested = true;
+    if (this.tallySync) return;
+    this.tallySync = Promise.resolve()
+      .then(async () => {
+        while (this.tallySyncRequested) {
+          this.tallySyncRequested = false;
+          try {
+            await this.syncPending(undefined, 'tally-poll');
+          } catch (error) {
+            this.diagnostics.error('tally-stock-sync', error);
+          }
+        }
+      })
+      .finally(() => {
+        this.tallySync = undefined;
+        if (this.tallySyncRequested) this.requestTallySync();
+      });
+  }
+
+  private logSlowPhase(operation: string, started: number, count: number) {
+    const elapsed = Date.now() - started;
+    if (elapsed >= 10_000)
+      this.diagnostics.write(operation, `Elapsed ${elapsed} ms, count ${count}`, 'warning');
   }
 
   private async checkScheduledOrders(): Promise<boolean> {
     const batch = this.scheduledBilling ? undefined : new ScheduledOrderReadBatch();
-    const pass = await this.syncPending(undefined, true, batch);
+    const pass = await this.syncPending(undefined, 'order-poll', batch);
     // A slow history check must not delay the next reservation poll or start another sweep.
     if (batch) {
       this.scheduledBilling = this.checkScheduledBills(batch)
@@ -1488,28 +1611,51 @@ export class InventoryService {
 
   private async syncPending(
     companyId: string | undefined,
-    checkOrders: boolean,
+    trigger: 'full-refresh' | 'inventory-refresh' | 'tally-poll' | 'order-poll' | 'sale',
     batch = {},
   ): Promise<StockPass> {
-    this.publishingBatches.add(batch);
-    try {
-      return await this.runStockPass(companyId, checkOrders, batch);
-    } finally {
-      this.publishingBatches.delete(batch);
-    }
-  }
-
-  private async runStockPass(companyId: string | undefined, checkOrders: boolean, batch: object) {
+    const checkOrders = trigger !== 'tally-poll' && trigger !== 'sale';
     const pass: StockPass = {
+      phase: checkOrders ? 'zero stock' : 'pending stock',
       ordersChecked: 0,
       orderFailures: 0,
       reservationIssues: [],
       updates: new Map(),
     };
     if (!this.marketplaces) return pass;
+    this.publishingBatches.add(batch);
+    const started = Date.now();
+    const id = randomUUID();
+    const report = (status: string) =>
+      this.diagnostics.write(
+        'stock-sync',
+        `${trigger} ${status} after ${Date.now() - started} ms, phase ${pass.phase}, ${pass.updates.size} listings processed`,
+        'warning',
+        id,
+      );
+    const slow = setTimeout(() => report('still running'), 10_000);
+    slow.unref();
+    try {
+      await this.runStockPass(companyId, checkOrders, batch, pass);
+      return pass;
+    } finally {
+      clearTimeout(slow);
+      this.publishingBatches.delete(batch);
+      if (Date.now() - started >= 10_000) report('ended');
+    }
+  }
+
+  private async runStockPass(
+    companyId: string | undefined,
+    checkOrders: boolean,
+    batch: object,
+    pass: StockPass,
+  ) {
+    if (!this.marketplaces) return;
     if (checkOrders) {
       // Known zero quantities can proceed before reading order history.
       await this.publishPending(companyId, batch, pass.updates, true);
+      pass.phase = 'reservations';
       const state = this.store.readStockWithoutActivity();
       for (const company of state.companies) {
         if (companyId && companyId !== company.id) continue;
@@ -1543,11 +1689,11 @@ export class InventoryService {
         }
       }
     }
+    pass.phase = 'pending stock';
     await this.publishPending(companyId, batch, pass.updates, false);
     // A calculated Tally publication can itself discover orders for another
     // item. Pick up those destinations in this pass, without retrying failures.
     if (pass.updates.size) await this.publishPending(companyId, batch, pass.updates, false);
-    return pass;
   }
 
   private async publishPending(
@@ -1586,6 +1732,7 @@ export class InventoryService {
     }
     work.sort((a, b) => Number(b.zero) - Number(a.zero));
     for (const { listing, item } of work) {
+      const started = Date.now();
       const orderOnly = listing.syncPendingItemVersion == null ? listing.orderSyncPending : null;
       const result = await this.marketplaces.publishInventory(
         {
@@ -1600,6 +1747,7 @@ export class InventoryService {
         batch,
       );
       attempted.set(listing.id, result);
+      this.logSlowPhase('stock-listing-sync', started, attempted.size);
       if (result.status !== 'blocked') {
         this.marketplaces.blockedSyncReasons.delete(listing.id);
         continue;
@@ -1627,7 +1775,7 @@ export class InventoryService {
         while (this.unsubscribeOrders && this.pendingOrderWakes.size) {
           const [id, batch] = this.pendingOrderWakes.entries().next().value!;
           this.pendingOrderWakes.delete(id);
-          await this.syncPending(id, false, batch);
+          await this.syncPending(id, 'sale', batch);
         }
       })
       .catch((error) => this.diagnostics.error('order-sync', error))
@@ -1658,6 +1806,7 @@ export class InventoryService {
     this.unsubscribeOrders?.();
     this.unsubscribeOrders = undefined;
     this.pendingOrderWakes.clear();
+    this.tallySyncRequested = false;
     this.polling.stop();
     this.catalogPolling.stop();
     this.confirmationPolling.stop();
@@ -1665,7 +1814,7 @@ export class InventoryService {
     this.draftPolling.stop();
   }
   async idle(): Promise<void> {
-    await Promise.allSettled(this.inventoryRefreshes);
+    while (this.inventoryRefreshes.size) await Promise.allSettled(this.inventoryRefreshes);
     await Promise.allSettled([...this.inventoryVisits.values()].map((visit) => visit.pending));
     await Promise.allSettled(this.reservationScans.values());
     await Promise.all([
@@ -1676,6 +1825,7 @@ export class InventoryService {
       this.draftPolling.idle(),
     ]);
     await this.scheduledBilling;
+    while (this.tallySync) await this.tallySync;
     while (this.orderWake) await this.orderWake;
   }
 }

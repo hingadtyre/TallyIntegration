@@ -48,17 +48,20 @@ export function ConnectionsScreen({
             </span>
           </div>
           <p>
-            Read stock items from the companies loaded on{' '}
+            Discover companies loaded on{' '}
             {state.hosted ? 'the designated Tally computer' : 'this computer'}.
           </p>
-          <details className="tally-check-details" open={state.connection.tally === 'offline'}>
+          <details
+            className="tally-check-details"
+            open={state.connectorUnavailable || state.connection.tally === 'offline'}
+          >
             <summary>Connection details</summary>
             <div className="source-check-times">
               <CheckTime
                 source="Tally connection"
                 action="Last checked"
                 at={state.connection.lastChecked}
-                failed={state.connection.tally === 'offline'}
+                failed={state.connectorUnavailable || state.connection.tally === 'offline'}
               />
             </div>
             <dl className="connection-details">
@@ -72,7 +75,11 @@ export function ConnectionsScreen({
               </div>
               <div>
                 <dt>Companies found</dt>
-                <dd>{state.companies.length}</dd>
+                <dd>
+                  {state.connection.tally === 'online'
+                    ? state.companies.filter((company) => company.stockIssue !== 'unloaded').length
+                    : 'Unknown'}
+                </dd>
               </div>
             </dl>
             <div className="connection-note">{state.connection.message}</div>
@@ -83,9 +90,7 @@ export function ConnectionsScreen({
                 <div key={company.id}>
                   <dt>{company.name}</dt>
                   <dd>
-                    {company.stockIssue && (
-                      <strong>{formatCompanyStockIssue(company.stockIssue)}. </strong>
-                    )}
+                    {company.stockIssue && <strong>{formatCompanyStockIssue(company)}. </strong>}
                     <CheckTime source="Tally stock" action="Last read" at={company.lastSuccess} />
                   </dd>
                 </div>

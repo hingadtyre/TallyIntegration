@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { InputError } from '../../src/server/service.js';
-import { serverFixture as fixture } from '../support/server-fixture.js';
+import { mappedInventory } from '../support/mapped-inventory.js';
+import { deferred, serverFixture as fixture } from '../support/server-fixture.js';
 
 test('an edit or unlink opened before a mapping changed cannot alter its replacement', (t) => {
   const f = fixture(t);
@@ -607,4 +608,205 @@ test('explicit unlink keeps remote stock unchanged and allows a confirmed remapp
   });
   assert.equal(remapped.listings.find((row) => row.id === 'listing-1')!.itemId, 'item-a');
   assert.equal(remapped.items.length, removed.items.length);
+});
+
+test('a failed discovery keeps the last verified balance available to guarded calculations', async (t) => {
+  const s = await mappedInventory(t);
+  const ids = [s.listing.id];
+  const { companyId } = s.item;
+  await s.service.calculateAvailable(companyId, ids);
+  const prior = s.service.snapshot().companies[0].lastSuccess;
+  s.setTallyOutage('all');
+  const missed = await s.service.discoverCompanies();
+  assert.equal(missed.connection.tally, 'offline');
+  assert.equal(missed.companies[0].lastSuccess, prior);
+  const calculated = await s.service.calculateAvailable(companyId, ids);
+  assert.equal(calculated.calculation[0].status, 'ready', calculated.calculation[0].reason);
+  assert.equal(calculated.items[0].observedAt, prior);
+  assert.equal(s.f.writes.length, 0);
+});
+
+async function scheduledInventory(t: TestContext) {
+  const s = await mappedInventory(t);
+  s.service.automation(s.item.companyId, true);
+  s.f.store.update((state) => {
+    state.settings.tallySeconds = 300;
+    state.settings.marketplaceSeconds = 500;
+  });
+  const tasks = new Map<() => void, number>();
+  const running = s.inventory({
+    now: Date.now,
+    schedule(callback, delay) {
+      tasks.set(callback, delay);
+      return () => tasks.delete(callback);
+    },
+  });
+  running.start();
+  await running.idle();
+  const tick = async () => {
+    const next = [...tasks].filter(([, delay]) => delay === 300_000);
+    assert.equal(next.length, 1, 'one Tally timer at the configured interval');
+    const [[fire]] = next;
+    tasks.delete(fire);
+    fire();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  return { s, running, tick };
+}
+
+test('a second manual refresh during publication sends the newer zero after confirmation', async (t) => {
+  const s = await mappedInventory(t);
+  s.service.automation(s.item.companyId, true);
+  const firstWrite = deferred();
+  const release = deferred();
+  const original = s.f.client.updateStock.bind(s.f.client);
+  t.mock.method(s.f.client, 'updateStock', async (...args: Parameters<typeof original>) => {
+    firstWrite.resolve();
+    await release.promise;
+    return original(...args);
+  });
+  const refresh = () =>
+    s.service.refreshInventory(s.item.companyId, s.account.id, { background: true });
+  try {
+    const first = await refresh();
+    await firstWrite.promise;
+    s.setPhysical(0);
+    const next = await refresh();
+    assert.notEqual(first.refresh.backgroundId, next.refresh.backgroundId);
+    release.resolve();
+    await s.service.idle();
+    assert.deepEqual(
+      s.f.writes.map((row) => row.quantity),
+      [7, 0],
+    );
+  } finally {
+    release.resolve();
+    await s.service.idle();
+  }
+});
+
+test('another refresh for the same scope preserves the previous tab’s partial result', async (t) => {
+  const s = await mappedInventory(t);
+  const refresh = () =>
+    s.service.refreshInventory(s.item.companyId, s.account.id, { background: true });
+  s.f.setFailImport(true);
+  const first = await refresh();
+  await s.service.idle();
+  s.f.setFailImport(false);
+  const second = await refresh();
+  await s.service.idle();
+  assert.notEqual(first.refresh.backgroundId, second.refresh.backgroundId);
+  const reports = s.service.snapshot().inventoryRefreshes!;
+  const earlier = reports.find((job) => job.id === first.refresh.backgroundId);
+  assert.equal(earlier?.partial, true);
+  assert.match(earlier!.message, /Could not refresh listings/);
+  assert.equal(reports.find((job) => job.id === second.refresh.backgroundId)?.partial, false);
+});
+
+test('background Inventory refresh returns stock first, shares pending work and drains before shutdown', async (t) => {
+  const { s, running, tick } = await scheduledInventory(t);
+  const { promise: gate, resolve: release } = deferred();
+  const original = s.f.service.refreshInventoryCatalogues.bind(s.f.service);
+  const imports = t.mock.method(
+    s.f.service,
+    'refreshInventoryCatalogues',
+    async (accounts?: ReadonlySet<string>) => {
+      await gate;
+      return original(accounts);
+    },
+  );
+  try {
+    s.setPhysical(18);
+    const refresh = () =>
+      running.refreshInventory(s.item.companyId, s.account.id, { background: true });
+    const first = await refresh();
+    assert.equal(first.items[0].physical, 18);
+    assert.equal(first.inventoryRefreshes?.[0].pending, true);
+    assert.equal((await refresh()).refresh.backgroundId, first.refresh.backgroundId);
+    assert.equal(imports.mock.callCount(), 1);
+    s.setPhysical(12);
+    await tick();
+    assert.equal(running.snapshot().items[0].physical, 12);
+    running.stop();
+    let finished = false;
+    const idle = running.idle().then(() => {
+      finished = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(finished, false);
+    release();
+    await idle;
+    const result = running.snapshot().inventoryRefreshes?.[0];
+    assert.equal(result?.pending, false);
+    assert.match(result!.message, /Refreshed listings/);
+  } finally {
+    release();
+    running.stop();
+    await running.idle();
+  }
+});
+
+test('a failed Tally check retries on schedule while Flipkart is still reading orders', async (t) => {
+  const { s, running, tick } = await scheduledInventory(t);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { promise: gate, resolve: release } = deferred();
+  let waiting = false;
+  s.onNextOrders(async () => {
+    waiting = true;
+    await gate;
+  });
+  try {
+    s.setTallyOutage('all');
+    await tick();
+    assert.ok(waiting);
+    assert.equal(running.snapshot().connection.tally, 'offline');
+    assert.ok(running.snapshot().connection.nextPoll, 'retry scheduled during marketplace work');
+    t.mock.timers.tick(10_000);
+    assert.match(running.logs(), /tally-poll still running after 10000 ms, phase pending stock/);
+    s.setTallyOutage(null);
+    s.setPhysical(10);
+    await tick();
+    assert.equal(running.snapshot().connection.tally, 'online');
+    assert.equal(running.snapshot().items[0].physical, 10);
+    await tick();
+    assert.equal(s.f.writes.length, 0);
+  } finally {
+    release();
+    await running.idle();
+    running.stop();
+  }
+  assert.match(running.logs(), /tally-poll ended after 10000 ms/);
+});
+
+test('Tally zero during an in-flight update is published once after confirmation', async (t) => {
+  const { s, running, tick } = await scheduledInventory(t);
+  const { promise: gate, resolve: release } = deferred();
+  const original = s.f.client.updateStock.bind(s.f.client);
+  const writes = t.mock.method(
+    s.f.client,
+    'updateStock',
+    async (...args: Parameters<typeof original>) => {
+      await gate;
+      return original(...args);
+    },
+  );
+  try {
+    await tick();
+    assert.equal(writes.mock.callCount(), 1);
+    s.setPhysical(0);
+    await tick();
+    await tick();
+    assert.equal(running.snapshot().items[0].physical, 0);
+    assert.equal(writes.mock.callCount(), 1);
+    release();
+    await running.idle();
+    assert.deepEqual(
+      s.f.writes.map((row) => row.quantity),
+      [7, 0],
+    );
+  } finally {
+    release();
+    running.stop();
+    await running.idle();
+  }
 });

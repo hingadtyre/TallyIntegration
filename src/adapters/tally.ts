@@ -271,7 +271,22 @@ export class TallyClient {
       throw new Error('Invalid Tally timeout.');
   }
 
+  // Polling and publication checks may use separate clients for the same local Tally.
+  private static readonly pending = new Map<string, Promise<string>>();
+
   private async read(request: string): Promise<string> {
+    const previous = TallyClient.pending.get(this.baseUrl);
+    const send = () => this.send(request);
+    const run = previous ? previous.then(send, send) : send();
+    TallyClient.pending.set(this.baseUrl, run);
+    try {
+      return await run;
+    } finally {
+      if (TallyClient.pending.get(this.baseUrl) === run) TallyClient.pending.delete(this.baseUrl);
+    }
+  }
+
+  private async send(request: string): Promise<string> {
     try {
       const response = await fetch(this.baseUrl, {
         method: 'POST',

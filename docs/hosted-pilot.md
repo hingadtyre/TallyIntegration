@@ -24,7 +24,7 @@ The same Owner or Viewer can sign in on multiple devices. Signing out ends the s
 
 1. On the designated Windows x64 PC, open Tally and load the shop’s companies. Sign in to the shop’s HTTPS address with the login supplied by the provider.
 2. In **Connections**, choose **Download Windows connector**. If Windows has blocked the ZIP, verify its SHA-256 against the provider’s checksum, then unblock it in the file’s Properties. Extract the ZIP and run **Install.cmd** under the Windows account that uses Tally. Enter the workspace HTTPS address. Press Enter for Tally port 9000, or enter the same custom Tally address you use in Settings. Type your Stockbridge username and password in the installer window. The password is masked as you type.
-3. Return to **Connections**, select the loaded companies and choose **Use this Tally computer**, then **Check & discover companies**. Open **Inventory** and check a known stock item against Tally.
+3. Return to **Connections**, select the loaded companies and choose **Use this Tally computer**, then **Check & discover companies**. This checks company access only. Open **Inventory**, select your company, choose **Refresh inventory** and check a known stock item against Tally.
 4. To connect HingadTyre’s own Flipkart account, open **Marketplaces → Add account**, enter that seller’s application credentials and choose **Verify and save**. [Flipkart account setup](customer-setup.md)
 
 ## Manage the customer’s workspace

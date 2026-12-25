@@ -9,15 +9,7 @@ import {
   type AccountConnection,
 } from '../../src/server/marketplace-service.js';
 import type { ListingTransport } from '../../src/server/marketplace-publication.js';
-import { close, listen, serverFixture } from '../support/server-fixture.js';
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((accept) => {
-    resolve = accept;
-  });
-  return { promise, resolve };
-}
+import { close, deferred, listen, serverFixture } from '../support/server-fixture.js';
 
 function gate() {
   return { entered: deferred(), released: deferred() };

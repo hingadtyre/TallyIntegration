@@ -2275,6 +2275,7 @@ test('failed inventory refresh retains stock and retries the selected company an
       if (String(input) === '/api/state') return response(state);
       assert.equal(String(input), '/api/inventory/refresh');
       assert.deepEqual(JSON.parse(String(options?.body)), {
+        background: true,
         companyId: 'demo-b',
         accountId: 'flipkart-primary',
       });
@@ -2329,8 +2330,8 @@ test('first inventory discovery keeps its partial result and can retry for the d
   await screen.findByText('Stock and listings refreshed.');
   const accountId = discovered.accounts[0].id;
   assert.deepEqual(submitted, [
-    { accountId },
-    { companyId: discovered.companies[0].id, accountId },
+    { accountId, background: true },
+    { companyId: discovered.companies[0].id, accountId, background: true },
   ]);
 });
 
@@ -2374,6 +2375,7 @@ test('Inventory shows saved source check times for the selected company and sell
     if (url === '/api/state') return response(state);
     assert.equal(url, '/api/inventory/refresh');
     assert.deepEqual(JSON.parse(String(init?.body)), {
+      background: true,
       companyId: branch.id,
       accountId: outlet.id,
     });
@@ -2428,6 +2430,57 @@ test('Inventory shows saved source check times for the selected company and sell
   checkReceipt(0, 'Last read', itemOnly);
   checkReceipt(1, 'Listings last refreshed', outletAt, true);
   checkReceipt(2, 'Orders checked through', itemOnly);
+});
+
+test('background Flipkart work leaves Tally discovery usable and reports a later failure only in its scope', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const state = initialState('demo', 'unused');
+  const progress = {
+    id: 'manual',
+    message: 'Refreshing Flipkart listings…',
+    pending: true,
+    partial: false,
+  };
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/state') return response({ ...state, inventoryRefreshes: [progress] });
+    if (url === '/api/flipkart/connection') return response(disconnectedFlipkart);
+    assert.equal(url, '/api/inventory/refresh');
+    requests++;
+    return response({
+      ...state,
+      inventoryRefreshes: [progress],
+      refresh: { message: 'Stock read completed.', partial: false, backgroundId: 'manual' },
+    });
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Refresh inventory' }));
+  await screen.findByText('Stock read completed.');
+  assert.ok(screen.getByText(progress.message));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh inventory' })));
+  assert.equal(requests, 2);
+  fireEvent.click(screen.getByRole('button', { name: 'Connections' }));
+  assert.equal(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Check & discover companies' }).disabled,
+    false,
+  );
+  Object.assign(progress, {
+    pending: false,
+    partial: true,
+    message: 'Seller catalogue unavailable.',
+  });
+  await act(async () => t.mock.timers.tick(15_000));
+  progress.id = 'other-tab';
+  await act(async () => t.mock.timers.tick(15_000));
+  // Inventory stays mounted while hidden. Only visible alerts belong to Connections.
+  assert.equal(screen.queryByRole('alert')?.textContent, undefined);
+  fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
+  assert.match(
+    screen.getByRole('alert').textContent!,
+    /Stock read completed. Seller catalogue unavailable/,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss refresh result' }));
+  assert.equal(screen.queryByRole('alert'), null);
 });
 
 test('inventory refresh feedback stays with the initiating company and seller', async (t) => {
@@ -2514,7 +2567,9 @@ for (const view of ['Inventory', 'Connections'] as const) {
         );
         assert.deepEqual(
           JSON.parse(String(options?.body)),
-          view === 'Inventory' ? { companyId: 'demo-a', accountId: 'flipkart-primary' } : {},
+          view === 'Inventory'
+            ? { companyId: 'demo-a', accountId: 'flipkart-primary', background: true }
+            : { discoveryOnly: true },
         );
         refreshes++;
         return response({
@@ -2559,10 +2614,8 @@ for (const view of ['Inventory', 'Connections'] as const) {
     if (view === 'Connections')
       fireEvent.click(screen.getByRole('button', { name: 'Connections' }));
     fireEvent.click(screen.getByRole('button', { name: action }));
-    await screen.findByText(
-      view === 'Inventory'
-        ? 'Stock and listings refreshed.'
-        : 'Refresh completed. Saved observations are shown below.',
+    await screen.findAllByText(
+      view === 'Inventory' ? 'Stock and listings refreshed.' : 'Stock observations refreshed.',
     );
     assert.equal(screen.queryByRole('alert'), null);
     assert.ok(screen.getByText('Tally connected'));

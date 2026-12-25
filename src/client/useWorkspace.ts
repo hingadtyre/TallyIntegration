@@ -18,8 +18,34 @@ interface BackupResult {
 
 type InventoryRefreshFeedback = {
   pending: boolean;
+  backgroundId?: string;
+  progress?: string;
   result?: ActionResult<string>;
 };
+
+function refreshFeedback(
+  feedback: InventoryRefreshFeedback | undefined,
+  state: Snapshot | null,
+): InventoryRefreshFeedback | undefined {
+  if (!feedback?.backgroundId) return feedback;
+  const job = state?.inventoryRefreshes?.find((row) => row.id === feedback.backgroundId);
+  if (job?.pending) return { ...feedback, pending: false, progress: job.message };
+  const first = feedback.result;
+  const stock = first?.ok ? first.value : first?.error;
+  const message = [
+    stock,
+    job?.message ?? 'Flipkart refresh status unavailable. Refresh again to verify.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    pending: false,
+    result:
+      job && !job.partial && first?.ok
+        ? { ok: true, value: message }
+        : { ok: false, error: message },
+  };
+}
 
 const draftCommands = {
   calculate: { path: '/calculate', label: 'Calculating' },
@@ -62,6 +88,18 @@ export function useWorkspace() {
       // A slow observation must not replace a newer observation or command response.
       if (isCurrent()) {
         setState(next);
+        // Keep a completed receipt in its tab after the server retires the job.
+        setInventoryRefreshes((current) => {
+          let updated = current;
+          for (const [scope, feedback] of Object.entries(current)) {
+            if (!feedback.backgroundId) continue;
+            const result = refreshFeedback(feedback, next);
+            if (!result || result.backgroundId) continue;
+            if (updated === current) updated = { ...current };
+            updated[scope] = result;
+          }
+          return updated;
+        });
         setPollError('');
       }
     } catch (cause) {
@@ -259,6 +297,7 @@ export function useWorkspace() {
       if (actionInFlight.current) return;
       const key = inventoryScope(companyId, accountId);
       let resultKey = key;
+      let backgroundId: string | undefined;
       setInventoryRefreshes((current) => ({
         ...current,
         [key]: { pending: true },
@@ -268,7 +307,11 @@ export function useWorkspace() {
         async () => {
           const { refresh, ...next } = await requestJson<InventoryRefreshResult>(
             '/inventory/refresh',
-            { companyId: companyId || undefined, accountId: accountId || undefined },
+            {
+              companyId: companyId || undefined,
+              accountId: accountId || undefined,
+              background: true,
+            },
           );
           // Discovery can replace the empty selector before even a partial result is shown.
           if (!companyId && next.companies.length) {
@@ -278,6 +321,7 @@ export function useWorkspace() {
             );
           }
           if (mounted.current) setState(next);
+          backgroundId = refresh.backgroundId;
           if (refresh.partial) throw new Error(refresh.message);
           return refresh.message;
         },
@@ -287,7 +331,7 @@ export function useWorkspace() {
         setInventoryRefreshes((current) => {
           const updated = { ...current };
           if (resultKey !== key) delete updated[key];
-          updated[resultKey] = { pending: false, result };
+          updated[resultKey] = { pending: false, result, backgroundId };
           return updated;
         });
     },
@@ -299,23 +343,21 @@ export function useWorkspace() {
       runAction(
         'Refreshing Tally',
         async () => {
-          const next = await requestJson<Snapshot>('/refresh', companyId ? { companyId } : {});
+          const next = await requestJson<Snapshot>(
+            '/refresh',
+            companyId ? { companyId } : { discoveryOnly: true },
+          );
           // A completed request can contain a failed Tally check and retained observations.
           if (mounted.current) setState(next);
-          const selected = next.companies.find((company) => company.id === companyId);
-          const noVerifiedCompanies =
-            next.companies.length > 0 && next.companies.every((company) => company.stockIssue);
+          const selected = companyId && next.companies.find((row) => row.id === companyId);
           if (
             next.mode === 'live' &&
-            (next.connection.tally !== 'online' || selected?.stockIssue || noVerifiedCompanies)
+            (next.connection.tally !== 'online' || (selected && selected.stockIssue))
           )
             throw new Error(next.connection.message);
           return next;
         },
-        (next) =>
-          !next.companies.length || next.companies.some((company) => company.stockIssue)
-            ? next.connection.message
-            : 'Refresh completed. Saved observations are shown below.',
+        (next) => next.connection.message,
       ),
     [runAction],
   );
@@ -350,13 +392,18 @@ export function useWorkspace() {
     observeSnapshot,
     refreshSnapshot,
     refreshInventory,
-    inventoryRefreshFeedback: (companyId: string, accountId: string) =>
-      inventoryRefreshes[inventoryScope(companyId, accountId)],
+    inventoryRefreshFeedback: (
+      companyId: string,
+      accountId: string,
+    ): InventoryRefreshFeedback | undefined => {
+      const feedback = inventoryRefreshes[inventoryScope(companyId, accountId)];
+      return refreshFeedback(feedback, state);
+    },
     dismissInventoryRefresh: (companyId: string, accountId: string) => {
       const key = inventoryScope(companyId, accountId);
       setInventoryRefreshes((current) => ({
         ...current,
-        [key]: { ...current[key], result: undefined },
+        [key]: { pending: false },
       }));
     },
     refreshTally,

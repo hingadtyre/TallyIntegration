@@ -30,10 +30,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <li>
           <strong>Compare your stock with Tally.</strong>
           <span>
-            Open Inventory, then select the intended Tally company at the top. Compare several items
-            and quantities with Tally for the same company and date. The figures are company totals,
-            not separate godown balances. A dash means unknown, not zero. After an ordinary stock
-            change, choose Refresh inventory and check the observation time.
+            Discovery only checks which companies are open. In Inventory, select the intended Tally
+            company and choose Refresh inventory. Compare several items and quantities with Tally
+            for the same company and date. The figures are company totals, not separate godown
+            balances. A dash means unknown, not zero. After an ordinary stock change, choose Refresh
+            inventory and check the observation time.
           </span>
         </li>
         <li>
@@ -87,12 +88,13 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
       <details className="guide-topic">
         <summary>Map listings and manage stock updates</summary>
         <p>
-          Refresh inventory reads Tally stock and updates listings for the company’s participating
-          sellers. It also includes the seller selected in Inventory when its listings are available
-          to refresh. Once you confirm starting stock, it checks orders and the units reserved for
-          unbilled sales. With company sync on, eligible listings can update across the company’s
-          seller accounts. You can browse the saved inventory during the refresh. The result tells
-          you which checks succeeded and which need attention. At the top of Inventory, Tally stock
+          Refresh inventory shows the Tally result first. You can continue working while Stockbridge
+          refreshes Flipkart listings in the background for the company’s participating sellers. It
+          also includes the seller selected in Inventory when its listings are available to refresh.
+          Once you confirm starting stock, it checks orders and the units reserved for unbilled
+          sales. With company sync on, eligible listings can update across the company’s seller
+          accounts. You can browse the saved inventory during the refresh. The result tells you
+          which checks succeeded and which need attention. At the top of Inventory, Tally stock
           shows the last stock read for this company. Look for the marketplace logo and seller name
           to see when that seller’s listings were last refreshed. Stock reservations shows how far
           the company-wide order check reached. Each item also shows the orders covered by its own
@@ -111,7 +113,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <p>
           New workspaces check Tally stock every minute, Marketplace orders every five minutes and
           Listings every hour. To change a schedule, enter the interval in seconds in Settings and
-          choose Save settings. Upgrading keeps your saved intervals.
+          choose Save settings. The Tally interval stays the same after a failed check and runs
+          independently of Flipkart. Upgrading keeps your saved intervals.
         </p>
         <p>
           In Inventory, select the company and seller account, then choose Map listing on the Tally

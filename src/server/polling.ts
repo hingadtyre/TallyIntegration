@@ -14,6 +14,7 @@ export const systemPollingTimers: PollingTimers = {
 };
 
 interface PollingOptions {
+  backoffOnFailure?: boolean;
   task(): Promise<boolean>;
   intervalMilliseconds(): number;
   enabled(): boolean;
@@ -86,9 +87,9 @@ export class PollingLoop {
   private async perform(task: () => Promise<boolean>): Promise<void> {
     try {
       const succeeded = await task();
-      this.failures = succeeded ? 0 : this.failures + 1;
+      this.failures = succeeded || this.options.backoffOnFailure === false ? 0 : this.failures + 1;
     } catch (error) {
-      this.failures++;
+      if (this.options.backoffOnFailure !== false) this.failures++;
       throw error;
     }
   }

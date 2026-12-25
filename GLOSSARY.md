@@ -23,6 +23,12 @@ The computer a **Stockbridge customer** selects to supply Tally records to their
 **Last contact**:
 The most recent time the **Stockbridge workspace** heard from the connector on the **designated Tally computer**. The connector can make contact even when Tally is unavailable.
 
+**Company discovery**:
+A check of which **Tally companies** are open and available to the **Stockbridge workspace**. A company can be found before its stock balances have been read.
+
+**Inventory refresh**:
+A seller’s request for current Tally balances, marketplace listings and applicable order reservations. **Company sync** determines whether eligible stock updates can be published.
+
 **Last stock read**:
 The most recent time the **Stockbridge workspace** successfully read stock balances for a particular **Tally company**. A failed attempt leaves this time unchanged.
 

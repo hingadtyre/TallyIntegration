@@ -2,6 +2,8 @@
 
 The adapter exports companies, stock items, ledgers and selected-ledger sales bill evidence. It never imports, creates, edits or deletes Tally records. The adapter uses a local HTTP listener and rejects redirects and non-loopback destinations.
 
+Within one process, clients send one XML export at a time to each normalized Tally address. A queued request starts its own timeout when it is sent. This lets scheduled checks, manual discovery and publication checks share a local listener. The adapter test simulates a failed first request and verifies that the next request proceeds while a separate endpoint remains independent.
+
 The request shape follows Tally's documented [XML envelope, collection export and static variables](https://help.tallysolutions.com/xml-integration/). The [collection XML examples](https://help.tallysolutions.com/how-to-write-remote-compliant-tdl-reports-in-tdl/) use `NATIVEMETHOD` for fetched fields and `METHOD` for computed values. [Third-party extraction](https://help.tallysolutions.com/integration-initiated-from-tpas/) documents HTTP/XML collection access and the usual port 9000. [Inventory master examples](https://help.tallysolutions.com/sample-xml/) document stock-item base units. These sources establish the general interface, not successful integration with the user's installed Tally version.
 
 The code asks for company and item GUIDs, which must be verified for stability across rename, restore and reconnect on the installed version. Missing or duplicate GUIDs block the import. Names are display values and are used only for the required `SVCURRENTCOMPANY` scope, never as internal identities.

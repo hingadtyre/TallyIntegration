@@ -8,7 +8,11 @@ import {
   type TallySalesBill,
 } from '../adapters/tally.js';
 import type { TallyRead, ConnectorJob, ConnectorStatus, Computer } from '../shared/connector.js';
-import { connectorProtocol, registrationEnded } from '../shared/connector.js';
+import {
+  ConnectorUnavailableError,
+  connectorProtocol,
+  registrationEnded,
+} from '../shared/connector.js';
 import { InputError } from '../server/validation.js';
 import { digest } from './access.js';
 
@@ -223,17 +227,20 @@ export class HostedBridge {
   private async read<T>(endpoint: string, read: TallyRead): Promise<T[]> {
     const status = this.status();
     if (!status.active || !status.online)
-      throw new Error('The designated Tally computer is unavailable.');
+      throw new ConnectorUnavailableError('The designated Tally computer is unavailable.');
     const selected = status.active.companies;
     if ('company' in read && !selected.some((c) => c.externalId === read.company.externalId))
       throw new TallyIdentityError('This company is not connected to this workspace.');
-    if (this.pending.size >= 128) throw new Error('Tally is busy. Retry the read.');
+    if (this.pending.size >= 128)
+      throw new ConnectorUnavailableError('The connector is busy. Retry the read.');
     const id = randomUUID();
     const rows = await new Promise<unknown[]>((resolve, reject) => {
-      const timer = setTimeout(
-        () => finish(() => reject(new Error('The connector did not return this read in time.'))),
-        60_000,
-      );
+      const timer = setTimeout(() => {
+        const detail = this.pending.get(id)?.sent
+          ? 'The connector did not return this read in time.'
+          : 'The connector did not collect this read in time.';
+        finish(() => reject(new ConnectorUnavailableError(detail)));
+      }, 60_000);
       const finish = (action: () => void) => {
         clearTimeout(timer);
         this.pending.delete(id);

@@ -49,7 +49,9 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
     await startWorker();
     await page.getByText('Connector online', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Check & discover companies', exact: true }).click();
+    await page.getByRole('button', { name: 'Check & discover companies', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Inventory', exact: true }).click();
+    await page.getByRole('button', { name: 'Refresh inventory', exact: true }).click();
     await page.getByText('Test tyre', { exact: true }).first().waitFor();
     const phone = await browser.newPage({
       viewport: { width: 390, height: 844 },

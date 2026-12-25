@@ -73,8 +73,8 @@ Both backends use the same local addresses. Run one at a time. The native workfl
    powershell.exe -NoProfile -File deployment/connector/Run-DevConnector.ps1
    ```
 
-4. Open **Connections**, select **Pilot fixture**, choose **Use this Tally computer**, then **Check & discover companies**. In **Inventory** find **Test tyre** with physical stock **12 nos**. The fixture also supplies a **Test seller** ledger and an empty voucher collection.
-5. Stop the connector with Ctrl+C and refresh after its online indication expires. Verify the offline reading and retained stock of 12. Restart the same connector command and refresh again. When switching between fresh workspaces or repeating registration after expiry, add `-Register` to the PowerShell launcher and approve the new candidate.
+4. Open **Connections**, select **Pilot fixture**, choose **Use this Tally computer**, then **Check & discover companies**. In **Inventory** choose **Refresh inventory** and find **Test tyre** with physical stock **12 nos**. The fixture also supplies a **Test seller** ledger and an empty voucher collection.
+5. Stop the connector with Ctrl+C and refresh after its online indication expires. Verify that the connector is unavailable and the saved stock of 12 remains visible. Restart the same connector command. Check that discovery leaves the last stock read time unchanged, then refresh inventory again. When switching between fresh workspaces or repeating registration after expiry, add `-Register` to the PowerShell launcher and approve the new candidate.
 6. With Docker, recreate the development container using the command below. Sign in again if needed and verify that the approved PC and stock survived. For the native workflow, stop and restart `native`.
 
    ```powershell

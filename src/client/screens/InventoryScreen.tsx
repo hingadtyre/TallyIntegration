@@ -185,9 +185,11 @@ export function InventoryScreen({
     company?.checkingReservations ||
     (company?.stockTrackingFrom &&
       (refreshFeedback?.pending ||
-        state.accounts.some(
-          (seller) => workspace.inventoryRefreshFeedback(companyId, seller.id)?.pending,
-        )));
+        refreshFeedback?.progress ||
+        state.accounts.some((seller) => {
+          const feedback = workspace.inventoryRefreshFeedback(companyId, seller.id);
+          return feedback?.pending || feedback?.progress;
+        })));
   function reservationStatus(itemId: string) {
     if (checkingReservations) return 'Checking reservations…';
     const observation = reservations?.items[itemId];
@@ -200,14 +202,14 @@ export function InventoryScreen({
     const issue = reservationIssue(reservations, itemId) || openingError;
     if (reservations?.usingSaved?.[itemId] && !openingError) return issue;
     if (issue) return 'Last reservation check failed. ' + issue;
-    if (company?.stockIssue) return formatCompanyStockIssue(company.stockIssue) + '.';
+    if (company?.stockIssue) return formatCompanyStockIssue(company) + '.';
     if (!company?.stockTrackingFrom) return 'Confirm starting stock in Order matching.';
     return undefined;
   }
   const account = state.accounts.find((value) => value.id === accountId);
   const refreshButton = useRef<HTMLButtonElement>(null);
   async function refreshInventory() {
-    if (busy) return;
+    if (busy || refreshFeedback?.pending) return;
     const scope = [company?.name, account?.name].filter(Boolean).join(' / ');
     await workspace.refreshInventory(
       companyId,
@@ -473,6 +475,9 @@ export function InventoryScreen({
                     indicator="Read"
                     action="Last read"
                     at={company?.lastSuccess}
+                    failureLabel={
+                      company?.missedByConnector ? 'Connector unavailable at last check' : undefined
+                    }
                     failed={
                       company?.stockIssue === 'read-failed' || company?.stockIssue === 'unloaded'
                     }
@@ -529,7 +534,7 @@ export function InventoryScreen({
             className="button secondary"
             ref={refreshButton}
             disabled={state.viewer || (!!busy && !refreshFeedback?.pending)}
-            aria-disabled={state.viewer || !!busy}
+            aria-disabled={state.viewer || !!busy || !!refreshFeedback?.pending}
             onClick={() => void refreshInventory()}
           >
             <Icon name="refresh" className={refreshFeedback?.pending ? 'spin' : ''} />
@@ -537,6 +542,7 @@ export function InventoryScreen({
           </button>
         </div>
       </header>
+      {refreshFeedback?.progress && <p role="status">{refreshFeedback.progress}</p>}
       {refreshFeedback?.result && (
         <div
           className={refreshFeedback.result.ok ? 'message success' : 'message error'}
@@ -548,17 +554,19 @@ export function InventoryScreen({
               ? refreshFeedback.result.value
               : refreshFeedback.result.error}
           </span>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Dismiss refresh result"
-            onClick={() => {
-              refreshButton.current?.focus();
-              workspace.dismissInventoryRefresh(companyId, accountId);
-            }}
-          >
-            <Icon name="close" />
-          </button>
+          {!refreshFeedback.pending && !refreshFeedback.progress && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Dismiss refresh result"
+              onClick={() => {
+                refreshButton.current?.focus();
+                workspace.dismissInventoryRefresh(companyId, accountId);
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          )}
         </div>
       )}
     </>

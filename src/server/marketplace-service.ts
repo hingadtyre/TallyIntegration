@@ -838,6 +838,9 @@ export class MarketplaceService {
               evidenceStatus = check?.usingSaved?.[item.id]
                 ? 'Last calculation used saved inputs.'
                 : 'Last reservation check blocked. ' + issue;
+            else if (company.missedByConnector)
+              evidenceStatus =
+                'Connector unavailable at last check. The next check needs usable saved inputs.';
             else if (company.stockIssue === 'read-failed')
               evidenceStatus = 'Tally stock read failed. The next check needs usable saved inputs.';
           }
