@@ -9,9 +9,11 @@ import type {
 } from 'pdfmake/interfaces.js';
 import {
   quotationNumber,
+  quotationTotal,
   linePaise,
   quoteMoney,
   type Quotation,
+  type QuotationLine,
   type QuotationProfile,
 } from '../shared/quotation.js';
 
@@ -83,6 +85,20 @@ function itemRow(cells: TableCell[], header = false): Content {
       paddingBottom: () => (header ? 9 : 11),
     },
   };
+}
+
+function priceCells(line: QuotationLine): TableCell[] {
+  if (line.pricePending)
+    return [
+      { text: 'To be confirmed', colSpan: 2, alignment: 'right', bold: true, color: copper },
+      '',
+    ];
+  const amount = linePaise(line);
+  if (amount === null) throw new Error('Complete the quotation line before creating a PDF.');
+  return [
+    { text: quoteMoney(Math.round(Number(line.price) * 100)), alignment: 'right' },
+    { text: quoteMoney(amount), alignment: 'right', bold: true },
+  ];
 }
 
 export function quotationDocument(
@@ -212,14 +228,15 @@ export function quotationDocument(
     true,
   );
   const closing: Content[] = [];
-  if (!details.alternatives) {
-    const total = details.lines.reduce((sum, line) => sum + linePaise(line)!, 0);
+  const total = quotationTotal(details);
+  if (total) {
+    if (total.paise === null) throw new Error('Check the quotation total before creating a PDF.');
     closing.push(
       itemRow([
-        { text: 'Grand total', bold: true, colSpan: 2, fillColor: wash },
+        { text: total.label, bold: true, colSpan: 2, fillColor: wash },
         '',
         {
-          text: quoteMoney(total),
+          text: quoteMoney(total.paise),
           bold: true,
           alignment: 'right',
           color: copper,
@@ -230,13 +247,14 @@ export function quotationDocument(
       ]),
     );
   }
-  closing.push({
-    text: 'Prices include tax.',
-    alignment: 'right',
-    color: muted,
-    fontSize: 9.5,
-    margin: [10, 9, 10, 0],
-  });
+  if (details.lines.some((line) => !line.pricePending))
+    closing.push({
+      text: 'Prices include tax.',
+      alignment: 'right',
+      color: muted,
+      fontSize: 9.5,
+      margin: [10, 9, 10, 0],
+    });
   if (details.terms.trim())
     closing.push({
       margin: [0, 21, 0, 0],
@@ -267,10 +285,9 @@ export function quotationDocument(
           const row = itemRow([
             { text: line.description },
             { text: [line.quantity, line.unit].filter(Boolean).join(' '), alignment: 'right' },
-            { text: quoteMoney(Math.round(Number(line.price) * 100)), alignment: 'right' },
-            { text: quoteMoney(linePaise(line)!), alignment: 'right', bold: true },
+            ...priceCells(line),
           ]);
-          // Keep the final price with its item when the quotation crosses a page boundary.
+          // Keep the closing details with the final item across a page boundary.
           return [index === details.lines.length - 1 ? { stack: [row, ...closing] } : row];
         }),
       ],

@@ -55,11 +55,17 @@ function checkedDetails(input: unknown): QuotationDetails {
     alternatives: obj.alternatives,
     lines: obj.lines.map((line) => {
       const data = fields(line, ['description', 'unit', 'quantity', 'price']);
+      if (
+        (line.pricePending !== undefined && typeof line.pricePending !== 'boolean') ||
+        (line.pricePending && data.price !== '')
+      )
+        throw new InputError('A pending price must be blank. Check the quotation line.');
       return {
         description: data.description,
         unit: data.unit,
         quantity: data.quantity,
         price: data.price,
+        ...(line.pricePending && { pricePending: true }),
       };
     }),
   };
@@ -141,7 +147,7 @@ export class Quotations {
     if (action === 'home') {
       const history = this.db
         .prepare(
-          "SELECT id,number,date,issued,json_extract(details,'$.party') AS party FROM quotations WHERE company_id=? ORDER BY number DESC",
+          "SELECT id,number,date,issued,version,json_extract(details,'$.party') AS party FROM quotations WHERE company_id=? ORDER BY number DESC",
         )
         .all(company)
         .map((row) => ({ ...row, issued: !!row.issued }));
@@ -173,10 +179,14 @@ export class Quotations {
       this.db
         .prepare(
           `INSERT INTO quotations(company_id,id,number,date,version,details)
-        SELECT ?,?,COALESCE(MAX(number),0)+1,?,0,? FROM quotations WHERE company_id=?
-        ON CONFLICT(company_id,id) DO NOTHING`,
+          SELECT $company,$id,1+MAX(
+            COALESCE((SELECT MAX(number) FROM quotations WHERE company_id=$company),0),
+            COALESCE((SELECT MAX(number) FROM deleted_quotation_numbers WHERE company_id=$company),0)
+          ),$date,0,$details
+          WHERE NOT EXISTS (SELECT 1 FROM deleted_quotation_numbers WHERE company_id=$company AND id=$id)
+          ON CONFLICT(company_id,id) DO NOTHING`,
         )
-        .run(company, id, quoteDate(), JSON.stringify(details), company);
+        .run({ $company: company, $id: id, $date: quoteDate(), $details: JSON.stringify(details) });
       return this.get(company, id);
     }
     const quote = this.get(company, id);
@@ -216,6 +226,13 @@ export class Quotations {
       return this.get(company, id);
     }
     if (quote.issued) conflict();
+    if (action === 'delete-draft') {
+      const deleted = this.db
+        .prepare('DELETE FROM quotations WHERE company_id=? AND id=? AND issued=0 AND version=?')
+        .run(company, id, quote.version);
+      if (!deleted.changes) conflict();
+      return { deleted: true };
+    }
     if (action === 'save') {
       const details = checkedDetails(input.details);
       const saved = this.db

@@ -31,6 +31,7 @@ import {
   createStockCoverageSchema,
   createStockSetupDetails,
   createQuotationTables,
+  createDeletedQuotationNumbers,
   addCompanyStockIssue,
   addProposalIssue,
   addItemKeepBack,
@@ -323,7 +324,8 @@ export function prepareDatabase(
       if (version < 23) createReservationInputs(database);
       if (version < 24) createTrackedBillHistory(database);
       if (version < 26) createStockSetupDetails(database);
-      createQuotationTables(database);
+      if (version < 27) createQuotationTables(database);
+      if (version < 28) createDeletedQuotationNumbers(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     if (version >= 24) {

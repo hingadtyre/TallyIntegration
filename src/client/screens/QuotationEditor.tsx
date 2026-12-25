@@ -4,6 +4,7 @@ import {
   blankLine,
   linePaise,
   quotationNumber,
+  quotationTotal,
   quoteMoney,
   type Quotation,
   type QuotationDetails,
@@ -12,6 +13,19 @@ import {
 import { errorMessage } from '../api.js';
 import { SearchablePicker } from '../SearchablePicker.js';
 import { QuotationDraft } from './QuotationDraft.js';
+
+const lineFields = [
+  ['description', 'Description'],
+  ['quantity', 'Quantity'],
+  ['unit', 'Unit'],
+  ['price', 'Unit price (₹)'],
+] as const;
+
+function lineAmount(line: QuotationLine) {
+  if (line.pricePending) return 'To be confirmed';
+  const amount = linePaise(line);
+  return amount === null ? '–' : quoteMoney(amount);
+}
 
 export default function QuotationEditor({
   companyId,
@@ -70,10 +84,10 @@ export default function QuotationEditor({
     setDetails(next);
     draft.change(next, () => void save());
   }
-  function changeLine(index: number, field: keyof QuotationLine, value: string) {
+  function changeLine(index: number, changes: Partial<QuotationLine>) {
     edit({
       ...details,
-      lines: details.lines.map((row, i) => (i === index ? { ...row, [field]: value } : row)),
+      lines: details.lines.map((row, i) => (i === index ? { ...row, ...changes } : row)),
     });
   }
   function addLine(description = '', unit = '') {
@@ -97,7 +111,8 @@ export default function QuotationEditor({
       setBusy(false);
     }
   }
-  const amounts = details.lines.map(linePaise);
+  const amountLabel = details.alternatives ? 'Option price' : 'Amount';
+  const total = quotationTotal(details);
   return (
     <section className="panel settings-panel">
       <div className="quote-heading">
@@ -225,29 +240,26 @@ export default function QuotationEditor({
                 />{' '}
                 Show as alternatives
               </label>
-              <small>Prices include tax.</small>
+              {details.lines.some((line) => !line.pricePending) && (
+                <small>Prices include tax.</small>
+              )}
             </div>
             <div className="table-scroll">
               <table className="billing-table quote-lines" aria-label="Quotation items">
                 <thead>
                   <tr>
-                    {[
-                      'Description',
-                      'Quantity',
-                      'Unit',
-                      'Unit price (₹)',
-                      details.alternatives ? 'Option price' : 'Amount',
-                      '',
-                    ].map((s) => (
-                      <th key={s}>{s}</th>
+                    {lineFields.map(([field, label]) => (
+                      <th key={field}>{label}</th>
                     ))}
+                    <th>{amountLabel}</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
                   {details.lines.map((line, i) => (
                     <tr key={i}>
-                      {(['description', 'quantity', 'unit', 'price'] as const).map((field) => (
-                        <td key={field}>
+                      {lineFields.map(([field, label]) => (
+                        <td key={field} data-label={label}>
                           <div className="field">
                             <input
                               aria-label={`${field} for row ${i + 1}`}
@@ -255,13 +267,30 @@ export default function QuotationEditor({
                               inputMode={
                                 field === 'quantity' || field === 'price' ? 'decimal' : 'text'
                               }
+                              disabled={field === 'price' && line.pricePending}
                               value={line[field]}
-                              onChange={(e) => changeLine(i, field, e.target.value)}
+                              onChange={(e) => changeLine(i, { [field]: e.target.value })}
                             />
                           </div>
+                          {field === 'price' && (
+                            <label className="checkbox-label quote-pending">
+                              <input
+                                type="checkbox"
+                                aria-label={`Price to be confirmed for row ${i + 1}`}
+                                checked={!!line.pricePending}
+                                onChange={(e) =>
+                                  changeLine(i, {
+                                    price: '',
+                                    pricePending: e.target.checked || undefined,
+                                  })
+                                }
+                              />
+                              Price to be confirmed
+                            </label>
+                          )}
                         </td>
                       ))}
-                      <td>{amounts[i] === null ? '–' : quoteMoney(amounts[i]!)}</td>
+                      <td data-label={amountLabel}>{lineAmount(line)}</td>
                       <td>
                         <button
                           className="text-button"
@@ -284,12 +313,9 @@ export default function QuotationEditor({
               >
                 Add row
               </button>
-              {!details.alternatives && (
+              {total && (
                 <strong>
-                  Grand total{' '}
-                  {amounts.includes(null)
-                    ? '–'
-                    : quoteMoney(amounts.reduce<number>((a, b) => a + (b ?? 0), 0))}
+                  {total.label} {total.paise === null ? '–' : quoteMoney(total.paise)}
                 </strong>
               )}
             </div>

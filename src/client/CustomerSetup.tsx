@@ -325,8 +325,18 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <summary>Prepare a quotation PDF</summary>
         <p>
           Open Quotations, select the company and save its business details. Start a quotation with
-          saved Tally items or a manual row. Enter prices including tax. Choose Show as alternatives
-          for individually priced options. Preview and issue the PDF to save, print or share it.
+          saved Tally items or a manual row. Enter prices including tax. Select Price to be
+          confirmed to clear an unknown price, or enter 0 for a free item. A blank price without
+          this selection prevents preview.
+        </p>
+        <p>
+          Pending prices leave a subtotal for the priced items. If all prices are pending, you can
+          issue the PDF without a total. Show as alternatives omits totals. Preview and issue the
+          PDF to save, print or share it.
+        </p>
+        <p>
+          Delete draft permanently removes a draft and its preview after confirmation. Its number
+          stays reserved. Issued quotations remain available. Use Duplicate as draft to revise one.
         </p>
       </details>
       <p>

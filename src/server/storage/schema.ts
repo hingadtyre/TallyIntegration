@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 27;
+export const CURRENT_SCHEMA_VERSION = 28;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -28,7 +28,8 @@ export function createSchema(
     | 24
     | 25
     | 26
-    | 27 = CURRENT_SCHEMA_VERSION,
+    | 27
+    | 28 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -149,6 +150,7 @@ export function createSchema(
   if (version >= 24) createTrackedBillHistory(database);
   if (version >= 26) createStockSetupDetails(database);
   if (version >= 27) createQuotationTables(database);
+  if (version >= 28) createDeletedQuotationNumbers(database);
 }
 
 export function createQuotationTables(database: DatabaseSync): void {
@@ -163,6 +165,20 @@ export function createQuotationTables(database: DatabaseSync): void {
       PRIMARY KEY(company_id,id), UNIQUE(company_id,number),
       CHECK(issued = 0 OR (pdf IS NOT NULL AND preview_key IS NOT NULL))
     ) STRICT;
+  `);
+}
+
+export function createDeletedQuotationNumbers(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE deleted_quotation_numbers (
+      company_id TEXT NOT NULL, id TEXT NOT NULL, number INTEGER NOT NULL,
+      PRIMARY KEY(company_id,id), UNIQUE(company_id,number)
+    ) STRICT;
+    -- Reserve the number and original request ID in the same statement that removes the draft.
+    CREATE TRIGGER reserve_deleted_quotation_number AFTER DELETE ON quotations BEGIN
+      INSERT INTO deleted_quotation_numbers(company_id,id,number)
+      VALUES (OLD.company_id,OLD.id,OLD.number);
+    END;
   `);
 }
 

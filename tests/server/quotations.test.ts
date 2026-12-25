@@ -6,7 +6,7 @@ import { serverFixture, listen, close } from '../support/server-fixture.js';
 import { createApp } from '../../src/server/http.js';
 import { Store } from '../../src/server/store.js';
 import { inspectPilotBackup, restorePilotBackup } from '../../src/server/restore.js';
-import { quotationDocument } from '../../src/server/quotation-pdf.js';
+import { quotationDocument, renderQuotation } from '../../src/server/quotation-pdf.js';
 import {
   blankLine,
   blankQuotation,
@@ -132,6 +132,28 @@ test('an unissued preview expires at midnight in India and retries of an issued 
   assert.deepEqual(await command('issued-pdf', current), { pdf: updated.pdf });
 });
 
+// Inspect the rendered lines, since the template alone cannot tell us where pdfmake put them.
+async function renderedPages(doc: ReturnType<typeof quotationDocument>) {
+  const stream = await pdfMake.createPdf(doc).getStream();
+  type Line = { x: number; getWidth(): number; inlines: { text: string }[] };
+  const pages = (
+    stream as typeof stream & {
+      _pdfMakePages: { items: { type: string; item: Line }[] }[];
+    }
+  )._pdfMakePages;
+  stream.end();
+  return pages.map((page) =>
+    page.items
+      .filter(({ type }) => type === 'line')
+      .map(({ item }) => {
+        const text = item.inlines.map((inline) => inline.text).join('');
+        const right = item.x + item.getWidth();
+        assert.ok(item.x >= 37.99 && right <= 557.29, text);
+        return { text, right };
+      }),
+  );
+}
+
 test('long unbroken quotation fields wrap without pushing prices beyond the A4 margins', async () => {
   const code = 'A'.repeat(48);
   const doc = quotationDocument(
@@ -151,24 +173,7 @@ test('long unbroken quotation fields wrap without pushing prices beyond the A4 m
       },
     },
   );
-  // Inspect the rendered lines, since the template alone cannot tell us where pdfmake put them.
-  const stream = await pdfMake.createPdf(doc).getStream();
-  type Line = { x: number; getWidth(): number; inlines: { text: string }[] };
-  const pages = (
-    stream as typeof stream & {
-      _pdfMakePages: { items: { type: string; item: Line }[] }[];
-    }
-  )._pdfMakePages;
-  stream.end();
-  const text = pages.flatMap((page) =>
-    page.items
-      .filter(({ type }) => type === 'line')
-      .map(({ item }) => {
-        const line = item.inlines.map((inline) => inline.text).join('');
-        assert.ok(item.x >= 37.99 && item.x + item.getWidth() <= 557.29, line);
-        return line;
-      }),
-  );
+  const text = (await renderedPages(doc)).flat().map((line) => line.text);
   assert.equal(text.filter((line) => line === '₹100.00').length, 3);
   assert.equal(text.filter((line) => /^A+$/.test(line)).join(''), code + code);
 });
@@ -201,4 +206,85 @@ test('quotation template keeps inclusive amounts, hides empty party fields and t
   assert.match(doc(), /₹22,000.00/);
   assert.match(doc(), /Prices include tax/);
   assert.equal(linePaise({ ...blankLine(), quantity: '0.125', price: '1.00' }), 13);
+});
+
+const seller = { ...emptyProfile, name: 'Tyre Works' };
+const shipping = { ...blankLine('Shipping'), pricePending: true };
+
+function offer(lines: Quotation['details']['lines'], alternatives = false, terms = ''): Quotation {
+  return {
+    id: 'quote',
+    number: 1,
+    date: '2026-12-06',
+    issued: false,
+    version: 0,
+    party: '',
+    details: { ...blankQuotation(terms), lines, alternatives },
+  };
+}
+
+test('a pending charge spans both price columns and the subtotal excludes it', async () => {
+  const tyre = { ...blankLine('Tyre', 'pcs'), quantity: '2', price: '123.45' };
+  const doc = quotationDocument(seller, offer([tyre, shipping]));
+  const template = JSON.stringify(doc.content);
+  assert.match(template, /"text":"To be confirmed","colSpan":2,"alignment":"right"/);
+  assert.match(template, /Subtotal excluding shipping/);
+  assert.doesNotMatch(template, /Grand total|₹0\.00/);
+  const [page] = await renderedPages(doc);
+  const pending = page.filter((line) => line.text === 'To be confirmed');
+  assert.equal(pending.length, 1);
+  const heading = page.find((line) => line.text === 'Amount')!;
+  assert.ok(Math.abs(pending[0].right - heading.right) < 0.01);
+  assert.equal(page.filter((line) => line.text === '₹246.90').length, 2);
+  assert.ok(page.some((line) => line.text === 'Prices include tax.'));
+});
+
+test('pending prices are distinct from free items on standard and alternative quotations', async () => {
+  for (const alternatives of [true, false]) {
+    const fitting = { ...blankLine('Fitting', 'pcs'), quantity: '4', pricePending: true };
+    const pending = offer([shipping, fitting], alternatives, 'Call before delivery');
+    const pdf = await renderQuotation(seller, pending);
+    assert.equal(pdf.toString('ascii', 0, 5), '%PDF-');
+    const text = JSON.stringify(quotationDocument(seller, pending).content);
+    assert.equal(text.match(/To be confirmed/g)?.length, 2);
+    assert.match(text, /4 pcs/);
+    assert.match(text, /Call before delivery/);
+    assert.doesNotMatch(text, /₹|Grand total|Subtotal|Prices include tax/);
+
+    const free = { ...blankLine('Balancing'), price: '0' };
+    const mixed = JSON.stringify(
+      quotationDocument(seller, offer([free, shipping, fitting], alternatives)).content,
+    );
+    assert.match(mixed, /Prices include tax/);
+    assert.equal(mixed.match(/₹0\.00/g)?.length, alternatives ? 2 : 3);
+    if (alternatives) {
+      assert.match(mixed, /Option price/);
+      assert.doesNotMatch(mixed, /Grand total|Subtotal/);
+    } else assert.match(mixed, /Subtotal of priced items/);
+  }
+});
+
+test('a long pending line keeps its full text, one price notice and repeating headings across A4 pages', async () => {
+  const code = 'X'.repeat(2000);
+  const terms = 'Y'.repeat(2000);
+  const lines = [
+    ...Array.from({ length: 31 }, (_, i) => ({ ...blankLine('Tyre ' + (i + 1)), price: '100' })),
+    { ...blankLine(code), pricePending: true },
+  ];
+  const pages = await renderedPages(quotationDocument(seller, offer(lines, false, terms)));
+  assert.ok(pages.length > 1);
+  for (const [index, page] of pages.entries()) {
+    assert.ok(page.some((line) => line.text === 'Description'));
+    assert.ok(page.some((line) => line.text === 'Page ' + (index + 1) + ' of ' + pages.length));
+  }
+  const text = pages.flat().map((line) => line.text);
+  assert.equal(text.filter((line) => /^X+$/.test(line)).join(''), code);
+  assert.equal(text.filter((line) => /^Y+$/.test(line)).join(''), terms);
+  for (const label of [
+    'To be confirmed',
+    'Subtotal of priced items',
+    '₹3,100.00',
+    'Prices include tax.',
+  ])
+    assert.equal(text.filter((line) => line === label).length, 1, label);
 });

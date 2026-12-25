@@ -3,14 +3,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StockItem } from '../../shared/contracts.js';
 import {
   quotationNumber,
+  quotationTotal,
   linePaise,
   quoteMoney,
   type Quotation,
   type QuotationHome,
   type QuotationProfile,
+  type QuotationSummary,
 } from '../../shared/quotation.js';
-import { errorMessage, requestJson } from '../api.js';
-import { Icon } from '../components.js';
+import { errorMessage, RequestError, requestJson } from '../api.js';
+import { Icon, Modal } from '../components.js';
 import QuotationEditor from './QuotationEditor.js';
 import QuotationProfileForm from './QuotationProfileForm.js';
 
@@ -33,6 +35,7 @@ export default function QuotationsScreen({
   const viewer = useViewer();
   const [home, setHome] = useState<QuotationHome>();
   const [quote, setQuote] = useState<Quotation>();
+  const [deleting, setDeleting] = useState<QuotationSummary>();
   const [preview, setPreview] = useState<Preview>();
   const [page, setPage] = useState<Page>('home');
   const [busy, setBusy] = useState(false);
@@ -88,7 +91,11 @@ export default function QuotationsScreen({
   async function create(copyFrom?: string) {
     if (!creation.current || creation.current.copyFrom !== copyFrom)
       creation.current = { id: crypto.randomUUID(), copyFrom };
-    const current = await command<Quotation>('new', creation.current);
+    const current = await command<Quotation>('new', creation.current).catch((err: unknown) => {
+      // A lost reply can be retried with the same ID unless another tab deleted that draft.
+      if (err instanceof RequestError && err.status === 404) creation.current = null;
+      throw err;
+    });
     creation.current = null;
     setPreview(undefined);
     setQuote(current);
@@ -100,6 +107,23 @@ export default function QuotationsScreen({
     setQuote(undefined);
     setError('');
   }
+  async function deleteDraft(draft: QuotationSummary) {
+    try {
+      await command('delete-draft', { id: draft.id, version: draft.version });
+      setHome(
+        (current) =>
+          current && {
+            ...current,
+            history: current.history.filter((row) => row.id !== draft.id),
+          },
+      );
+    } catch (err) {
+      if (err instanceof RequestError && (err.status === 404 || err.status === 409)) await load();
+      throw err;
+    } finally {
+      setDeleting(undefined);
+    }
+  }
   async function saveProfile(profile: QuotationProfile) {
     const result = await command<Pick<QuotationHome, 'profile' | 'profileVersion'>>('profile', {
       profile,
@@ -109,6 +133,7 @@ export default function QuotationsScreen({
     setPage('home');
   }
   const amounts = viewer && quote ? quote.details.lines.map(linePaise) : [];
+  const total = viewer && quote ? quotationTotal(quote.details) : null;
   return (
     <section className="quotations">
       <div className="page-heading">
@@ -185,25 +210,37 @@ export default function QuotationsScreen({
                     <th>Prepared for</th>
                     <th>Date</th>
                     <th>Status</th>
-                    <th></th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {home.history.map((row) => (
                     <tr key={row.id}>
-                      <td>{quotationNumber(row.number)}</td>
-                      <td>{row.party || 'General quotation'}</td>
-                      <td>{row.date}</td>
-                      <td>{row.issued ? 'Issued' : 'Draft'}</td>
+                      <td data-label="Quotation">{quotationNumber(row.number)}</td>
+                      <td data-label="Prepared for">{row.party || 'General quotation'}</td>
+                      <td data-label="Date">{row.date}</td>
+                      <td data-label="Status">{row.issued ? 'Issued' : 'Draft'}</td>
                       <td>
-                        <button
-                          className="text-button"
-                          disabled={busy}
-                          aria-label={'Open ' + quotationNumber(row.number)}
-                          onClick={() => void run(() => open(row.id))}
-                        >
-                          Open
-                        </button>
+                        <div className="quote-history-actions">
+                          <button
+                            className="text-button"
+                            disabled={busy}
+                            aria-label={'Open ' + quotationNumber(row.number)}
+                            onClick={() => void run(() => open(row.id))}
+                          >
+                            Open
+                          </button>
+                          {!row.issued && !viewer && (
+                            <button
+                              className="text-button text-danger"
+                              aria-label={'Delete draft ' + quotationNumber(row.number)}
+                              disabled={busy}
+                              onClick={() => setDeleting(row)}
+                            >
+                              Delete draft
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -212,6 +249,38 @@ export default function QuotationsScreen({
             </div>
           )}
         </section>
+      )}
+      {deleting && !viewer && (
+        <Modal
+          title={'Delete draft ' + quotationNumber(deleting.number) + '?'}
+          onClose={() => {
+            if (!busy) setDeleting(undefined);
+          }}
+        >
+          <p className="modal-intro">
+            <strong>{deleting.party || 'General quotation'}</strong>
+          </p>
+          <p>
+            This permanently deletes the draft and its preview. The quotation number will stay
+            reserved. You cannot undo this.
+          </p>
+          <div className="modal-actions">
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={() => setDeleting(undefined)}
+            >
+              Keep draft
+            </button>
+            <button
+              className="button danger"
+              disabled={busy}
+              onClick={() => void run(() => deleteDraft(deleting))}
+            >
+              Delete permanently
+            </button>
+          </div>
+        </Modal>
       )}
       {page === 'edit' && quote && viewer && (
         <section className="panel settings-panel">
@@ -242,23 +311,30 @@ export default function QuotationsScreen({
             <tbody>
               {quote.details.lines.map((line, index) => (
                 <tr key={index}>
-                  <td>{line.description}</td>
-                  <td>
+                  <td data-label="Description">{line.description}</td>
+                  <td data-label="Quantity">
                     {line.quantity} {line.unit}
                   </td>
-                  <td>{line.price}</td>
-                  <td>{amounts[index] === null ? '–' : quoteMoney(amounts[index]!)}</td>
+                  {line.pricePending ? (
+                    <td data-label="Price" colSpan={2}>
+                      To be confirmed
+                    </td>
+                  ) : (
+                    <>
+                      <td data-label="Unit price (₹)">{line.price}</td>
+                      <td data-label={quote.details.alternatives ? 'Option price' : 'Amount'}>
+                        {amounts[index] === null ? '–' : quoteMoney(amounts[index]!)}
+                      </td>
+                    </>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
-          <p>Prices include tax.</p>
-          {!quote.details.alternatives && (
+          {quote.details.lines.some((line) => !line.pricePending) && <p>Prices include tax.</p>}
+          {total && (
             <strong>
-              Grand total{' '}
-              {amounts.includes(null)
-                ? '–'
-                : quoteMoney(amounts.reduce<number>((a, b) => a + (b ?? 0), 0))}
+              {total.label} {total.paise === null ? '–' : quoteMoney(total.paise)}
             </strong>
           )}
           <p>{quote.details.terms}</p>

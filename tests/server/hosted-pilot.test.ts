@@ -135,6 +135,7 @@ test('only the authenticated dashboard and designated connector can reach a host
     '/api/backup',
     '/api/runtime/stop',
     '/api/quotations/new',
+    '/api/quotations/delete-draft',
     '/api/billing/tracked-refresh',
     '/api/new-action',
   ]) {

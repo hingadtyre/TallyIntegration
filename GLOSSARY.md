@@ -52,10 +52,19 @@ A product recorded within a particular Tally company. Identical names in differe
 _Avoid_: Tally listing
 
 **Quotation**:
-A seller's offer of goods or services at stated prices, issued for a **Tally company**. It can be addressed to a named party or issued as a general quotation.
+A seller's numbered offer of goods or services for a **Tally company**. It can be addressed to a named party or issued as a general quotation.
+
+**Quotation draft**:
+An editable **quotation** that the seller has yet to issue. Its company-specific number belongs to that draft even if the seller deletes it.
+
+**Issued quotation**:
+The exact numbered **quotation** the seller approved, including its prices, terms and any pending prices. A revised offer is a separate **quotation**.
 
 **Quotation line**:
-One good or service offered on a **quotation**, with its own description, quantity, unit and tax-inclusive unit price. Its wording can come from a **stock item** or from the seller.
+One good or service offered on a **quotation**, with its own description, quantity, unit and either a tax-inclusive unit price or a **pending price**. Its wording can come from a **stock item** or from the seller.
+
+**Pending price**:
+A price the seller explicitly leaves for later confirmation on a **quotation line**. A blank price is unfinished input and a price of zero means there is no charge.
 
 **Marketplace**:
 A selling platform, such as Flipkart, on which a seller offers products.

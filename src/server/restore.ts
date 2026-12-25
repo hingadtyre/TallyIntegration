@@ -492,7 +492,9 @@ function writeStage(
               'preview_key',
             ],
           ],
+          ['deleted_quotation_numbers', ['company_id', 'id', 'number']],
         ] as const) {
+          if (table === 'deleted_quotation_numbers' && backup.schemaVersion < 28) continue;
           const insert = database.prepare(
             `INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`,
           );

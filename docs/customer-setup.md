@@ -332,9 +332,13 @@ Save edits to your business details before leaving the screen. If the Indian cal
 
 1. Open **Quotations** and select the Tally company. Confirm the printed business name on the first visit. Add a PNG or JPEG logo, address, contact details, GSTIN and default terms if needed. **Edit business details** updates the profile for future PDFs.
 2. Choose **New quotation**. Search and select any of the company's saved items, even while Tally is offline. Choose **Next: enter prices**, or **Add a manual row** to start without a saved item.
-3. Edit the descriptions and units, enter quantities and tax-inclusive unit prices, and use **Add row** for extra products or services. Enter party details, terms or a validity date as needed. The default shows a grand total. Choose **Show as alternatives** when the buyer will choose between options. Each option then shows its own price. Draft edits save automatically. **Save and close** returns to the list.
+3. Enter each description, quantity, unit and tax-inclusive price. Use **Add row** for extra products or services. If you do not yet know a price, select **Price to be confirmed** on that row. This clears the price. Clear the checkbox to enter a new price. Enter **0** for a free item. An unmarked blank price prevents preview. Add party details, terms or a validity date as needed. Draft edits save automatically. **Save and close** returns to the list.
 4. Choose **Preview PDF**. Use **Back to edit** for corrections. **Issue quotation** keeps the exact preview as the company's numbered copy. Choose **Save PDF**, **Print**, or **Share** when the browser supports sharing files. You can also save the PDF and attach it yourself.
 5. Open an issued quotation to retrieve it again. **Duplicate as draft** starts a separately numbered quotation for revised prices. These actions use local workspace data and create no Tally transactions, reservations or marketplace updates.
+
+**How totals work.** Four tyres at ₹5,000 each and a pending shipping charge show **Shipping** as **To be confirmed** and **Subtotal excluding shipping** as ₹20,000. With several pending prices or a long or repeated description, **Subtotal of priced items** covers only known amounts. You can issue a quotation with all prices pending. It has no total. When all prices are known, the grand total includes every line. **Show as alternatives** keeps the options separate and omits totals. Use **Terms** for a shipping note that applies to all options.
+
+**Delete a draft.** In quotation history, choose **Delete draft** beside the draft. Check the quotation number and customer before choosing **Delete permanently**. This removes the draft and its preview from the workspace. There is no undo. The number stays reserved for that company. Issued quotations remain visible and cannot be deleted.
 
 ## 7. Set up and verify backups
 
