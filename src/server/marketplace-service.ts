@@ -103,6 +103,9 @@ function resetCredentialChecks(
   delete account.connectionCheckFailed;
 }
 
+/** Automatic refreshes can outlast the background confirmation of an accepted write. */
+export type InventoryPublication = InventoryPublishRow & { pendingChangeId?: string };
+
 /** Account commands serialize credentials, imports and writes within each seller account. */
 export class MarketplaceService {
   readonly blockedSyncReasons = new Map<string, string>();
@@ -1186,7 +1189,7 @@ export class MarketplaceService {
     intent: InventoryIntent,
     batch?: object,
     verifyReview?: () => void,
-  ): Promise<InventoryPublishRow> {
+  ): Promise<InventoryPublication> {
     return this.publishCheckedInventory(intent, batch, verifyReview, true);
   }
 
@@ -1195,7 +1198,7 @@ export class MarketplaceService {
     batch: object | undefined,
     verifyReview: (() => void) | undefined,
     recheckOtherPickups: boolean,
-  ): Promise<InventoryPublishRow> {
+  ): Promise<InventoryPublication> {
     const state = readPublicationStock(this.store, intent);
     const row = state.listings.find((entry) => entry.id === intent.listingId);
     const identity = { listingId: intent.listingId, sku: row?.sku ?? '' };
@@ -1372,6 +1375,12 @@ export class MarketplaceService {
         return {
           ...identity,
           status,
+          ...(!intent.draft &&
+            !intent.trial &&
+            status === 'uncertain' &&
+            result.change.stockRequestFinality === 'completed' && {
+              pendingChangeId: result.change.id,
+            }),
           ...(result.waitingForStockReadback && { waitingFor: 'confirmation' as const }),
           message: intent.draft?.edited
             ? result.change.message + ' Tally sync paused for this location.'

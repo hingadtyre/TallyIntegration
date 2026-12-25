@@ -160,7 +160,11 @@ type CompanyCheck = {
   inventoryBalances: (
     saveForInventory: boolean,
     hardBlocks?: Map<string, string>,
-  ) => Promise<{ items: Record<string, ItemReservations>; issue?: string }>;
+  ) => Promise<{
+    items: Record<string, ItemReservations>;
+    issue?: string;
+    unmappedUnknownOnly?: number;
+  }>;
   reservationItems: () => Set<string>;
   forItem: (id: string, saveForInventory?: boolean) => Promise<CheckedStock>;
   review: (accountId: string, orderItemIds?: string[]) => Promise<ReviewedOrder[]>;
@@ -2266,14 +2270,18 @@ export class StockAvailabilityService {
       saveCalculation(this.store, state, companyId, selected, { sources, refreshStale: true });
     }
     if (check instanceof InputError) throw check;
+    const incomplete = (reason: string) =>
+      'Marketplace order check incomplete. See Activity. ' + reason;
     try {
       // Reuse the order scan and any bills already read for its calculated proposals.
-      const { issue } = await check.inventoryBalances(true, hardBlocks);
+      const { issue, unmappedUnknownOnly } = await check.inventoryBalances(true, hardBlocks);
       this.recentScans.set(companyId, { until: Date.now() + 20_000, check: new WeakRef(check) });
-      return issue;
+      if (unmappedUnknownOnly)
+        return `Checked marketplace orders for stock reservations. ${unmappedUnknownOnly} unmapped Tally ${unmappedUnknownOnly === 1 ? 'item has' : 'items have'} unknown stock.`;
+      return issue ? incomplete(issue) : undefined;
     } catch (error) {
       // The seller order scan succeeded even if Tally could not verify the balances.
-      return recordIssue(error).message;
+      return incomplete(recordIssue(error).message);
     }
   }
 
@@ -3590,6 +3598,9 @@ export class StockAvailabilityService {
           // A keep-back awaiting unit confirmation can use the raw reservation total in
           // its edit preview. The dashboard retains only a fully verified stock balance.
           requireCurrentCutoff();
+          const affected = Object.keys(issues);
+          const incomplete = Boolean(orderIssues.size || ledgerIssues.size || tallyIssue);
+          let unmappedUnknownOnly = false;
           if (displayScope && saveForInventory) {
             saveInputs(updates);
             const verified = Object.fromEntries(
@@ -3598,8 +3609,25 @@ export class StockAvailabilityService {
               ),
             );
             const mapped = new Set(current.state.listings.map((row) => row.itemId));
-            const affected = Object.keys(issues);
             const saved = Object.values(verified).filter((row) => row.sources).length;
+            const unmappedUnknown = affected.filter(
+              (id) => !mapped.has(id) && current.items.get(id)?.physical === null,
+            ).length;
+            // These balances still fail the whole-company check. Only distinguish
+            // them in Refresh when no other source, order or item change is involved.
+            unmappedUnknownOnly =
+              !incomplete &&
+              affected.length > 0 &&
+              unmappedUnknown === affected.length &&
+              affected.every((id) => {
+                const item = ctx.items.get(id);
+                return (
+                  item?.physical === null &&
+                  current.items.get(id)?.version === item.version &&
+                  item.keepBackPreviousUnit === undefined &&
+                  !byItem.has(id)
+                );
+              });
             this.store.saveInventoryReservationCheck(companyId, to, verified, issues, {
               scope: displayScope,
               blockers,
@@ -3607,19 +3635,16 @@ export class StockAvailabilityService {
                 verified: Object.keys(verified).length - saved,
                 saved,
                 mappedIssues: affected.filter((id) => mapped.has(id)).length,
-                unmappedUnknown: affected.filter(
-                  (id) => !mapped.has(id) && current.items.get(id)?.physical === null,
-                ).length,
+                unmappedUnknown,
               },
               complete: true,
-              incomplete: Boolean(orderIssues.size || ledgerIssues.size || tallyIssue),
+              incomplete,
             });
           }
           if (hardBlocks && !orderIssues.size && !ledgerIssues.size && !tallyIssue)
             for (const id of Object.keys(blockers)) hardBlocks.set(id, issues[id]);
-          const affected = Object.keys(issues);
+          if (unmappedUnknownOnly) return { items, unmappedUnknownOnly: affected.length };
           if (!affected.length) {
-            const incomplete = orderIssues.size || ledgerIssues.size || tallyIssue;
             return incomplete
               ? {
                   items,

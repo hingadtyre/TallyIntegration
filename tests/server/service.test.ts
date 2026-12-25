@@ -946,6 +946,45 @@ test('a Tally poll leaves positive work to the active order scan but can still s
   assert.equal(publish.mock.callCount(), 1);
 });
 
+for (const resolved of [true, false]) {
+  test(`Refresh counts a delayed Flipkart readback only after the exact request is confirmed (resolved: ${resolved})`, async (t) => {
+    const s = await mappedInventory(t);
+    s.service.automation(s.item.companyId, true);
+    s.setPhysical(18);
+    const read = s.f.client.getListing.bind(s.f.client);
+    let stale = true;
+    t.mock.method(s.f.client, 'getListing', async (...args: Parameters<typeof read>) => {
+      const listing = await read(...args);
+      if (stale && s.f.writes.length) listing.locations[0].quantity = 5;
+      return listing;
+    });
+    const publish = s.f.service.publishInventory.bind(s.f.service);
+    t.mock.method(s.f.service, 'publishInventory', async (...args: Parameters<typeof publish>) => {
+      const result = await publish(...args);
+      assert.equal(result.status, 'uncertain');
+      // A scheduled read can finish while Refresh processes the remaining listings.
+      stale = !resolved;
+      await s.f.service.recheckStockSubmissions(Date.now() + 30_000);
+      return result;
+    });
+    const { refresh } = await s.service.refreshInventory(s.item.companyId);
+    assert.equal(s.f.writes.length, 1);
+    assert.equal(
+      s.f.store.readMarketplace().changes[0].state,
+      resolved ? 'confirmed' : 'uncertain',
+    );
+    if (resolved) {
+      assert.match(refresh.message, /1 stock update confirmed/);
+      assert.doesNotMatch(refresh.message, /needs attention|awaiting stock confirmation/);
+      assert.equal(refresh.partial, false);
+    } else {
+      assert.doesNotMatch(refresh.message, /stock update confirmed/);
+      assert.match(refresh.message, /1 stock update needs attention/);
+      assert.equal(refresh.partial, true);
+    }
+  });
+}
+
 test('overlapping automatic passes share the same pending listing check', async (t) => {
   const { s, running, tick } = await scheduledInventory(t);
   const entered = deferred();

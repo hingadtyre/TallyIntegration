@@ -10,14 +10,13 @@ import type {
   Listing,
   ListingStock,
   InventoryPublishResult,
-  InventoryPublishRow,
   InventoryRefreshProgress,
   InventoryRefreshResult,
   Proposal,
   Review,
   Snapshot,
 } from '../shared/contracts.js';
-import type { MarketplaceService } from './marketplace-service.js';
+import type { InventoryPublication, MarketplaceService } from './marketplace-service.js';
 import { isVerifiedSale } from '../shared/stock-coverage.js';
 import { canMapOrderForBilling } from './billing-matcher.js';
 import { savedReservations } from './saved-calculation.js';
@@ -68,7 +67,7 @@ interface StockPass {
   orderFailures: number;
   reservationIssues: string[];
   blockedItems: Map<string, string>;
-  updates: Map<string, InventoryPublishRow>;
+  updates: Map<string, InventoryPublication>;
 }
 
 interface ReservationScan {
@@ -141,24 +140,36 @@ function draftReviewProblem(
   }
 }
 
-function describeStockPass(pass: StockPass) {
+function describeStockPass(pass: StockPass, store: Store) {
   const messages = [];
-  if (pass.orderFailures || pass.reservationIssues.length)
-    messages.push('Marketplace order check incomplete. See Activity.');
-  else if (pass.ordersChecked) messages.push('Checked marketplace orders for stock reservations.');
-  else messages.push('Order tracking for stock is off.');
+  if (pass.orderFailures) messages.push('Marketplace order check incomplete. See Activity.');
+  else if (!pass.ordersChecked) messages.push('Order tracking for stock is off.');
+  else if (!pass.reservationIssues.length)
+    messages.push('Checked marketplace orders for stock reservations.');
   messages.push(...new Set(pass.reservationIssues));
 
-  const rows = [...pass.updates.values()];
-  const confirmed = rows.filter((row) => row.status === 'confirmed').length;
+  // A scheduled read may have confirmed an earlier write while later listings ran.
+  // Use only the same completed request. Never infer confirmation from a matching SKU.
+  const updates = [...pass.updates.values()];
+  const confirmedIds = new Set<string>();
+  if (updates.some((row) => row.pendingChangeId)) {
+    for (const change of store.readMarketplace().changes) {
+      if (change.state === 'confirmed' && change.stockRequestFinality === 'completed')
+        confirmedIds.add(change.id);
+    }
+  }
+  const rows = updates.filter(
+    (row) =>
+      row.status !== 'confirmed' && !(row.pendingChangeId && confirmedIds.has(row.pendingChangeId)),
+  );
+  const confirmed = updates.length - rows.length;
   const unchanged = rows.filter(
     (row) => row.status === 'unchanged' && !row.unchangedCalculation,
   ).length;
   const rechecked = rows.filter((row) => row.unchangedCalculation).length;
   const waiting = rows.filter((row) => row.waitingFor === 'listing').length;
   const awaitingConfirmation = rows.filter((row) => row.waitingFor === 'confirmation').length;
-  const attention =
-    rows.length - confirmed - unchanged - rechecked - waiting - awaitingConfirmation;
+  const attention = rows.length - unchanged - rechecked - waiting - awaitingConfirmation;
   if (confirmed)
     messages.push(
       `${confirmed} stock ${confirmed === 1 ? 'update confirmed' : 'updates confirmed'}.`,
@@ -178,7 +189,7 @@ function describeStockPass(pass: StockPass) {
     messages.push(
       `${attention} stock ${attention === 1 ? 'update needs' : 'updates need'} attention. See Activity.`,
     );
-  if (!rows.length) messages.push('No eligible stock updates were queued.');
+  if (!updates.length) messages.push('No eligible stock updates were queued.');
   return {
     message: messages.join(' '),
     partial:
@@ -203,7 +214,7 @@ export class InventoryService {
   private readonly instanceId = randomUUID();
   private readonly inventoryVisits = new Map<string, { scope: string; pending?: Promise<void> }>();
   private readonly reservationScans = new Map<string, ReservationScan>();
-  private readonly automaticUpdates = new Map<string, Promise<InventoryPublishRow>>();
+  private readonly automaticUpdates = new Map<string, Promise<InventoryPublication>>();
   private intervals: ReturnType<Store['readPollingIntervals']>;
   private readonly polling: PollingLoop;
   private readonly catalogPolling: PollingLoop;
@@ -1562,7 +1573,7 @@ export class InventoryService {
           job.progress.message = 'Checking Flipkart orders and pending stock updates…';
         }
         const pass = await this.syncPending(companyId, 'inventory-refresh');
-        const report = describeStockPass(pass);
+        const report = describeStockPass(pass, this.store);
         messages.push(report.message);
         if (report.partial) partial = true;
       });
@@ -1761,7 +1772,7 @@ export class InventoryService {
     for (const { listing, item, zero } of work) {
       const started = Date.now();
       const block = !zero && pass.blockedItems.get(item.id);
-      let result: InventoryPublishRow;
+      let result: InventoryPublication;
       if (block) {
         // Share only this pass's refusal. Leave every pending marker for the next check.
         result = { listingId: listing.id, sku: listing.sku, status: 'blocked', message: block };

@@ -795,6 +795,52 @@ test('Inventory refresh imports mapped, billing and selected sellers while Conne
   assert.deepEqual(s.f.transportCalls, ['listListings', 'listListings', 'listListings']);
 });
 
+test('Inventory refresh distinguishes unknown unmapped Tally stock from a failed seller order check', async (t) => {
+  const spare = {
+    externalId: 'spare',
+    name: 'Spare',
+    unit: 'pieces',
+    physical: null as number | null,
+  };
+  const s = await mappedInventory(t, 'manual', { additionalStock: [spare] });
+  const { companyId } = s.item;
+  const partial = await s.service.refreshInventory(companyId);
+  const id = partial.items.find((row) => row.externalId === spare.externalId)!.id;
+  assert.equal(partial.refresh.partial, true);
+  assert.match(partial.refresh.message, /Checked marketplace orders/);
+  assert.match(partial.refresh.message, /1 unmapped Tally item has unknown stock/);
+  assert.doesNotMatch(partial.refresh.message, /order check incomplete/);
+  const check = partial.inventoryReservations![companyId];
+  assert.equal(check.latestWholeCheckFailed, true);
+  assert.equal(check.lastSuccessfulAt, undefined);
+  assert.deepEqual(check.summary, { verified: 1, saved: 0, mappedIssues: 0, unmappedUnknown: 1 });
+  assert.ok(check.items[s.item.id]);
+  assert.equal(check.items[id], undefined);
+  assert.match(check.issues[id], /Tally stock item/);
+
+  spare.physical = 4;
+  const complete = await s.service.refreshInventory(companyId);
+  assert.equal(complete.refresh.partial, false, complete.refresh.message);
+  const verified = complete.inventoryReservations![companyId];
+  assert.ok(verified.lastSuccessfulAt);
+  assert.equal(verified.items[id].physical, 4);
+  spare.physical = null;
+  const retry = await s.service.refreshInventory(companyId);
+  assert.equal(retry.refresh.partial, true);
+  const saved = retry.inventoryReservations![companyId];
+  assert.equal(saved.latestWholeCheckFailed, true);
+  assert.equal(saved.lastSuccessfulAt, verified.lastSuccessfulAt);
+  assert.deepEqual(saved.items[id], verified.items[id]);
+  assert.match(saved.issues[id], /Tally stock item/);
+
+  s.setOrdersOffline(true);
+  const offline = await s.service.refreshInventory(companyId);
+  assert.equal(offline.refresh.partial, true);
+  assert.match(offline.refresh.message, /order check incomplete/);
+  assert.doesNotMatch(offline.refresh.message, /Checked marketplace orders/);
+  assert.equal(s.f.writes.length, 0);
+});
+
 test('an incomplete Inventory refresh keeps fresh Tally stock, cached listings and guarded updates', async (t) => {
   const s = await mappedInventory(t);
   const { companyId } = s.item;
