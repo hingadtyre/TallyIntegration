@@ -69,6 +69,8 @@ export interface SavedReservationInput {
 export type ReservationInputs = Record<string, Record<string, SavedReservationInput>>;
 /** Display history keeps the Tally unit and keep-back from the same verification. */
 export interface VerifiedItemReservations extends ItemReservations {
+  /** Orders and manual bill assignments reconciled in this calculation. */
+  evidenceVersion?: string;
   unit: string;
   keepBackUnits: number;
 }
@@ -188,6 +190,7 @@ export interface CalculationRow {
   status: 'ready' | 'preserved' | 'blocked' | 'skipped-paused';
   reason?: string;
   fix?: 'pack';
+  inputs?: { tallyAt: string; ordersAt?: string; fallback: boolean };
 }
 /** Per-row results belong to the draft command that requested them. */
 export interface CalculationResult extends Snapshot {

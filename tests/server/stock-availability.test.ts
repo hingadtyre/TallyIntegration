@@ -44,6 +44,7 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
     revoked: '',
     dates,
     stockRead: () => physical,
+    beforeBills: undefined as (() => Promise<void>) | undefined,
   };
   const otherStock: TallyStockItem[] = [];
   f.store.updateMarketplace((market, state) => {
@@ -153,6 +154,7 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
         ];
       },
       async readSalesBills(_company, ledger) {
+        await source.beforeBills?.();
         if (source.unavailableLedger === ledger) throw new Error('Ledger offline');
         return structuredClone(bills.get(ledger) ?? []);
       },
@@ -192,7 +194,7 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
       lookup.command('/api/billing/' + action, { companyId, ...input }, seller),
     available: (batch?: object, target = itemId) => service.forItem(companyId, target, batch),
     preview: () => service.forItem(companyId, itemId, undefined, 'preview'),
-    calculate: () => service.forItem(companyId, itemId, undefined, 'calculate'),
+    checkForResume: () => service.forItem(companyId, itemId, undefined, 'resume'),
     review: () => service.reviewOrders(companyId, 'seller-0'),
     track: () => new TrackedBillingService(f.store, sources, access, service).check(scope),
     returnRow: async () =>
@@ -272,10 +274,37 @@ test('reservation verification rereads stock without history and rejects a chang
   assert.equal(full.mock.callCount(), 0);
 });
 
+test('Calculate requires a valid saved check even for a shared seller with zero reservations', async (t) => {
+  const s = setup(t, [1, 2]);
+  s.orders.set('seller-1', []);
+  s.confirm();
+  await s.inventoryBalance();
+  const calculate = () => s.f.service.calculateAvailable(s.companyId, ['map-0', 'map-1']);
+  const first = await calculate();
+  assert.deepEqual(
+    first.proposals.map((row) => row.quantity),
+    [5, 2],
+  );
+  s.f.store.saveReservationInputs(
+    s.companyId,
+    s.f.store.readInventoryReservationScope(s.companyId)!,
+    {},
+    { [s.itemId]: ['seller-1'] },
+    new Date().toISOString(),
+  );
+  const blocked = await calculate();
+  assert.deepEqual(
+    blocked.calculation.map((row) => row.status),
+    ['blocked', 'blocked'],
+  );
+  assert.ok(blocked.proposals.every((row) => row.stale));
+});
+
 test('Calculate holds an omitted pickup and accepts the confirmed pickup for a first write', async (t) => {
   const s = setup(t, [1, 1]);
   for (const id of s.orders.keys()) s.orders.set(id, []);
   s.confirm();
+  await s.checkForResume();
   const calculate = () => s.f.service.calculateAvailable(s.companyId, ['map-0', 'map-1']);
   s.f.store.updateMarketplace((market, state) => {
     state.connection.tally = 'online';
@@ -341,7 +370,7 @@ test('a new order with an unclear status holds one pack, queues the shared stock
   s.restoreService();
   s.setStock(10);
   s.orders.set('seller-0', [ambiguous, ambiguous]);
-  assert.equal((await s.calculate()).available, 6);
+  assert.equal((await s.checkForResume()).available, 6);
   assert.equal(s.f.store.read().listings[0].orderSyncPending, queue);
   s.orders.set('seller-0', [{ ...sale, stockShipmentId: 'parcel', stockDisposition: 'cancelled' }]);
   assert.equal((await s.available()).available, 10);
@@ -433,6 +462,9 @@ test('releasing a seller-confirmed bill prevents the old zero reservation from b
     billId: bill.externalId,
     linkToken: history.orders[0].linkToken,
   });
+  const draft = await s.f.service.calculateAvailable(s.companyId, ['map-0']);
+  assert.equal(draft.calculation[0].status, 'blocked');
+  assert.match(draft.calculation[0].reason!, /Refresh inventory/);
   await assert.rejects(s.available(), /bill assignment changed/);
   s.source.unavailableLedger = '';
   s.bills.clear();
@@ -1550,7 +1582,9 @@ test('a scheduled check saves each verified balance and keeps prior figures for 
   };
   assert.equal(await s.scan(), undefined);
   assert.equal(saved().lastSuccessfulAt, cutoff);
-  assert.deepEqual(saved().items[s.itemId], {
+  const { evidenceVersion, ...balance } = saved().items[s.itemId];
+  assert.ok(evidenceVersion);
+  assert.deepEqual(balance, {
     checkedAt: cutoff,
     physical: 6,
     itemVersion: 1,
@@ -1587,14 +1621,14 @@ test('a scheduled check saves each verified balance and keeps prior figures for 
   assert.deepEqual(saved().items, mixed);
 });
 
-test('calculation and publication save their verified observations and reject expired evidence', async (t) => {
+test('Resume sync and publication save their verified observations and reject expired evidence', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-20T08:00:00Z') });
   const s = setup(t, [2]);
   s.confirm();
   const saved = () => s.f.store.readInventoryReservations()[s.companyId];
   await s.preview();
   assert.equal(saved(), undefined);
-  const initial = await s.calculate();
+  const initial = await s.checkForResume();
   assert.equal(initial.available, 4);
   assert.equal(saved().items[s.itemId].units, 2);
   assert.equal(saved().lastSuccessfulAt, undefined);
@@ -1636,18 +1670,22 @@ test('a stock item imported during a company scan leaves that check incomplete',
   assert.ok(saved.items[s.itemId]);
 });
 
-test('a sale first seen by Calculate stays reserved when later checks omit it', async (t) => {
+test('a sale first seen by Resume sync stays reserved when later checks omit it', async (t) => {
   const s = setup(t, [2]);
   s.confirm();
-  assert.equal((await s.calculate()).available, 4);
+  assert.equal((await s.checkForResume()).available, 4);
   assert.equal(s.f.store.read().listings[0].orderSyncPending, undefined);
 
   s.orders.set('seller-0', []);
   s.restoreService();
-  assert.equal((await s.calculate()).available, 4, 'another Calculate retains the unbilled pair');
+  assert.equal(
+    (await s.checkForResume()).available,
+    4,
+    'another resume check retains the unbilled pair',
+  );
   const order = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
   assert.equal(order.orderItemId, 'line');
-  assert.ok(!order.stockSyncQueued, 'Calculate records a reservation without dispatching a sale');
+  assert.ok(!order.stockSyncQueued, 'Resume sync records a reservation without dispatching a sale');
   assert.equal(
     (await s.available()).available,
     4,
@@ -1655,7 +1693,11 @@ test('a sale first seen by Calculate stays reserved when later checks omit it', 
   );
   s.bills.set('seller-0', [s.bill()]);
   s.setStock(4);
-  assert.equal((await s.calculate()).reservedUnits, 0, 'the matching Tally deduction releases it');
+  assert.equal(
+    (await s.checkForResume()).reservedUnits,
+    0,
+    'the matching Tally deduction releases it',
+  );
 });
 
 test('sum pack units across accounts even when both sellers use the same order-item ID', async (t) => {
@@ -1741,7 +1783,7 @@ test('a fresh Tally sale uses the earlier four-unit reservation and the matching
   const s = setup(t, [4]);
   s.setStock(16);
   s.confirm();
-  assert.equal((await s.calculate()).available, 12);
+  assert.equal((await s.checkForResume()).available, 12);
   const savedAt = new Date().toISOString();
   t.mock.timers.tick(3 * 60 * 60_000);
   s.setStock(14);
@@ -1765,10 +1807,10 @@ test('a fresh Tally sale uses the earlier four-unit reservation and the matching
   s.source.stockRead = () => {
     throw new TallyIdentityError('The stock belongs to another company.');
   };
-  await assert.rejects(s.calculate(), /verify|company/);
+  await assert.rejects(s.checkForResume(), /verify|company/);
   s.source.stockRead = () => s.f.store.read().items[0].physical!;
   s.restoreService();
-  assert.equal((await s.calculate()).available, 10);
+  assert.equal((await s.checkForResume()).available, 10);
   s.source.unavailable = '';
   s.setStock(10);
   s.bills.set('seller-0', [s.bill()]);
@@ -1824,10 +1866,10 @@ test('a first failed check preserves independently verified zeroes and blocks on
   s.orders.set('seller-1', []);
   s.confirm();
   s.source.unavailable = 'seller-1';
-  assert.equal((await s.calculate()).available, 6);
+  assert.equal((await s.checkForResume()).available, 6);
   await assert.rejects(s.available(undefined, otherId), /no successful reservation check/);
   s.source.unavailable = 'seller-0';
-  assert.equal((await s.calculate()).available, 6);
+  assert.equal((await s.checkForResume()).available, 6);
   assert.equal((await s.available(undefined, otherId)).available, 7);
   assert.deepEqual(Object.keys(s.f.store.readReservationInputs(s.companyId, otherId)), [otherId]);
   assert.deepEqual(
@@ -1907,7 +1949,7 @@ test('a verified cancellation releases only its unbilled reservation during a Ta
     throw new Error('Tally offline');
   };
   s.orders.set('seller-0', [{ ...sale, stockDisposition: 'cancelled' }]);
-  assert.equal((await s.calculate()).reservedUnits, 2);
+  assert.equal((await s.checkForResume()).reservedUnits, 2);
   s.restoreService();
   s.orders.set('seller-0', []);
   assert.equal((await s.available()).reservedUnits, 2);
@@ -1923,7 +1965,7 @@ for (const group of ['standard', 'selfShip', 'express'] as const) {
     await s.scan();
     s.f.store.saveBillingOrders(s.companyId, 'seller-0', group, [sale]);
     const covered = group !== 'express';
-    assert.equal((await s.calculate()).available, covered ? 8 : 10);
+    assert.equal((await s.checkForResume()).available, covered ? 8 : 10);
     assert.equal((await s.available()).available, covered ? 8 : 10);
     assert.equal(!!s.f.store.read().listings[0].orderSyncPending, covered);
     if (covered) {
@@ -2024,7 +2066,15 @@ for (const split of [false, true]) {
     });
     s.source.unavailableLedger = 'seller-0';
     observe(false, 2);
+    let duringCheck: Awaited<ReturnType<typeof s.f.service.calculateAvailable>> | undefined;
+    s.source.beforeBills = async () => {
+      duringCheck = await s.f.service.calculateAvailable(s.companyId, ['map-0']);
+    };
     assert.equal((await s.available()).reservedUnits, split ? 4 : 2);
+    s.source.beforeBills = undefined;
+    assert.equal(duringCheck?.calculation[0].status, 'blocked');
+    const after = await s.f.service.calculateAvailable(s.companyId, ['map-0']);
+    assert.equal(after.proposals[0].quantity, split ? 1 : 2);
     const queued = s.f.store.read().listings[0].orderSyncPending;
     assert.ok(queued);
     await s.available();
@@ -2118,7 +2168,7 @@ test('a Tally or ledger outage retains the old deduction, adds a newly known ord
   const original = s.orders.get('seller-0')![0];
   s.setStock(14);
   s.confirm();
-  assert.equal((await s.calculate()).reservedUnits, 2);
+  assert.equal((await s.checkForResume()).reservedUnits, 2);
   const second = { ...original, orderId: 'second', orderItemId: 'second-line' };
   s.orders.set('seller-0', [original, second]);
   s.source.unavailableLedger = 'seller-0';
@@ -2137,7 +2187,7 @@ test('a Tally or ledger outage retains the old deduction, adds a newly known ord
   );
   s.setStock(12);
   s.source.stockRead = () => 12;
-  const now = await s.calculate();
+  const now = await s.checkForResume();
   assert.deepEqual([now.physical, now.reservedUnits, now.available], [12, 2, 10]);
 });
 
@@ -2145,20 +2195,20 @@ test('a conflicting bill invalidates the seller input until a complete recheck r
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
   const s = setup(t, [2]);
   s.confirm();
-  assert.equal((await s.calculate()).reservedUnits, 2);
+  assert.equal((await s.checkForResume()).reservedUnits, 2);
   t.mock.timers.tick(1_000);
   const badBill = s.bill();
   badBill.lines[0].quantity = 1;
   s.bills.set('seller-0', [badBill]);
-  await assert.rejects(s.calculate(), /quantity|review/i);
+  await assert.rejects(s.checkForResume(), /quantity|review/i);
   s.restoreService();
   s.source.unavailableLedger = 'seller-0';
-  await assert.rejects(s.calculate(), /no successful reservation check/i);
+  await assert.rejects(s.checkForResume(), /no successful reservation check/i);
   assert.equal(s.f.store.readInventoryReservations()[s.companyId].items[s.itemId].units, 2);
   t.mock.timers.tick(1_000);
   s.source.unavailableLedger = '';
   s.bills.set('seller-0', [s.bill()]);
-  assert.equal((await s.calculate()).reservedUnits, 0);
+  assert.equal((await s.checkForResume()).reservedUnits, 0);
 });
 
 test('saved pending listings report only a current complete company check for participating sellers', async (t) => {

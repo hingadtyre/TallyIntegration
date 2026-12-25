@@ -179,8 +179,7 @@ export type CompanyBillEvidence = {
 };
 type CheckMode =
   'publish' | 'recovery' | 'preview' | 'sync-preview' | 'review' | 'bills' | 'inventory' | 'setup';
-export type StockEvidencePurpose =
-  'publish' | 'preview' | 'sync-preview' | 'calculate' | 'recovery';
+export type StockEvidencePurpose = 'publish' | 'preview' | 'sync-preview' | 'resume' | 'recovery';
 type ReviewScope = { accountId: string; orderItemIds?: string[] | 'all'; verifyClaims?: true };
 
 function configuration(store: Store, companyId: string) {
@@ -906,19 +905,39 @@ export function bindHistoricalStockOrders(
   return boundIds;
 }
 
-function journalVersion(c: StockSyncCoverage | null) {
-  return (
-    c &&
-    fingerprint([
-      c.from,
-      c.signature,
-      c.orders
-        .map(({ accountId, order }) =>
-          JSON.stringify([accountId, order.orderItemId, orderEvidence(order)]),
-        )
-        .sort(),
-    ])
+function orderVersion({ accountId, order }: StockSyncCoverage['orders'][number]) {
+  return JSON.stringify([accountId, order.orderItemId, orderEvidence(order)]);
+}
+
+/** A sale can reopen or lose a bill after the last check, even with the same ID and cutoff. */
+export function reservationVersions(
+  ctx: ReturnType<typeof stockConfiguration>,
+  coverage: StockSyncCoverage,
+) {
+  const evidence = new Map<string, string[]>();
+  function add(id: string, value: string) {
+    const values = evidence.get(id);
+    if (values) values.push(value);
+    else evidence.set(id, [value]);
+  }
+  for (const entry of coverage.orders) {
+    const version = orderVersion(entry);
+    for (const id of affectedStockItems(ctx, entry.accountId, entry.order)) add(id, version);
+  }
+  const items = new Map(
+    ctx.state.items
+      .filter((item) => item.companyId === coverage.companyId)
+      .map((item) => [item.externalId, item.id]),
   );
+  for (const link of ctx.billing.links) {
+    const id = items.get(link.itemId);
+    if (id && link.companyId === coverage.companyId) add(id, JSON.stringify(link));
+  }
+  return new Map([...evidence].map(([id, values]) => [id, fingerprint(values.sort())]));
+}
+
+function journalVersion(c: StockSyncCoverage | null) {
+  return c && fingerprint([c.from, c.signature, c.orders.map(orderVersion).sort()]);
 }
 
 /** Record the accepted sale and its affected listings in one transaction. The
@@ -1990,12 +2009,12 @@ export class StockAvailabilityService {
     }
     const recordIssue = this.reservationIssueRecorder(companyId, itemId);
     try {
-      // Calculate, like Inventory, must retain a sale even when a later search omits it.
+      // Resume sync, like Inventory, must retain a sale even when a later search omits it.
       // The publishing pass owns the new sale's automatic stock instructions.
       const check = await this.companyCheck(
         companyId,
         batch,
-        purpose === 'calculate' ? 'inventory' : 'publish',
+        purpose === 'resume' ? 'inventory' : 'publish',
       );
       return await check.forItem(itemId, true);
     } catch (error) {
@@ -2870,6 +2889,7 @@ export class StockAvailabilityService {
             to,
           );
       };
+      let versions: Map<string, string> | undefined;
       function observation(
         item: StockItem,
         physical: number,
@@ -3087,6 +3107,11 @@ export class StockAvailabilityService {
           throw hold('The unbilled order quantity could not be verified.');
         const oldest = sellers.reduce((at, row) => (row.checkedAt < at ? row.checkedAt : at), to);
         const result = verifiedReservations(item, physical, oldest, { units, bySeller });
+        if (persistOrders) {
+          versions ??= reservationVersions(ctx, coverage!);
+          const version = versions.get(item.id);
+          if (version) result.evidenceVersion = version;
+        }
         if (tallyIssue || sellers.some((seller) => seller.issue)) {
           result.sources = {
             tallyAt: (tallyIssue ? item.observedAt : tallyReadAt) ?? item.observedAt ?? to,

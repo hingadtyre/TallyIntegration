@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { MarketplaceService } from '../../src/server/marketplace-service.js';
 import { InputError } from '../../src/server/service.js';
-import { mappedInventory } from '../support/mapped-inventory.js';
+import { mappedInventory, recordMappedSale } from '../support/mapped-inventory.js';
 import { deferred, serverFixture as fixture } from '../support/server-fixture.js';
 
 test('an edit or unlink opened before a mapping changed cannot alter its replacement', (t) => {
@@ -610,10 +611,115 @@ test('explicit unlink keeps remote stock unchanged and allows a confirmed remapp
   assert.equal(remapped.items.length, removed.items.length);
 });
 
+test('Calculate subtracts saved reservations and keep-back for the tracked sample company', async (t) => {
+  const { store, service, folder } = fixture(t);
+  store.installDemoWorkspace();
+  const marketplace = new MarketplaceService(store, folder);
+  t.after(async () => {
+    marketplace.stop();
+    await marketplace.idle();
+  });
+  const company = 'demo-integration';
+  await marketplace.inventoryReservations(company);
+  const result = await service.calculateAvailable(company, ['demo-retail-single']);
+  assert.equal(result.calculation[0].status, 'ready', result.calculation[0].reason);
+  assert.ok(result.calculation[0].inputs?.ordersAt);
+  assert.equal(
+    result.proposals.find((row) => row.listingId === 'demo-retail-single')?.quantity,
+    18,
+  );
+});
+
+test('Calculate uses only saved evidence and replaces a manual edit only after successful verification', async (t) => {
+  const s = await mappedInventory(t);
+  const { companyId } = s.item;
+  const ids = [s.listing.id];
+  const calculate = () => s.service.calculateAvailable(companyId, ids);
+  s.service.edit(companyId, s.listing.id, 1);
+  const missing = await calculate();
+  assert.equal(missing.calculation[0].status, 'blocked');
+  assert.match(missing.calculation[0].reason!, /Refresh inventory/);
+  assert.equal(missing.proposals[0].quantity, 1);
+  assert.equal(missing.proposals[0].edited, true);
+
+  await s.service.inventoryReservations(companyId);
+  const before = s.service.snapshot();
+  const coverage = s.f.store.readStockCoverage(companyId);
+  const inputs = s.f.store.readReservationInputs(companyId);
+  const stock = t.mock.method(s.f.service, 'availableStock');
+  const orders = t.mock.method(s.f.service, 'inventoryReservations');
+  const checks = t.mock.method(s.f.service, 'checkStockOrders');
+  recordMappedSale(s);
+  for (let i = 0; i < 2; i++) {
+    const result = await calculate();
+    assert.equal(result.calculation[0].status, 'ready');
+    assert.deepEqual(result.calculation[0].inputs, {
+      tallyAt: before.items[0].observedAt,
+      ordersAt: before.inventoryReservations![companyId].items[s.item.id].checkedAt,
+      fallback: false,
+    });
+    assert.deepEqual([result.proposals[0].quantity, result.proposals[0].edited], [7, false]);
+    assert.deepEqual(result.inventoryReservations, before.inventoryReservations);
+    assert.deepEqual(s.f.store.readStockCoverage(companyId), coverage);
+    assert.deepEqual(s.f.store.readReservationInputs(companyId), inputs);
+  }
+  for (const spy of [stock, orders, checks]) assert.equal(spy.mock.callCount(), 0);
+  assert.deepEqual(s.f.writes, []);
+  await s.service.inventoryReservations(companyId);
+  assert.equal((await calculate()).proposals[0].quantity, 6);
+});
+
+test('old saved stock is available for a draft and review but cannot bypass Publish checks', async (t) => {
+  const s = await mappedInventory(t);
+  const { companyId } = s.item;
+  const ids = [s.listing.id];
+  await s.service.inventoryReservations(companyId);
+  const old = new Date(Date.now() - 3600000).toISOString();
+  s.f.store.update((state) => {
+    state.items[0].observedAt = old;
+    state.companies[0].lastSuccess = old;
+  });
+  const result = await s.service.calculateAvailable(companyId, ids);
+  assert.equal(result.calculation[0].inputs?.tallyAt, old);
+  assert.equal(result.proposals[0].quantity, 7);
+  const review = await s.service.prepareReview(companyId, ids);
+  assert.equal(review.rows[0].problem, null);
+  const published = (await s.service.publish(review.id)).rows[0];
+  assert.equal(published.status, 'blocked');
+  assert.match(published.message, /Tally stock is stale/);
+  assert.deepEqual(s.f.writes, []);
+});
+
+test('Calculate can finish from saved data while a scheduled seller check is waiting', async (t) => {
+  const s = await mappedInventory(t);
+  const { companyId } = s.item;
+  await s.service.inventoryReservations(companyId);
+  const started = deferred();
+  const release = deferred();
+  s.onNextOrders(async () => {
+    started.resolve();
+    await release.promise;
+  });
+  const check = s.f.service.checkStockOrders(companyId, {});
+  await started.promise;
+  try {
+    const draft = s.service.calculateAvailable(companyId, [s.listing.id]);
+    const result = await Promise.race([
+      draft,
+      new Promise<null>((resolve) => setImmediate(() => resolve(null))),
+    ]);
+    assert.equal(result?.proposals[0].quantity, 7);
+  } finally {
+    release.resolve();
+    await check;
+  }
+});
+
 test('a failed discovery keeps the last verified balance available to guarded calculations', async (t) => {
   const s = await mappedInventory(t);
   const ids = [s.listing.id];
   const { companyId } = s.item;
+  await s.service.inventoryReservations(companyId);
   await s.service.calculateAvailable(companyId, ids);
   const prior = s.service.snapshot().companies[0].lastSuccess;
   s.setTallyOutage('all');

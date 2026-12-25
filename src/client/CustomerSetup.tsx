@@ -167,11 +167,13 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           includes every matching page. Show unsaved edits returns you to a pending edit.
         </p>
         <p>
-          Calculate fills unpaused listings with quantities based on Tally stock, reservations,
-          keep-back and Set of. It uses your selection, or all filtered pages when nothing is
-          selected. Paused listings keep their drafts. To prepare a resume, choose Resume sync on
-          one row or select paused listings and use Resume sync in the toolbar. The proposal
-          includes the calculated stock and the request to resume.
+          Calculate prepares drafts for unpaused listings using verified saved Tally stock and
+          reservations, keep-back and Set of. It sends no updates. Check the input times and
+          warnings. Choose Refresh inventory for current data or wait for the scheduled checks. It
+          uses your selection, or all filtered pages when nothing is selected. Paused listings keep
+          their drafts. To prepare a resume, choose Resume sync on one row or select paused listings
+          and use Resume sync in the toolbar. The proposal includes the calculated stock and the
+          request to resume.
         </p>
         <p>
           To propose zero stock, check the mapped listings at the pickup locations you want to

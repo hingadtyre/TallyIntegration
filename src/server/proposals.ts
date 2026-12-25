@@ -45,7 +45,7 @@ export function requireStockSource(
   state: ListingStock,
   listing: Listing,
   item = state.items.find((row) => row.id === listing.itemId),
-  allowLastRead = false,
+  freshness: 'current' | 'allow-failed-read' | 'saved-draft' = 'current',
 ): { item: StockItem; physical: number; packSize: number } {
   if (billingOnlyMapping(listing))
     throw new InputError(
@@ -68,7 +68,13 @@ export function requireStockSource(
   const company = state.companies.find((row) => row.id === item.companyId);
   if (
     !hasCurrentTallyObservation(state, company, item.observedAt) &&
-    !(allowLastRead && company?.lastSuccess && company.stockIssue === 'read-failed')
+    !(freshness !== 'current' && company?.lastSuccess && company.stockIssue === 'read-failed') &&
+    !(
+      freshness === 'saved-draft' &&
+      company?.lastSuccess &&
+      !company.stockIssue &&
+      Date.parse(item.observedAt) <= Date.now()
+    )
   ) {
     throw new InputError('Tally stock is stale. Refresh before reviewing changes.');
   }
@@ -81,13 +87,17 @@ export function needsStockEvidence(
   listing: Listing,
   item?: StockItem,
 ): boolean {
-  const source = requireStockSource(state, listing, item, true);
+  const source = requireStockSource(state, listing, item, 'allow-failed-read');
   const company = state.companies.find((entry) => entry.id === source.item.companyId);
   return (
     !!listing.orderProposalPending ||
     company?.stockIssue === 'read-failed' ||
     desiredStock(state, listing, 'current', undefined, source.item) > 0
   );
+}
+
+function calculationFreshness(availableUnits?: number) {
+  return availableUnits === undefined ? 'current' : 'allow-failed-read';
 }
 
 export function desiredStock(
@@ -97,7 +107,17 @@ export function desiredStock(
   availableUnits?: number,
   item?: StockItem,
 ): number {
-  const source = requireStockSource(state, listing, item, availableUnits !== undefined);
+  const source = requireStockSource(state, listing, item, calculationFreshness(availableUnits));
+  return stockFromSource(state, listing, source, policy, availableUnits);
+}
+
+function stockFromSource(
+  state: ListingStock,
+  listing: Listing,
+  source: ReturnType<typeof requireStockSource>,
+  policy: 'current' | 'manual-ceiling',
+  availableUnits?: number,
+) {
   // Manual Inventory edits retain their original upper bound from Tally. Overriding
   // the lower, verified keep-back availability requires a separate confirmation.
   const manualCeiling = policy === 'manual-ceiling';
@@ -121,8 +141,51 @@ export function prepareProposal(
   editedQuantity?: number,
   availableUnits?: number,
 ): Proposal {
-  const { item } = requireStockSource(state, listing, undefined, availableUnits !== undefined);
-  const calculated = desiredStock(state, listing, 'current', availableUnits);
+  const source = requireStockSource(
+    state,
+    listing,
+    undefined,
+    calculationFreshness(availableUnits),
+  );
+  const calculated = stockFromSource(state, listing, source, 'current', availableUnits);
+  return proposal(state, listing, source.item, calculated, editedQuantity);
+}
+
+export function prepareSavedProposal(
+  state: ListingStock,
+  listing: Listing,
+  reservations: (item: StockItem) => { units: number; checkedAt: string; fallback: boolean },
+) {
+  const source = requireStockSource(state, listing, undefined, 'saved-draft');
+  const { item, physical } = source;
+  const company = state.companies.find((row) => row.id === item.companyId);
+  const tallyAt = item.observedAt!;
+  if (!Number.isFinite(Date.parse(tallyAt)) || Date.parse(tallyAt) > Date.now())
+    throw new InputError('Refresh valid source stock before calculating.');
+  const fallback = !!company?.stockIssue || state.connection.tally !== 'online';
+  // Orders can only reduce availability. A current zero needs no order evidence.
+  if (
+    !listing.orderProposalPending &&
+    hasCurrentTallyObservation(state, company, tallyAt) &&
+    stockFromSource(state, listing, source, 'current') === 0
+  )
+    return { draft: proposal(state, listing, item, 0), inputs: { tallyAt, fallback } };
+  const saved = reservations(item);
+  const available = availableForMarketplaces(physical, saved.units, item.keepBackUnits);
+  const calculated = stockFromSource(state, listing, source, 'current', available);
+  return {
+    draft: proposal(state, listing, item, calculated),
+    inputs: { tallyAt, ordersAt: saved.checkedAt, fallback: fallback || saved.fallback },
+  };
+}
+
+function proposal(
+  state: ListingStock,
+  listing: Listing,
+  item: StockItem,
+  calculated: number,
+  editedQuantity?: number,
+): Proposal {
   const quantity = editedQuantity ?? calculated;
   const issue = draftStockLimitIssue(quantity);
   if (issue) throw new InputError(issue);

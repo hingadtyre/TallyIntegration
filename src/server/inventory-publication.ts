@@ -75,12 +75,14 @@ export function inventoryTarget(
   )
     throw new InputError('The mapped listing changed. Review the current destination.', 409);
   const company = state.companies.find((row) => row.id === intent.companyId);
-  const { item } = requireStockSource(
-    state,
-    listing,
-    undefined,
-    availableUnits !== undefined || (phase === 'review' && !!intent.draft && !intent.draft.edited),
-  );
+  const reviewingCalculation = phase === 'review' && intent.draft && !intent.draft.edited;
+  const freshness =
+    reviewingCalculation && !intent.draft?.resumeOnPublish
+      ? 'saved-draft'
+      : availableUnits !== undefined || reviewingCalculation
+        ? 'allow-failed-read'
+        : 'current';
+  const { item } = requireStockSource(state, listing, undefined, freshness);
   if (!company || company.id !== item.companyId || item.version !== intent.itemVersion)
     throw new InputError('Tally stock or the mapping changed. Recalculate the current stock.', 409);
   if (listing.version !== intent.listingVersion)

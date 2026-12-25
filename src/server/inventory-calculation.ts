@@ -9,6 +9,7 @@ import {
   isStaleProposal,
   needsStockEvidence,
   prepareProposal,
+  prepareSavedProposal,
   requireStockSource,
   stockMappingIssue,
 } from './proposals.js';
@@ -44,7 +45,7 @@ export async function checkCalculationStock(
     if (sources.has(itemId) || (!explicit && edited && !listing.orderProposalPending)) continue;
     // An invalid pack belongs to this listing. Another pack of the same item can still qualify.
     try {
-      // Explicit Calculate also refreshes the item's displayed reservations when Tally
+      // Resume sync also refreshes the item's displayed reservations when Tally
       // alone already proves zero packs. A background zero needs no extra source read.
       if (!needsStockEvidence(state, listing) && !explicit) continue;
     } catch (error) {
@@ -107,6 +108,7 @@ export function saveCalculation(
     zero?: boolean;
     strict?: boolean;
     sources?: ItemEvidence;
+    savedReservations?: Parameters<typeof prepareSavedProposal>[2];
     refreshStale?: boolean;
     explicit?: 'calculate' | 'resume';
     sellerDecisionCurrent?: (listingId: string) => boolean;
@@ -208,6 +210,7 @@ export function saveCalculation(
         if (
           !options.zero &&
           !options.sources &&
+          !options.savedReservations &&
           state.mode === 'live' &&
           (options.explicit === 'resume' ||
             (!state.proposals.some((draft) => draft.listingId === listing.id) &&
@@ -215,10 +218,17 @@ export function saveCalculation(
           desiredStock(state, listing) > 0
         )
           throw new InputError(startTrackingMessage, 409);
-        const available = options.zero
-          ? undefined
-          : calculationAvailability(state, listing, options.sources);
-        const draft = prepareProposal(state, listing, options.zero ? 0 : undefined, available);
+        const saved =
+          options.savedReservations &&
+          prepareSavedProposal(state, listing, options.savedReservations);
+        const draft =
+          saved?.draft ??
+          prepareProposal(
+            state,
+            listing,
+            options.zero ? 0 : undefined,
+            options.zero ? undefined : calculationAvailability(state, listing, options.sources),
+          );
         const previous = state.proposals.find((p) => p.listingId === listing.id);
         if (
           !draft.edited &&
@@ -242,7 +252,11 @@ export function saveCalculation(
         }
         if (!options.zero) delete listing.orderProposalPending;
         if (!listing.orderProposalPending) delete listing.proposalIssue;
-        rows.push({ listingId: listing.id, status: 'ready' });
+        rows.push({
+          listingId: listing.id,
+          status: 'ready',
+          ...(saved && { inputs: saved.inputs }),
+        });
       } catch (error) {
         if (!(error instanceof InputError) || options.strict) throw error;
         if (sameInputs && options.explicit === 'resume') {

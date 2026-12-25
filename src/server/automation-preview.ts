@@ -75,7 +75,7 @@ export function checkAutomationDestination(
     const issue = stockMappingIssue(state, listing, true);
     if (issue) waiting(issue);
   }
-  requireStockSource(state, listing, item, purpose !== 'preview');
+  requireStockSource(state, listing, item, purpose === 'preview' ? 'current' : 'allow-failed-read');
   if (state.mode === 'live' && listing.sourceScope !== 'company')
     waiting('Confirm which Tally stock supplies this location.');
   if (!sellerVerified) waiting('Refresh the seller account to verify its identity.');

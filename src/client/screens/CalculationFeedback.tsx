@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react';
 import type { CalculationRow, Snapshot, StockItem } from '../../shared/contracts.js';
-import { formatStockMatches } from '../format.js';
+import { formatDateTime, formatStockMatches } from '../format.js';
 
 function AffectedListings({
   reason,
@@ -29,6 +29,37 @@ function AffectedListings({
         {expanded && children()}
       </ul>
     </div>
+  );
+}
+
+function SavedInputs({ rows, state }: { rows: CalculationRow[]; state: Snapshot }) {
+  let tallyAt: string | undefined;
+  let ordersAt: string | undefined;
+  let fallback = false;
+  for (const { inputs } of rows) {
+    if (!inputs) continue;
+    if (!tallyAt || inputs.tallyAt < tallyAt) tallyAt = inputs.tallyAt;
+    if (inputs.ordersAt && (!ordersAt || inputs.ordersAt < ordersAt)) ordersAt = inputs.ordersAt;
+    fallback ||= inputs.fallback;
+  }
+  if (!tallyAt) return null;
+  const now = Date.now();
+  const older =
+    now - Date.parse(tallyAt) > state.settings.tallySeconds * 1000 ||
+    (ordersAt && now - Date.parse(ordersAt) > state.settings.marketplaceSeconds * 1000);
+  return (
+    <p>
+      Saved inputs - Oldest Tally stock {formatDateTime(tallyAt)}
+      {ordersAt && <> - Oldest orders checked through {formatDateTime(ordersAt)}</>}
+      {(fallback || older) && (
+        <strong>
+          {' '}
+          {fallback && 'A source was unavailable. '}
+          {older && 'Some data is older than the scheduled interval. '}
+          Use Refresh inventory for newer data.
+        </strong>
+      )}
+    </p>
   );
 }
 
@@ -80,6 +111,7 @@ export function CalculationFeedback({
   return (
     <section className="calculation-results" aria-label="Calculation results">
       <strong role="status">{summary.join(' · ')}</strong>
+      <SavedInputs rows={ready} state={state} />
       {Array.from(issues, ([reason, affected]) => (
         <AffectedListings key={reason} reason={reason} count={affected.length}>
           {() =>

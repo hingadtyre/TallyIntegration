@@ -32,6 +32,9 @@ A check of which **Tally companies** are open and available to the **Stockbridge
 **Inventory refresh**:
 A seller’s request for current Tally balances, marketplace listings and applicable order reservations. **Company sync** determines whether eligible stock updates can be published.
 
+**Calculate**:
+A seller’s request to prepare stock proposals for unpaused listings from saved, verified Tally balances and order reservations. **Inventory refresh** and scheduled checks collect new data. Calculate leaves marketplace stock and automatic updates alone.
+
 **Last stock read**:
 The most recent time the **Stockbridge workspace** successfully read stock balances for a particular **Tally company**. A failed attempt leaves this time unchanged.
 

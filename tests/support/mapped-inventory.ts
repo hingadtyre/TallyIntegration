@@ -344,3 +344,16 @@ export async function mappedInventory(
     },
   };
 }
+
+export function recordMappedSale(s: Awaited<ReturnType<typeof mappedInventory>>, quantity = 1) {
+  s.orders.push({
+    orderItemId: 'sale-line',
+    orderId: 'sale',
+    invoiceNumber: null,
+    listingId: s.remote.id,
+    sku: s.remote.sku,
+    locationId: s.listing.location,
+    quantity,
+    orderDate: new Date().toISOString(),
+  });
+}

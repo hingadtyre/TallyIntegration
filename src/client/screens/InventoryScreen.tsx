@@ -194,7 +194,7 @@ export function InventoryScreen({
     if (checkingReservations) return 'Checking reservations…';
     const observation = reservations?.items[itemId];
     const checkedAt = observation?.calculatedAt ?? observation?.checkedAt;
-    // A Calculate or Publish check can verify one item after a company-wide failure.
+    // A Resume sync or Publish check can verify one item after a company-wide failure.
     const openingError =
       checkedAt && openingCheck.startedAt && checkedAt > openingCheck.startedAt
         ? undefined
@@ -809,6 +809,7 @@ export function InventoryScreen({
                 (!calculating && (!!busy || !scope.length || dirtyListings.length > 0))
               }
               aria-disabled={calculating || undefined}
+              title="Prepare drafts from saved stock and reservations. Use Refresh inventory for newer data."
               onClick={() => void calculateInventoryScope()}
             >
               <Icon name="refresh" className={calculating ? 'spin' : ''} />

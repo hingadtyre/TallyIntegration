@@ -54,6 +54,7 @@ function checkedObservation(value: VerifiedItemReservations): VerifiedItemReserv
   const validUnits = (n: number) => Number.isSafeInteger(n) && n >= 0;
   if (
     !value ||
+    (value.evidenceVersion !== undefined && typeof value.evidenceVersion !== 'string') ||
     !validUnits(value.itemVersion) ||
     !Number.isFinite(value.physical) ||
     typeof value.unit !== 'string' ||

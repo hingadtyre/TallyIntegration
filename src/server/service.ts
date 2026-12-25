@@ -20,6 +20,7 @@ import type {
 import type { MarketplaceService } from './marketplace-service.js';
 import { isVerifiedSale } from '../shared/stock-coverage.js';
 import { canMapOrderForBilling } from './billing-matcher.js';
+import { savedReservations } from './saved-calculation.js';
 import { coverageIssue } from './stock-availability.js';
 import { checkManualKeepBack } from './marketplace-keep-back.js';
 import { pickupChoices, verifyOrderMapping } from './marketplace-catalog.js';
@@ -435,6 +436,15 @@ export class InventoryService {
     selected: Listing[],
     options: { refreshStale?: boolean; explicit?: 'calculate' | 'resume' },
   ) {
+    if (options.explicit === 'calculate') {
+      return saveCalculation(this.store, state, companyId, selected, {
+        explicit: 'calculate',
+        savedReservations:
+          state.mode === 'live' || this.store.readStockCoverage(companyId)
+            ? savedReservations(this.store, state, companyId, selected)
+            : undefined,
+      });
+    }
     const batch = {};
     const marketplaces = this.marketplaces;
     const sellerDecisionCurrent =
@@ -449,7 +459,7 @@ export class InventoryService {
                 companyId,
                 itemId,
                 batch,
-                options.explicit ? 'calculate' : 'preview',
+                options.explicit ? 'resume' : 'preview',
               ),
             !!options.explicit,
           )

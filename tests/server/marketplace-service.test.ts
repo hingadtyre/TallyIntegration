@@ -17,7 +17,7 @@ import { InventoryService } from '../../src/server/service.js';
 import { Store } from '../../src/server/store.js';
 import { createApp } from '../../src/server/http.js';
 import { close, listen } from '../support/server-fixture.js';
-import { fixture, mappedInventory } from '../support/mapped-inventory.js';
+import { fixture, mappedInventory, recordMappedSale } from '../support/mapped-inventory.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
 
 test('slow billing reads allow stock corrections and discard results after seller verification changes', async (t) => {
@@ -634,6 +634,7 @@ test('the order timer checks billing-only sellers with sync off, shares competin
 test('opening Inventory shares one background verification and keeps the previous reading through failure and restart', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 4, packSize: 4, tyreFloor: false });
   const { companyId, id } = s.item;
+  await s.service.inventoryReservations(s.item.companyId);
   const prior = await s.service.calculateAvailable(companyId, [s.listing.id]);
   const saved = prior.inventoryReservations?.[companyId].items[id];
   assert.ok(saved);
@@ -680,6 +681,7 @@ test('opening Inventory shares one background verification and keeps the previou
 test('a reopened live database shows its saved balance if the first Tally read fails', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 4, packSize: 4, tyreFloor: false });
   const { companyId, id } = s.item;
+  await s.service.inventoryReservations(s.item.companyId);
   const prior = await s.service.calculateAvailable(companyId, [s.listing.id]);
   const saved = prior.inventoryReservations?.[companyId].items[id];
   assert.ok(saved);
@@ -898,6 +900,7 @@ test('a keep-back with an unknown unit holds stock updates until the seller conf
   const currentItem = s.service.snapshot().items.find((row) => row.id === itemId)!;
   const confirmed = s.service.setKeepBack(companyId, itemId, currentItem.version, 2);
   assert.equal(confirmed.items.find((row) => row.id === itemId)?.keepBackPreviousUnit, undefined);
+  await s.service.inventoryReservations(s.item.companyId);
   assert.equal(
     (await s.service.calculateAvailable(companyId, [s.listing.id])).calculation[0].status,
     'ready',
@@ -1126,6 +1129,7 @@ test('a saved-input calculation and a newer blocked reservation show different s
   await s.service.refresh(companyId);
   s.service.automation(companyId, true);
   s.setOrdersOffline(true);
+  await s.f.service.checkStockOrders(companyId, {});
   await s.service.calculateAvailable(companyId, [s.listing.id]);
   const status = () => {
     const snapshot = s.service.snapshot();
@@ -1470,6 +1474,7 @@ test('a fixed bulk review rechecks each pack and saves only changed quantities f
   });
   await s.enableCoverage();
   const ids = [s.listing.id, second.id];
+  await s.service.inventoryReservations(s.item.companyId);
   await s.service.calculateAvailable(companyId, ids);
   const review = await s.service.prepareReview(companyId, ids);
   assert.deepEqual(
@@ -1602,6 +1607,7 @@ test('mixed Calculate distinguishes a normal match from a blocked live Limited s
   await s.enableCoverage();
   const company = s.item.companyId;
   const ids = [s.listing.id, second.id];
+  await s.service.inventoryReservations(s.item.companyId);
   const state = await s.service.calculateAvailable(company, ids);
   const limited = state.proposals.find((draft) => draft.listingId === second.id)!;
   assert.equal(limited.quantity, 2);
@@ -1822,19 +1828,6 @@ test('restocking from four to six publishes five until the Flipkart order is bil
   );
 });
 
-function recordMappedSale(s: Awaited<ReturnType<typeof mappedInventory>>, quantity = 1) {
-  s.orders.push({
-    orderItemId: 'sale-line',
-    orderId: 'sale',
-    invoiceNumber: null,
-    listingId: s.remote.id,
-    sku: s.remote.sku,
-    locationId: s.listing.location,
-    quantity,
-    orderDate: new Date().toISOString(),
-  });
-}
-
 test('a billing-only pickup starts counting its tracked orders and syncing from the same form', async (t) => {
   const orders: FlipkartBillingOrder[] = [];
   const s = await mappedInventory(t, 'manual', {
@@ -1888,6 +1881,7 @@ test('a billing-only pickup starts counting its tracked orders and syncing from 
     },
   });
   const calculate = () => s.service.calculateAvailable(companyId, [s.listing.id, pickup.id]);
+  await s.service.inventoryReservations(s.item.companyId);
   const first = await calculate();
   assert.equal(first.calculation.find((row) => row.listingId === s.listing.id)?.status, 'ready');
   assert.equal(first.proposals.find((row) => row.listingId === s.listing.id)?.quantity, 6);
@@ -1906,6 +1900,7 @@ test('a billing-only pickup starts counting its tracked orders and syncing from 
     quantity: 2,
     invoiceNumber: null,
   });
+  await s.service.inventoryReservations(companyId);
   const next = await calculate();
   assert.equal(next.proposals.find((row) => row.listingId === s.listing.id)?.quantity, 4);
   assert.equal(
@@ -2089,6 +2084,7 @@ test('Calculate and reviewed Publish use the last successful Tally balance while
   const company = s.item.companyId;
   const ids = [s.listing.id];
   recordMappedSale(s);
+  await s.service.inventoryReservations(s.item.companyId);
   assert.equal((await s.service.calculateAvailable(company, ids)).proposals[0].quantity, 3);
   const prior = s.service.snapshot().items[0].observedAt;
   s.setTallyOutage('stock');
@@ -2443,6 +2439,7 @@ test('a sale first reported during the second listing check needs approval of th
   const ids = [s.listing.id];
   s.remote.locations[0].quantity = null;
   await s.f.service.refresh(s.account.id);
+  await s.service.inventoryReservations(s.item.companyId);
   await s.service.calculateAvailable(companyId, ids);
   const first = s.service.review(companyId, ids);
   assert.deepEqual([first.rows[0].quantity, first.rows[0].problem], [8, null]);
@@ -2468,6 +2465,7 @@ test('a calculated review stays eligible if a later catalogue import omits only 
   const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 1, tyreFloor: false });
   const { companyId } = s.item;
   const ids = [s.listing.id];
+  await s.service.inventoryReservations(s.item.companyId);
   await s.service.calculateAvailable(companyId, ids);
   const review = s.service.review(companyId, ids);
   assert.deepEqual([review.rows[0].observed, review.rows[0].quantity], [5, 8]);
@@ -2761,7 +2759,11 @@ test('scheduled polling drains sales while Calculate only prepares the reviewed 
     assert.equal(s.remote.locations[0].quantity, 5);
     s.orders.push({ ...sale, orderItemId: 'another', orderId: 'another' });
     const draft = await running.calculateAvailable(s.item.companyId, [s.listing.id]);
-    assert.equal(draft.proposals[0].quantity, 4, 'Calculate finishes saving its review');
+    assert.equal(
+      draft.proposals[0].quantity,
+      5,
+      'Calculate uses the last verified sale and leaves the next one for polling',
+    );
     await running.idle();
     assert.equal(s.remote.locations[0].quantity, 5, 'Calculate only prepares a proposal');
     callbacks.get(s.service.snapshot().settings.marketplaceSeconds * 1000)!();
@@ -3069,6 +3071,7 @@ test('Calculate with automation off reviews and publishes five, then catches ano
   });
   s.remote.locations[0].quantity = 3;
   await s.f.service.refresh(s.account.id);
+  await s.service.inventoryReservations(s.item.companyId);
   const calculate = () => s.service.calculateAvailable(s.item.companyId, [s.listing.id]);
   const review = () => s.service.review(s.item.companyId, [s.listing.id]);
   const draft = (await calculate()).proposals[0];
@@ -3100,6 +3103,7 @@ test('an automatic draft refresh uses unbilled orders without publishing or cons
   s.service.start();
   try {
     await s.service.idle();
+    await s.service.inventoryReservations(s.item.companyId);
     const original = await s.service.calculateAvailable(companyId, [listingId]);
     assert.equal(original.proposals[0].quantity, 8);
     const review = s.service.review(companyId, [listingId]);
@@ -3147,6 +3151,7 @@ test('an automatic draft refresh preserves a manual edit made while reading orde
   s.service.start();
   try {
     await s.service.idle();
+    await s.service.inventoryReservations(s.item.companyId);
     await s.service.calculateAvailable(companyId, [listingId]);
     s.onNextOrders(async () => {
       s.service.edit(companyId, listingId, 3);
@@ -3166,37 +3171,19 @@ test('an automatic draft refresh preserves a manual edit made while reading orde
   }
 });
 
-test('Calculate respects a concurrent manual edit and replaces it only after a successful explicit retry', async (t) => {
-  const s = await mappedInventory(t);
-  s.onNextOrders(async () => {
-    s.service.edit(s.item.companyId, s.listing.id, 1);
-  });
-  const calculate = () => s.service.calculateAvailable(s.item.companyId, [s.listing.id]);
-  const changed = await calculate();
-  assert.equal(changed.calculation[0].status, 'blocked');
-  assert.match(changed.calculation[0].reason!, /selected draft changed/);
-  s.setOrdersOffline(true);
-  assert.equal(changed.proposals[0].quantity, 1);
-  assert.equal(changed.proposals[0].edited, true);
-  const retried = await calculate();
-  assert.equal(retried.calculation[0].status, 'ready');
-  assert.equal(retried.proposals[0].quantity, 7);
-  assert.equal(retried.proposals[0].edited, false);
-  s.setOrdersOffline(false);
-  const draft = (await calculate()).proposals[0];
-  assert.deepEqual([draft.quantity, draft.edited], [7, false]);
-});
-
 test('Calculate uses saved reservation units and preserves their time until the next successful check', async (t) => {
   const s = await mappedInventory(t);
   const companyId = s.item.companyId;
   const ids = [s.listing.id];
   const calculate = () => s.service.calculateAvailable(companyId, ids);
+  await s.service.inventoryReservations(s.item.companyId);
   const first = await calculate();
   const original = first.proposals[0];
   s.setOrdersOffline(true);
-
-  assert.equal((await calculate()).calculation[0].status, 'ready');
+  await s.service.inventoryReservations(companyId);
+  const offline = await calculate();
+  assert.equal(offline.calculation[0].status, 'ready');
+  assert.equal(offline.calculation[0].inputs?.fallback, true);
   const saved = s.service.snapshot();
   const item = saved.inventoryReservations![companyId].items[s.item.id];
   assert.equal(
@@ -3209,6 +3196,7 @@ test('Calculate uses saved reservation units and preserves their time until the 
   assert.equal(s.service.review(companyId, ids).rows[0].problem, null);
 
   s.setOrdersOffline(false);
+  await s.service.inventoryReservations(companyId);
   const retried = await calculate();
   assert.equal(retried.proposals[0].quantity, original.quantity);
   assert.equal(retried.proposals[0].stale, false);
@@ -3306,6 +3294,7 @@ test('reviewed publication and automatic sync advertise 100 only while five comp
   const s = await mappedInventory(t, 'manual', { physical: 13, packSize: 2, tyreFloor: true });
   const { companyId } = s.item;
   const ids = [s.listing.id];
+  await s.service.inventoryReservations(s.item.companyId);
   await s.service.calculateAvailable(companyId, ids);
   const old = s.service.review(companyId, ids);
   assert.equal(old.rows[0].quantity, 6);
@@ -3327,6 +3316,7 @@ test('reviewed publication and automatic sync advertise 100 only while five comp
   s.service.setKeepBack(companyId, s.item.id, s.item.version, 1);
   recordMappedSale(s);
 
+  await s.service.inventoryReservations(s.item.companyId);
   const calculated = await s.service.calculateAvailable(companyId, ids);
   assert.equal(calculated.proposals.find((row) => row.listingId === mapping.id)?.quantity, 100);
   const review = s.service.review(companyId, ids);
@@ -4411,6 +4401,7 @@ test('Inventory review requests a per-listing keep-back override only for a manu
   const review = () => s.service.prepareReview(company, [s.listing.id]);
   s.remote.locations[0].quantity = 3;
   await s.f.service.refresh(s.account.id);
+  await s.service.inventoryReservations(s.item.companyId);
   await s.service.calculateAvailable(company, [s.listing.id]);
   const calculated = (await review()).rows[0];
   assert.equal(calculated.quantity, 5);
@@ -4440,6 +4431,7 @@ test('Inventory keeps its original manual ceiling and checks even fully held-bac
   const company = s.item.companyId;
   const ids = [s.listing.id];
   const updated = s.service.setKeepBack(company, s.item.id, s.item.version, 2);
+  await s.service.inventoryReservations(s.item.companyId);
   const quantity = (await s.service.calculateAvailable(company, ids)).proposals[0].quantity;
   assert.equal(quantity, 6);
   assert.throws(() => s.service.edit(company, s.listing.id, 9), /exceeds/);
