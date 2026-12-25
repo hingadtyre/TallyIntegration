@@ -2984,6 +2984,13 @@ small {
 .billing-table small {
   display: block;
 }
+.tracked-orders-table td:last-child > .text-button {
+  display: flex;
+  text-align: start;
+}
+.tracked-orders-table td:last-child > .text-button + .text-button {
+  margin-block-start: 8px;
+}
 .billing-results > p,
 .billing-listing-mappings > details > summary {
   margin: 0 var(--panel-inset) 16px;

@@ -8,7 +8,7 @@ This is the readiness checklist for the first customer delivery. The [approved a
 
 ## Hosted 0.2.0 customer acceptance
 
-The local reconciliation change has [read-only Flipkart evidence](integration/flipkart-validation.md#return-and-replacement-checks-on-25-december-2026). Before relying on it for unattended sync, compare each disputed order with its actual posted Tally deduction, verify the replacement separately, check the Reserved breakdown and confirm the next automatic pickup readback. Measure refresh completion alongside scheduled polls. The hosted pilot still needs this acceptance on the updated build.
+On 25 December 2026, the hosted pilot verified [returns and replacements](integration/flipkart-validation.md#return-and-replacement-checks-on-25-december-2026) against tracked Tally bills and the Reserved breakdown. The first refresh processed ten listings in about 11 minutes on `85bdd48`. Scheduled Tally reads continued and the next order check processed no duplicate changes. On `0b594dd`, Refresh finished in under a minute with no pending updates. Calculate matched 94 active listings and skipped six paused listings. Unknown balances on unmapped Tally items still made the company check partial. Overnight operation and physical receipt of the unbilled return remain unverified.
 
 The local repair replaced the unsigned custom launcher with a direct Node worker and Windows PowerShell recovery task after Application Control blocked the launcher. The operator reports the repaired connector is working. The repository package needs its own extracted-package checks and Windows sign-in and wake acceptance. A worker console may appear and should remain open.
 
