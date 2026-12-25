@@ -40,10 +40,12 @@ The same Owner or Viewer can sign in on multiple devices. Signing out ends the s
 Extract the latest verified ZIP into a separate folder and keep it for troubleshooting. Updating the hosted service alone leaves the installed connector unchanged.
 
 1. Run **Install.cmd** once as the Windows user who installed the connector. A saved registration normally needs no sign-in. If the old version shows a separate terminal, let the installer stop and replace the old tasks.
-2. After successful setup, press any key to close the installer. The connector runs in the background. The installer and manual controls show the action and wait for a keypress so you can read the result.
+2. After successful setup, press any key to close the installer. The installer and manual controls wait for a keypress so you can read the result. If a separate worker console appears, leave it open while the connector runs.
 3. Run **Status.cmd** to check the worker and recovery task results and confirm the connector responds. You can close this window too.
 
 Windows checks the connector at sign-in and on supported wake events while the installing user is signed in. The recovery task checks local responsiveness every 30 seconds for two minutes, then exits. If the connector stops or freezes during this period, it tries up to five restarts. The connector can keep running while the internet is down or the company is closed. Open the previously selected company in Tally and wait for the next scheduled stock check. First-time registration still requires the intended companies to be open.
+
+If Windows Application Control blocks the connector, ask your IT administrator to review the policy and approve the package. The worker uses the bundled Node runtime and recovery uses Windows PowerShell.
 
 Run these commands from the extracted folder under the same Windows account.
 
@@ -76,7 +78,7 @@ Use the existing `hingadtyre` service. The release build prints the image name a
 
 Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding requires the partner authorization route. For a self-managed Linux host, give each customer one Compose project, an HTTPS hostname, a dedicated loopback port, a persistent volume, a separate secret, and a pinned image. The existing local Windows pilot continues to run without hosted configuration.
 
-1. From the repository on Windows x64 with the .NET Framework 4 x64 compiler and the pinned Node 24 runtime under `.tools`, run `npm ci`, `npm run verify`, `npm run package:connector`, and `npm run test:connector`. Supply the generated `releases/Stockbridge-Connector.zip` to the Linux image build and make its SHA-256 available to the pilot seller.
+1. From the repository on Windows x64 with the pinned Node 24 runtime under `.tools`, run `npm ci`, `npm run verify`, `npm run package:connector`, and `npm run test:connector`. Supply the generated `releases/Stockbridge-Connector.zip` to the Linux image build and make its SHA-256 available to the pilot seller.
 2. Build one image per release from the repository root and give each release its own tag. Each shop selects that image through `STOCKBRIDGE_IMAGE`, so a rollout uses the same build you tested. Example for Bash on the Linux host:
 
    ```sh
@@ -85,7 +87,7 @@ Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding re
 
    For a provider that imports an image archive, run `npm run package:hosted` from the same checkout with the verified connector ZIP in `releases/`. Select a Docker Buildx builder with [OCI export support](https://docs.docker.com/build/exporters/oci-docker/), such as one using the `docker-container` driver. The command builds the hosted Dockerfile for Linux AMD64. The tag starts with the UTC build time to the millisecond, followed by the version and Git revision. The filename contains that same tag, for example `Stockbridge-Hosted-2026-12-15T09-30-00-125Z-0.2.0-519a3a8-linux-amd64.oci.tar`. A working tree with uncommitted changes adds `-dirty` after the Git revision.
 
-   On a Windows x64 development PC with Python 3.11+, the .NET Framework 4 x64 compiler, the pinned Node 24 runtime and the original pilot image, this command works offline after dependency installation:
+   On a Windows x64 development PC with Python 3.11+, the pinned Node 24 runtime and the original pilot image, this command works offline after dependency installation:
 
    ```powershell
    npm run package:hosted -- --reuse-runtime releases/Stockbridge-Hosted-0.2.0-65acb24-linux-amd64.oci.tar

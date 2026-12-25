@@ -35,26 +35,6 @@ try {
       rolldownOptions: { platform: 'node', external: /^node:/ },
     },
   });
-  const compiler = join(
-    process.env.SystemRoot,
-    'Microsoft.NET',
-    'Framework64',
-    'v4.0.30319',
-    'csc.exe',
-  );
-  execFileSync(
-    compiler,
-    [
-      '/nologo',
-      '/target:winexe',
-      '/platform:x64',
-      '/optimize+',
-      '/warnaserror+',
-      '/out:' + join(payload, 'Stockbridge.Connector.exe'),
-      resolve('deployment/connector/Launcher.cs'),
-    ],
-    { windowsHide: true, stdio: 'inherit' },
-  );
   for (const file of ['node.exe', 'LICENSE'])
     copyFileSync(join(runtime, file), join(payload, file));
   for (const file of [

@@ -74,9 +74,9 @@ Example: four physical tyres can supply two pairs. The agreed advertising rule p
 
 ## Hosted pilot development
 
-The Windows connector build uses the .NET Framework 4 x64 compiler at `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` to build [the background launcher](deployment/connector/Launcher.cs). The launcher starts the worker or recovery check without a console, waits for its exit code and keeps each process tree together so stopping the task also stops its children. The existing Node runtime handles Tally and workspace requests.
+The Windows connector package uses the matching Node 24 runtime. The worker task runs Node directly, and the recovery task runs Windows PowerShell with a hidden window. This avoids the unsigned custom launcher that Windows Application Control blocked on a local installation. A worker console may appear. The tasks no longer use the launcher's Windows job object for process-tree cleanup.
 
-The extracted connector rehearsal runs the packaged launcher, checks recovery window visibility and worker shutdown, builds Windows task definitions and simulates task registration, startup retries, stopping, repair and removal in a temporary profile. It also closes and reopens a simulated Tally company while the worker stays running. Real sign-in and sleep/resume still require [Windows acceptance checks](docs/hosted-pilot.md#check-the-connector-after-a-windows-restart).
+The extracted connector rehearsal checks the direct worker and recovery task definitions and simulates task registration, startup retries, stopping, repair and removal in a temporary profile. It also stops and restarts the worker and closes and reopens a simulated Tally company while the worker stays running. Real sign-in and sleep/resume still require [Windows acceptance checks](docs/hosted-pilot.md#check-the-connector-after-a-windows-restart).
 
 For a persistent local test shop with HTTPS, simulated Tally and the packaged connector, follow [hosted development on Windows](docs/hosted-development.md). It covers both Linux containers and the Windows-native fallback.
 

@@ -8,8 +8,7 @@ $logs = Join-Path $installDir 'logs'
 $config = Join-Path $installDir 'connection.json'
 $node = Join-Path $installDir 'node.exe'
 $helper = Join-Path $installDir 'connector.mjs'
-$launcher = Join-Path $installDir 'Stockbridge.Connector.exe'
-$payload = @('Stockbridge.Connector.exe','node.exe','connector.mjs','LICENSE','Control.ps1')
+$payload = @('node.exe','connector.mjs','LICENSE','Control.ps1')
 
 function Write-ConnectorEvent($Message) {
   try {
@@ -111,10 +110,8 @@ function Show-TaskResult($Name, $Task, $Label) {
   $result = (Get-ScheduledTaskInfo -TaskPath '\' -TaskName $Name).LastTaskResult
   Write-Host ("$Label result  0x{0:X8}" -f $result)
   if ($Task.State -ne 'Ready') { return }
-  if ($result -eq 3) {
-    Write-Host "$Label failed to set up the Windows process group. Run Restart.cmd or contact support."
-  } elseif ($result -eq 4) {
-    Write-Host "$Label could not launch its background process. Check the extracted package and run Restart.cmd."
+  if ($result -ne 0) {
+    Write-Host "$Label stopped with an error. Check the extracted package and run Restart.cmd."
   }
 }
 
@@ -163,7 +160,8 @@ function Uninstall-Connector {
       Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false
     }
   }
-  foreach ($file in $payload) {
+  # Remove the launcher from older installations after stopping both tasks.
+  foreach ($file in ($payload + @('Stockbridge.Connector.exe'))) {
     $path = Join-Path $installDir $file
     if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
   }

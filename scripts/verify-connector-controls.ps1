@@ -59,27 +59,11 @@ Set-Content -LiteralPath $retained -Value 'retained'
 Write-ConnectorEvent 'Testing retention.'
 Assert-Condition (!(Test-Path $expired) -and (Test-Path $retained)) 'Keep seven local calendar days of logs.'
 Assert-Condition ($tasks.Count -eq 2 -and $tasks[$recoveryName].State -eq 'Running') 'Expected two tasks and active recovery.'
-foreach ($entry in @(@{Name=$taskName; Mode='run'}, @{Name=$recoveryName; Mode='recover'})) {
-  $action = $tasks[$entry.Name].Definition.Actions[0]
-  Assert-Condition ($action.Execute -eq $launcher -and $action.Arguments -eq $entry.Mode -and $action.WorkingDirectory -eq $installDir) 'Wrong background launcher task.'
-}
-Assert-Condition (Test-Path -LiteralPath $launcher) 'Missing installed background launcher.'
-# Never run the real recovery command against Task Scheduler. Use a harmless
-# script in a separate folder to check the console and returned status.
-$sample = Join-Path $Package 'Recovery fixture'
-New-Item -ItemType Directory -Path $sample | Out-Null
-$testLauncher = Join-Path $sample 'Stockbridge.Connector.exe'
-Copy-Item -LiteralPath $launcher -Destination $testLauncher
-@'
-param($Operation)
-$ErrorActionPreference = 'Stop'
-if ($Operation -ne 'Recover') { exit 10 }
-Add-Type -Namespace Fixture -Name ConsoleWindow -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();'
-if ([Fixture.ConsoleWindow]::GetConsoleWindow() -ne [IntPtr]::Zero) { exit 11 }
-exit 17
-'@ | Set-Content -LiteralPath (Join-Path $sample 'Control.ps1')
-$check = Start-Process -FilePath $testLauncher -ArgumentList 'recover' -WindowStyle Hidden -PassThru -Wait
-Assert-Condition ($check.ExitCode -eq 17) "Recovery console or exit status incorrect ($($check.ExitCode))."
+$workerAction = $tasks[$taskName].Definition.Actions[0]
+$recoveryAction = $tasks[$recoveryName].Definition.Actions[0]
+Assert-Condition ($workerAction.Execute -eq $node -and $workerAction.Arguments -eq ('"' + $helper + '" run') -and $workerAction.WorkingDirectory -eq $installDir) 'Wrong worker task.'
+Assert-Condition ($recoveryAction.Execute -like '*powershell.exe' -and $recoveryAction.Arguments -match 'WindowStyle Hidden' -and $recoveryAction.Arguments -match 'Operation Recover' -and $recoveryAction.WorkingDirectory -eq $installDir) 'Wrong recovery task.'
+Assert-Condition ((Test-Path -LiteralPath $node) -and (Test-Path -LiteralPath $helper)) 'Missing installed connector.'
 $triggers = $tasks[$recoveryName].Definition.Triggers
 Assert-Condition ($triggers.Count -eq 2 -and $triggers[1].Subscription -match 'Power-Troubleshooter') 'Missing logon or wake trigger.'
 Assert-Condition (!$tasks[$taskName].Definition.Settings.RestartCount) 'Worker should not restart outside recovery.'
@@ -91,9 +75,9 @@ $original = [IO.File]::ReadAllBytes($packagedHelper)
 try {
   [IO.File]::WriteAllText($packagedHelper, 'process.exit(21);')
   & $installScript
-  throw 'An unusable launcher was accepted.'
+  throw 'An unusable connector was accepted.'
 } catch {
-  if ($_.Exception.Message -notmatch 'background connector could not start \(result 21\)') { throw }
+  if ($_.Exception.Message -notmatch 'packaged connector could not start') { throw }
 } finally {
   [IO.File]::WriteAllBytes($packagedHelper, $original)
 }
@@ -102,7 +86,7 @@ Assert-Condition ($tasks[$recoveryName].State -eq 'Running' -and (Get-Registrati
 $recoveryFailure = 4
 $tasks[$recoveryName].State = 'Ready'
 $status = (& $controls -Operation Status 6>&1) -join ' '
-Assert-Condition ($status -match 'Recovery result  0x00000004' -and $status -match 'Recovery could not launch') 'Missing recovery failure diagnosis.'
+Assert-Condition ($status -match 'Recovery result  0x00000004' -and $status -match 'Recovery stopped with an error') 'Missing recovery failure diagnosis.'
 $recoveryFailure = $null
 $tasks[$recoveryName].State = 'Running'
 function Get-ConnectorResponse { return 'Retrying workspace connection' }
@@ -130,15 +114,17 @@ try {
 } catch { if ($_.Exception.Message -notmatch 'Install.cmd -Reconnect') { throw } }
 [IO.File]::WriteAllText($registration, $fixture)
 $tasks.Remove($taskName)
-Remove-Item -LiteralPath $launcher
+Remove-Item -LiteralPath $node
 Set-Content -LiteralPath $helper -Value 'damaged'
 & $installScript
-Assert-Condition ($tasks.Count -eq 2 -and (Test-Path $launcher) -and (Get-Item $helper).Length -gt 100) 'Repair failed.'
+Assert-Condition ($tasks.Count -eq 2 -and (Test-Path $node) -and (Get-Item $helper).Length -gt 100) 'Repair failed.'
 & $controls -Operation Uninstall
 Assert-Condition ($tasks.Count -eq 2) 'Uninstall cancellation failed.'
 $mockAnswer = '1'
+$legacyLauncher = Join-Path $installDir 'Stockbridge.Connector.exe'
+[IO.File]::WriteAllText($legacyLauncher, 'old launcher fixture')
 & $controls -Operation Uninstall
-Assert-Condition ($tasks.Count -eq 0 -and !(Test-Path $helper) -and !(Test-Path $launcher) -and (Test-Path $registration)) 'Reinstall credential was lost.'
+Assert-Condition ($tasks.Count -eq 0 -and !(Test-Path $helper) -and !(Test-Path $node) -and !(Test-Path $legacyLauncher) -and (Test-Path $registration)) 'Uninstall did not clean up or preserve registration.'
 & $installScript
 $other = Join-Path $logs 'unrelated.txt'
 Assert-Condition (Get-ChildItem -LiteralPath $logs -File -Filter 'connector-*.log') 'Recovery log missing.'

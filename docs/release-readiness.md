@@ -8,6 +8,8 @@ This is the readiness checklist for the first customer delivery. The [approved a
 
 ## Hosted 0.2.0 customer acceptance
 
+The local repair replaced the unsigned custom launcher with a direct Node worker and Windows PowerShell recovery task after Application Control blocked the launcher. The operator reports the repaired connector is working. The repository package needs its own extracted-package checks and Windows sign-in and wake acceptance. A worker console may appear and should remain open.
+
 The 25 December 2026 [background connector](hosted-pilot.md#recover-or-remove-the-windows-connector) rehearsal used an extracted Windows ZIP, a temporary profile and simulated Tally. It checked launcher shutdown, restart, registration retention and recovery without a console. Scheduled tasks were simulated. On the designated PC, install the updated ZIP under the existing Windows account and verify sign-in, lock, wake, **Status.cmd** and a fresh stock read with no terminal left open. The hosted download and customer installation still require rollout.
 
 The 19 December 2026 branch checks use simulated sellers and Tally for outage recovery, additional shipments, cancellations, company previews, bill matching and connector registration expiry. Customer rollout and live acceptance remain open. After rollout, complete a successful Tally stock, bill and seller check before relying on previously blocked items. Reconcile affected shared listings against current orders, including earlier split shipments. The upgrade preserves invalidations and does not replay old publications or reconstruct erased bill history.

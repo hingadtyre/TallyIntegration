@@ -10,7 +10,7 @@ A fresh live workspace has no company or seller account in its selectors. Tally 
 
 ## Hosted pilot
 
-The hosted Windows connector runs in the background while the installing user is signed in. No terminal needs to stay open. The [Windows connector controls](docs/hosted-pilot.md#recover-or-remove-the-windows-connector) support local diagnostics, stop, repair and uninstall. Install the updated ZIP on the designated PC to enable short recovery checks at sign-in and wake.
+The hosted Windows connector runs as a scheduled task while the installing user is signed in. A worker console may appear on some PCs. Leave it open if it does. The [Windows connector controls](docs/hosted-pilot.md#recover-or-remove-the-windows-connector) support local diagnostics, stop, repair and uninstall. Install the updated ZIP on the designated PC to enable short recovery checks at sign-in and wake.
 
 HingadTyre is a hosted Stockbridge customer. The hosted dashboard supports an owner login and individual read-only Viewer logins. It runs on Northflank, and the shop designates a Windows PC to supply Tally stock. The [hosted customer guide](docs/hosted-pilot.md) walks through setting up a shop, managing its workspace, and deploying updates to HingadTyre.
 

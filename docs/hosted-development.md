@@ -4,7 +4,7 @@ Use this workflow to exercise the hosted dashboard from a Windows x64 developmen
 
 ## Open the shop with one command
 
-Use PowerShell in the repository root on Windows x64. Use the .NET Framework 4 x64 compiler, Node 24 with the [matching connector runtime](../CONTRIBUTING.md#build-the-windows-pilot-package), the pinned dependencies installed with `npm ci`, Git for Windows (for OpenSSL), and Chrome or Edge.
+Use PowerShell in the repository root on Windows x64. Use Node 24 with the [matching connector runtime](../CONTRIBUTING.md#build-the-windows-pilot-package), the pinned dependencies installed with `npm ci`, Git for Windows (for OpenSSL), and Chrome or Edge.
 
 For a one-time check, run the following command.
 

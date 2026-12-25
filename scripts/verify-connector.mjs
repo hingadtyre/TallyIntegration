@@ -269,7 +269,6 @@ try {
     'Stop.cmd',
     'Logs.cmd',
     'Uninstall.cmd',
-    'Stockbridge.Connector.exe',
     'node.exe',
     'connector.mjs',
     'LICENSE',
@@ -280,14 +279,9 @@ try {
   assert.ok(
     existsSync(join(workerFolder, 'Install.cmd')) && existsSync(join(workerFolder, 'Install.ps1')),
   );
-  const launcher = join(workerFolder, 'Stockbridge.Connector.exe');
-  const image = readFileSync(launcher);
-  // A Windows GUI executable starts without allocating a console for the task.
-  const portableExecutableHeader = image.readUInt32LE(0x3c);
-  const optionalHeader = portableExecutableHeader + 24;
-  const subsystem = image.readUInt16LE(optionalHeader + 68);
-  const windowsGui = 2;
-  assert.equal(subsystem, windowsGui, 'Launcher must be a Windows application.');
+  assert.ok(!entries.includes('Stockbridge.Connector.exe'), 'Do not package the blocked launcher.');
+  const connectorNode = join(workerFolder, 'node.exe');
+  const connectorScript = join(workerFolder, 'connector.mjs');
   // Exercise double-click entry points without running the installer or operating on real tasks.
   const controls = join(root, 'Test controls');
   mkdirSync(controls);
@@ -346,7 +340,7 @@ try {
     setup.stdin.end(JSON.stringify({ origin, username: 'shop', password, endpoint }));
     assert.equal((await registered)[0], 0, err);
   }
-  const failedStartup = spawnSync(launcher, ['run'], {
+  const failedStartup = spawnSync(connectorNode, [connectorScript, 'run'], {
     env: { ...env, LOCALAPPDATA: pc },
     windowsHide: true,
     stdio: 'ignore',
@@ -384,13 +378,13 @@ try {
     });
   assert.equal(probeWorker(pc).status, 1);
   async function startWorker(profile = pc) {
-    worker = spawn(launcher, ['run'], {
+    worker = spawn(connectorNode, [connectorScript, 'run'], {
       env: { ...env, LOCALAPPDATA: profile },
       windowsHide: true,
       stdio: 'ignore',
     });
     for (let i = 0; i < 120; i++) {
-      assert.equal(worker.exitCode, null, 'The background launcher exited before check-in.');
+      assert.equal(worker.exitCode, null, 'The connector worker exited before check-in.');
       if ((await api('/api/hosted')).online) return;
       await delay(250);
     }
@@ -422,7 +416,7 @@ try {
   assert.notEqual(reopened.companies[0].lastSuccess, savedTime);
   await stopWorker();
   for (let i = 0; i < 20 && probeWorker(pc).status === 0; i++) await delay(100);
-  assert.equal(probeWorker(pc).status, 1, 'Stopping the launcher must also stop its worker.');
+  assert.equal(probeWorker(pc).status, 1, 'Stopping the worker must close its health endpoint.');
   assert.equal(probeFromControl(), '');
   if (composeCheck) compose(['stop', 'stockbridge']);
   else await runtime.stop();

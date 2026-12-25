@@ -5,9 +5,9 @@ foreach ($file in $payload) {
     throw 'Extract the complete Stockbridge connector ZIP and run the command again.'
   }
 }
-# Verify the packaged launcher, process ownership and runtime before stopping a working installation.
-$check = Start-Process -FilePath (Join-Path $PSScriptRoot 'Stockbridge.Connector.exe') -ArgumentList 'check' -WindowStyle Hidden -Wait -PassThru
-if ($check.ExitCode -ne 0) { throw "The background connector could not start (result $($check.ExitCode)). Check the extracted package." }
+# Verify the packaged runtime before stopping a working installation.
+& (Join-Path $PSScriptRoot 'node.exe') (Join-Path $PSScriptRoot 'connector.mjs') --version
+if ($LASTEXITCODE) { throw 'The packaged connector could not start.' }
 $registrationState = Get-RegistrationState
 if ($registrationState -eq 'Saved' -and !$Reconnect) {
   & (Join-Path $PSScriptRoot 'node.exe') (Join-Path $PSScriptRoot 'connector.mjs') verify-registration
@@ -22,7 +22,7 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) 
 # during the last one. Only the monitor is replaced, never a healthy worker.
 $recoverySettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $recoverySettings.CimInstanceProperties['MultipleInstances'].Value = [uint16]3
-$action = New-ScheduledTaskAction -Execute $launcher -Argument 'run' -WorkingDirectory $installDir
+$action = New-ScheduledTaskAction -Execute $node -Argument ('"' + $helper + '" run') -WorkingDirectory $installDir
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $user
 # Windows reports resume through different providers on different power plans.
 $eventClass = Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName MSFT_TaskEventTrigger
@@ -32,7 +32,9 @@ $resume = New-CimInstance -ClientOnly -CimClass $eventClass -Property @{
 <QueryList><Query Id="0" Path="System"><Select Path="System">*[System[(Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=107 or EventID=507))]]</Select></Query></QueryList>
 '@
 }
-$monitor = New-ScheduledTaskAction -Execute $launcher -Argument 'recover' -WorkingDirectory $installDir
+$shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + (Join-Path $installDir 'Control.ps1') + '" -Operation Recover'
+$monitor = New-ScheduledTaskAction -Execute $shell -Argument $arguments -WorkingDirectory $installDir
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Stop-ConnectorTask $recoveryName
 Stop-ConnectorTask $taskName
