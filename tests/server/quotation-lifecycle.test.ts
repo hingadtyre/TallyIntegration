@@ -165,7 +165,7 @@ test('schema 27 upgrades preserve drafts and both backup versions restore correc
   await store.quotations.command('delete-draft', { companyId, id: 'legacy', version: 1 });
   const dataDirectory = join(fixture.directory, 'new');
   new Store(join(dataDirectory, 'demo.sqlite'), 'demo').close();
-  for (const backupFile of [original, createBackup(store).path]) {
+  for (const backupFile of [original, (await createBackup(store)).path]) {
     await restorePilotBackup({
       backupFile,
       mode: 'demo',

@@ -74,7 +74,7 @@ test('quotation preview, issue, retrieve and restore use one company and preserv
   assert.equal(copy.number, 2);
   assert.equal(copy.details.alternatives, true);
   assert.equal(copy.issued, false);
-  const backupFile = f.service.backup().path;
+  const backupFile = (await f.service.backup()).path;
   const dataDirectory = join(f.folder, 'destination');
   const target = new Store(join(dataDirectory, 'demo.sqlite'), 'demo');
   target.close();

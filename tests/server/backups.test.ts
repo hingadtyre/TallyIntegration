@@ -6,14 +6,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { readSnapshot } from '../../src/server/storage/records.js';
 import { serverFixture as fixture } from '../support/server-fixture.js';
 
-test('manual backups use the current folder and preserve previous copies', (t) => {
+test('manual backups use the current folder and preserve previous copies', async (t) => {
   const f = fixture(t);
-  const first = f.service.backup();
+  const first = await f.service.backup();
   const oldBytes = readFileSync(first.path);
   const destination = join(f.folder, 'next-backups');
   f.service.settings({ ...f.service.snapshot().settings, backupFolder: destination });
-  const second = f.service.backup();
-  const third = f.service.backup();
+  const second = await f.service.backup();
+  const third = await f.service.backup();
   assert.equal(dirname(second.path), destination);
   assert.notEqual(second.path, third.path);
   assert.deepEqual(readFileSync(first.path), oldBytes);
@@ -25,7 +25,7 @@ test('manual backups use the current folder and preserve previous copies', (t) =
   assert.equal(f.service.snapshot().activity[0].operation, 'backup');
 });
 
-test('a destination that becomes unavailable does not report a backup or change saved inventory', (t) => {
+test('a destination that becomes unavailable does not report a backup or change saved inventory', async (t) => {
   const f = fixture(t);
   const blocked = join(f.folder, 'blocked-backups');
   f.store.update((state) => {
@@ -33,7 +33,7 @@ test('a destination that becomes unavailable does not report a backup or change 
   });
   writeFileSync(blocked, 'retained fixture file');
   const before = f.service.snapshot();
-  assert.throws(() => f.service.backup());
+  await assert.rejects(() => f.service.backup());
   assert.deepEqual(f.service.snapshot(), before);
   assert.equal(readFileSync(blocked, 'utf8'), 'retained fixture file');
 });
@@ -41,13 +41,13 @@ test('a destination that becomes unavailable does not report a backup or change 
 test(
   'a legacy drive-relative backup folder requires a settings correction before writing',
   { skip: process.platform !== 'win32' },
-  (t) => {
+  async (t) => {
     const f = fixture(t);
     const folder = join(f.folder, 'legacy-backups');
     f.store.update((state) => {
       state.settings.backupFolder = folder.slice(2);
     });
-    assert.throws(() => f.service.backup(), /Choose a fully qualified backup folder/);
+    await assert.rejects(() => f.service.backup(), /Choose a fully qualified backup folder/);
     assert.equal(existsSync(folder), false);
   },
 );
@@ -63,7 +63,7 @@ test('saved drafts survive restart, callers cannot mutate stored state, and back
   f.reopen();
   assert.deepEqual(f.service.snapshot().proposals, saved.proposals);
   assert.deepEqual(f.service.snapshot().listings, saved.listings);
-  const backup = f.service.backup();
+  const backup = await f.service.backup();
   assert.equal(backup.verified, true);
   assert.equal(existsSync(backup.path), true);
   const copy = new DatabaseSync(backup.path, { readOnly: true });

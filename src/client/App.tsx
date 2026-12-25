@@ -15,11 +15,13 @@ import { BillingScreen } from './screens/BillingScreen.js';
 
 import type { TrackedOrderViews } from './screens/useTrackedOrderPage.js';
 
+const DocumentsScreen = lazy(() => import('./screens/DocumentsScreen.js'));
 const QuotationsScreen = lazy(() => import('./screens/QuotationsScreen.js'));
 const screens = {
   inventory: 'Inventory',
   marketplaces: 'Marketplaces',
   billing: 'Order matching',
+  documents: 'Documents',
   quotations: 'Quotations',
   activity: 'Activity',
   connections: 'Connections',
@@ -94,7 +96,8 @@ export function App() {
     );
 
   const companyItems = state.items.filter((item) => item.companyId === companyId);
-  const workspaceScreen = screen === 'settings' || screen === 'connections';
+  const workspaceScreen =
+    screen === 'settings' || screen === 'connections' || screen === 'documents';
   function canSwitch(changingCompanyOrSeller: boolean) {
     if (
       screen === 'quotations' &&
@@ -364,6 +367,11 @@ export function App() {
               selectScreen('inventory', 'listingId' in target);
             }}
           />
+          {screen === 'documents' && (
+            <Suspense fallback={<p role="status">Opening Documents…</p>}>
+              <DocumentsScreen />
+            </Suspense>
+          )}
           {screen === 'quotations' && (
             <Suspense fallback={<p role="status">Opening Quotations…</p>}>
               {company ? (

@@ -8,6 +8,7 @@ import type { InventoryService } from './service.js';
 import { InputError } from './validation.js';
 import { FlipkartListingError } from '../adapters/flipkart-listings.js';
 import { runMarketplaceCommand } from './marketplace-http.js';
+import { documentDownload, receiveChunk, isDocumentChunk } from './document-http.js';
 import type { MarketplaceService } from './marketplace-service.js';
 import type { FlipkartConnectionStatus } from '../shared/contracts.js';
 
@@ -100,10 +101,11 @@ export function sendJson(response: ServerResponse, status: number, data: unknown
   response.end(JSON.stringify(data));
 }
 
-function requireDashboardRequest(request: IncomingMessage): void {
+function requireDashboardRequest(request: IncomingMessage, path: string): void {
   if (
     request.headers['x-stockbridge-request'] !== '1' ||
-    !request.headers['content-type']?.startsWith('application/json')
+    (!request.headers['content-type']?.startsWith('application/json') &&
+      !isDocumentChunk(request, path))
   ) {
     throw new InputError('Use the local dashboard for this action.', 403);
   }
@@ -245,7 +247,7 @@ export function createApp(
     response.setHeader('Referrer-Policy', hosted ? 'same-origin' : 'no-referrer');
     response.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.flixcart.com; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.flixcart.com; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
     );
     let path = '/';
     try {
@@ -284,8 +286,25 @@ export function createApp(
           response.end(service.logs());
           return;
         }
+        if (request.method === 'GET' && path === '/api/documents/library')
+          return sendJson(response, 200, service.store.documents.library());
+        if (request.method === 'GET' && path === '/api/documents/download')
+          return await documentDownload(service.store.documents, request, response);
         if (request.method !== 'POST') throw new InputError('Route not found.', 404);
-        if (!hosted) requireDashboardRequest(request);
+        if (!hosted) requireDashboardRequest(request, path);
+        if (path.startsWith('/api/documents/')) {
+          if (path === '/api/documents/chunk') {
+            if (!isDocumentChunk(request, path)) throw new InputError('Send a binary file chunk.');
+            await receiveChunk(service.store.documents, request);
+            return sendJson(response, 200, { ok: true });
+          }
+          const input = await readJsonObject(request);
+          return sendJson(
+            response,
+            200,
+            service.store.documents.command(path.slice('/api/documents/'.length), input),
+          );
+        }
         if (path === '/api/runtime/stop' && runtime) {
           requireRuntimeAuthorization(request, runtime.stopToken);
           await readJsonObject(request);

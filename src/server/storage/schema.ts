@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { createDocumentTables } from './document-schema.js';
 
-export const CURRENT_SCHEMA_VERSION = 28;
+export const CURRENT_SCHEMA_VERSION = 29;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -29,7 +30,8 @@ export function createSchema(
     | 25
     | 26
     | 27
-    | 28 = CURRENT_SCHEMA_VERSION,
+    | 28
+    | 29 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -151,6 +153,7 @@ export function createSchema(
   if (version >= 26) createStockSetupDetails(database);
   if (version >= 27) createQuotationTables(database);
   if (version >= 28) createDeletedQuotationNumbers(database);
+  if (version >= 29) createDocumentTables(database);
 }
 
 export function createQuotationTables(database: DatabaseSync): void {

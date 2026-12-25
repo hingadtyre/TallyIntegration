@@ -322,6 +322,22 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
       </details>
       <details>
+        <summary>Share files in Documents</summary>
+        <p>
+          Everyone in this shop, including Viewers, can search, preview and download every file. The
+          same library is available across companies, even when Tally is offline. Choose Large icons
+          or Details, search by name and select a file to preview it. Download the original for full
+          formatting or when a preview is unavailable.
+        </p>
+        <p>
+          The owner can create folders, upload several files, rename and move items, and permanently
+          delete files or empty folders after confirmation. On narrow screens, use More (three dots)
+          beside an item to rename, move or delete it. Duplicate uploads keep both copies. All
+          folders share 500 MB. One file can use the remaining space. Keep workspace backups private
+          because they include your documents.
+        </p>
+      </details>
+      <details>
         <summary>Prepare a quotation PDF</summary>
         <p>
           Open Quotations, select the company and save its business details. Start a quotation with

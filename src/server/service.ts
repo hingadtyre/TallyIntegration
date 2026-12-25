@@ -1406,8 +1406,14 @@ export class InventoryService {
     return this.snapshot();
   }
 
-  backup(): { path: string; verified: true } {
-    return createBackup(this.store);
+  private pendingBackup?: ReturnType<typeof createBackup>;
+
+  backup() {
+    if (this.pendingBackup) throw new InputError('A backup is already running.', 409);
+    this.pendingBackup = createBackup(this.store).finally(() => {
+      this.pendingBackup = undefined;
+    });
+    return this.pendingBackup;
   }
 
   async discoverCompanies(): Promise<Snapshot> {
@@ -1866,6 +1872,7 @@ export class InventoryService {
     this.draftPolling.stop();
   }
   async idle(): Promise<void> {
+    if (this.pendingBackup) await Promise.allSettled([this.pendingBackup]);
     while (this.inventoryRefreshes.size) await Promise.allSettled(this.inventoryRefreshes);
     await Promise.allSettled([...this.inventoryVisits.values()].map((visit) => visit.pending));
     await Promise.allSettled([...this.reservationScans.values()].map((scan) => scan.pending));

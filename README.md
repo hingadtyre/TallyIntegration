@@ -18,6 +18,8 @@ On a Windows development PC, `npm run demo:hosted` builds and opens a local test
 
 ## Current milestone
 
+**Documents** gives each shop one searchable library across its companies. Owners can upload and organize files in folders. Everyone in the workspace can browse, preview and download originals, even when Tally is offline. The shop has 500 MB in total. [Use Documents](docs/customer-setup.md#use-documents)
+
 **Quotations** creates PDF quotations from each company's saved Tally items and manual lines. Enter tax-inclusive prices or mark individual prices for later confirmation. A subtotal covers the priced items when other prices are pending. You can also show individual alternatives, delete a draft or reopen an issued PDF. [Prepare a quotation](docs/customer-setup.md#prepare-a-quotation)
 
 Inventory retains each item's last verified available stock, unbilled reservations by seller and order cutoff across navigation and restart. Below **Refresh inventory**, separate lines show when Stockbridge last read the company’s Tally stock, refreshed the selected seller’s listings and verified company-wide reservations. On the first visit after restart, the saved figures stay visible while Stockbridge checks again. Scheduled order checks, Refresh inventory and stock verification during Resume sync and Publish update the affected items. [Using Inventory](docs/customer-setup.md)

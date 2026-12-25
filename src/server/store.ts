@@ -65,6 +65,7 @@ import { affectedStockItems, bindHistoricalStockOrders } from './stock-availabil
 import { invalidateReservationDrafts } from './proposals.js';
 import { installDemoWorkspace } from './demo-workspace.js';
 import { Quotations } from './quotations.js';
+import { Documents } from './documents.js';
 
 /** SQLite owns records and transactions; callers receive a detached read model. */
 export class Store {
@@ -102,6 +103,7 @@ export class Store {
   readonly migrationBackupPath: string | null;
   private readonly database: DatabaseSync;
   readonly quotations: Quotations;
+  readonly documents: Documents;
 
   constructor(
     readonly file: string,
@@ -114,6 +116,8 @@ export class Store {
       this.database.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
       this.migrationBackupPath = prepareDatabase(this.database, file, mode);
       this.database.exec('PRAGMA journal_mode = WAL;');
+      this.documents = new Documents(this.database);
+      this.documents.discardIncomplete();
       this.update((state) => {
         state.connection.nextPoll = null;
         if (mode === 'live') {

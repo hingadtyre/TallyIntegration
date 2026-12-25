@@ -889,6 +889,7 @@ async function verifyPilot(zip) {
           `
           : '';
       const downgradeWorkspace = [
+        latestVersion >= 29 ? 'DROP TABLE document_chunks; DROP TABLE documents;' : '',
         latestVersion >= 28
           ? 'DROP TRIGGER reserve_deleted_quotation_number; DROP TABLE deleted_quotation_numbers;'
           : '',

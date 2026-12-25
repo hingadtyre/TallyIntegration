@@ -14,6 +14,12 @@ The operator offering and maintaining Stockbridge for customers.
 **Stockbridge workspace**:
 A customer's saved Stockbridge data, including Tally company connections, seller accounts, stock mappings and stock publication settings. A software upgrade continues using the same workspace.
 
+**Document library**:
+The collection of uploaded files and folders shared across one **Stockbridge workspace**. It belongs to the shop as a whole, so changing the selected **Tally company** leaves the collection unchanged.
+
+**Uploaded document**:
+An original file a shop adds to its **document library**. An uploaded copy of an **issued quotation** is independent of the record in Quotations.
+
 **Viewer**:
 A staff member with read-only access to the saved information across their **Stockbridge workspace**.
 

@@ -35,6 +35,10 @@ export async function requestJson<T>(
         },
   );
 
+  return readJsonResponse<T>(response);
+}
+
+export async function readJsonResponse<T>(response: Response): Promise<T> {
   if (response.status === 401 && response.headers.get('X-Stockbridge-Sign-In') === 'required')
     window.location.replace('/');
   const result: unknown = await response.json();

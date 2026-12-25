@@ -29,6 +29,7 @@ import {
   type MarketplaceData,
 } from './storage/marketplace-records.js';
 import { createSchema, CURRENT_SCHEMA_VERSION, schemaVersion } from './storage/schema.js';
+import { restoreDocuments, validateDocuments } from './storage/document-schema.js';
 import { verifyStockCoverage } from './storage/stock-coverage.js';
 import {
   readInventoryReservations,
@@ -96,6 +97,7 @@ function readCheckedSnapshot(database: DatabaseSync, mode: WorkspaceMode): Snaps
   if (version >= 14) verifyBillingOrders(database);
   if (version >= 19) readInventoryReservations(database);
   if (version >= 23) verifyReservationInputs(database);
+  if (version >= 29) validateDocuments(database);
   if (snapshot.mode !== mode)
     throw new Error('The backup and destination must use the same live or demo workspace mode.');
   return snapshot;
@@ -501,6 +503,7 @@ function writeStage(
           for (const row of source.prepare(`SELECT ${columns.join(',')} FROM ${table}`).iterate())
             insert.run(...columns.map((column) => row[column]));
         }
+        if (backup.schemaVersion >= 29) restoreDocuments(source, database);
       } finally {
         source.close();
       }
@@ -610,6 +613,8 @@ export async function restorePilotBackup(options: {
         options.mode !== 'live' ||
         source.preview.schemaVersion !== CURRENT_SCHEMA_VERSION ||
         current.companies.length ||
+        (schemaVersion(database) >= 29 &&
+          database.prepare('SELECT 1 FROM documents LIMIT 1').get()) ||
         currentMarketplace.accounts.length ||
         currentMarketplace.changes.length ||
         !source.snapshot.companies.length
@@ -627,6 +632,7 @@ export async function restorePilotBackup(options: {
       const staged = new DatabaseSync(stage);
       try {
         staged.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+        staged.exec('DELETE FROM documents WHERE expires_at IS NOT NULL');
         snapshot.settings = {
           ...source.snapshot.settings,
           backupFolder: current.settings.backupFolder,

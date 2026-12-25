@@ -305,6 +305,16 @@ The user rejected invite-only enrollment on 2026-11-08. Anyone who receives the 
 
 The customer installs Stockbridge, opens its local dashboard, enters credentials for an eligible seller-owned Flipkart application, configures Tally, verifies company/location/pack mappings and begins reviewed synchronization when those remaining workflows are delivered. Required marketplace authorization and stock verification remain part of setup; the provider does not manually enroll or approve each customer. Bind the imported seller identity to the local credentials without an extra Stockbridge signup workflow. A shared installer must contain no HingadTyre credentials, mappings or live database.
 
+## Documents
+
+Place **Documents** immediately after **Order matching** and before **Quotations**. Each shop has one document library across all its Tally companies and seller accounts. It remains available when Tally is offline. Everyone with access to the workspace, including Viewers, can browse folders, search, preview and download every uploaded document. Keep the library private to that workspace. Issuing a quotation leaves its PDF in Quotations.
+
+Support multiple uploads, folders, and **Large icons** and **Details** views. Show file name, upload date, type and size, with the newest uploads first. Preview PDFs, images, plain text and CSV in Stockbridge. Provide simple read-only previews of Word text (.docx) and Excel sheets (.xlsx). Keep original files available for download, including older Word and Excel formats and PowerPoint. Keep document contents within the workspace and the user's browser during preview.
+
+The owner creates folders and subfolders, uploads files, and can rename, move or delete entries. Viewers have read-only access. Search file and folder names across the library and show the enclosing path in results. Preserve both uploads when names collide in one folder by adding a number before the extension. Reject conflicting rename and move requests. Confirm permanent deletion of files and empty folders. A stale action cannot change an entry that someone else has already changed.
+
+Show storage used against **500 MB per shop**. A single file may use all remaining space. Apply no additional per-file limit. Count uploaded originals across all folders and reserve capacity while uploads are in progress. Completed files become visible together with their data. Clearly identify partial previews and offer the original download even when preview is unavailable. Include files and their organization in workspace backup and recovery. Keep transfers and previews independent of inventory checks and automatic publication.
+
 ## Quotation PDFs
 
 Use an orange and charcoal print template on white A4 pages. Give the seller’s logo its own space in the letterhead, keep its proportions, and align monetary amounts with their column headings. Repeat the item headings on continuation pages. New previews use the current template, while reopening an issued quotation retrieves its saved PDF.

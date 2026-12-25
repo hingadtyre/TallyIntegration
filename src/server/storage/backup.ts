@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { validateDocuments } from './document-schema.js';
 
 export function backupDigest(file: string): string {
   const hash = createHash('sha256');
@@ -50,6 +51,8 @@ export function backupDatabase(database: DatabaseSync, target: string): void {
     ) {
       throw new Error('Backup verification failed. The active database was not replaced.');
     }
+    if (Number(copy.prepare('PRAGMA user_version').get()?.user_version) >= 29)
+      validateDocuments(copy);
   } finally {
     copy.close();
   }

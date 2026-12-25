@@ -326,6 +326,19 @@ In **Order matching**, **Refresh tracked orders** shows the last complete compar
 
 Tally must be open with the relevant company loaded for fresh stock. Turning off the PC, sleeping it, signing out, closing Tally or stopping Stockbridge interrupts some or all of these checks. A restart of Windows does not automatically start this pilot; follow the daily startup steps below.
 
+## Use Documents
+
+Open **Documents** after **Order matching**. Everyone with access to this shop, including every Viewer, can read and download every file. Upload only material you intend to share with the whole shop. The library stays the same when you switch Tally companies and works when Tally is offline.
+
+1. As the owner, choose **New folder** or open an existing folder. Choose **Upload files** to select one or more files, or drag files into Documents. Keep the page open until the upload finishes. Uploading the same name twice keeps both files, for example **Invoice.pdf** and **Invoice (2).pdf**.
+2. Use **Large icons** or **Details**. Sort by name, date, size or type. Search by file or folder name across the whole shop. Choose the path beneath a result to visit its folder.
+3. Select a file name to preview it or use **Download** for the original. For example, a Word preview shows text and an Excel preview lets you switch sheets. Open the downloaded file in its own application for original formatting, formulas or content beyond the preview.
+4. Owners can rename or move files and folders. On a narrow screen, tap **More** (three dots) beside an item to see its full name and choose **Rename**, **Move** or **Delete**. Download stays beside the file. A file keeps its extension. To remove a file or an empty folder, check its name and location and choose **Delete permanently**. There is no undo. Move or remove the contents before deleting a folder.
+
+**File types.** Preview PDF, JPG, JPEG, PNG, GIF, WebP, TXT, CSV, TSV, DOCX and XLSX. You can also store and download DOC, XLS, PPT, PPTX, RTF, ODT, ODS and ODP files. Large, protected or unsupported content may show a partial preview or a download option. Stockbridge reads previews in your browser. An issued quotation stays in Quotations unless you separately add a copy here.
+
+**Storage.** All folders share 500 MB. One upload can use all remaining space. Uploads in progress reserve space until completion, cancellation or expiry. Restart an interrupted upload from the original file. Deleting a file frees its allowance. Workspace backups include the library and may still contain previously deleted files. Keep backups private and allow enough disk space for each copy. Restoring an older backup returns the library to its contents at that time.
+
 ## Prepare a quotation
 
 Save edits to your business details before leaving the screen. If the Indian calendar day changes after preview, return to the editor, check the validity date and preview again before issuing. Previously issued PDFs keep their original date and contents.

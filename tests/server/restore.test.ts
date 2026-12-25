@@ -37,7 +37,7 @@ import { readMarketplace, writeMarketplace } from '../../src/server/storage/mark
 import { marketplaceData } from '../support/marketplace-fixture.js';
 import { queryFile } from '../support/server-fixture.js';
 
-function fixture(t: TestContext, mode: 'live' | 'demo' = 'live') {
+async function fixture(t: TestContext, mode: 'live' | 'demo' = 'live') {
   const directory = mkdtempSync(join(tmpdir(), 'stockbridge-restore-'));
   t.after(() => {
     const target = resolve(directory);
@@ -66,7 +66,7 @@ function fixture(t: TestContext, mode: 'live' | 'demo' = 'live') {
     source.update((state) => Object.assign(state, sample));
     service.edit('demo-a', 'listing-1', 1);
     saved = service.snapshot();
-    backupFile = service.backup().path;
+    backupFile = (await service.backup()).path;
   } finally {
     service.stop();
     source.close();
@@ -96,7 +96,7 @@ function fixture(t: TestContext, mode: 'live' | 'demo' = 'live') {
   return { directory, dataDirectory, destination, backupFile, saved, local, mode };
 }
 
-function restoreOptions(f: ReturnType<typeof fixture>) {
+function restoreOptions(f: Awaited<ReturnType<typeof fixture>>) {
   return {
     backupFile: f.backupFile,
     dataDirectory: f.dataDirectory,
@@ -107,7 +107,7 @@ function restoreOptions(f: ReturnType<typeof fixture>) {
 }
 
 test('hosted cutover preserves tracked history and original sync choices through one confirmation', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const company = f.saved.companies[0].id;
   customizeBackup(f.backupFile, (db) =>
     db
@@ -144,7 +144,7 @@ function customizeBackup(file: string, edit: (database: DatabaseSync) => void) {
 }
 
 test('restore keeps current matching decisions in configured scopes and restores the other billing rules and links', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const [first, second] = f.saved.companies;
   const accountId = f.saved.accounts[0].id;
   const rule = {
@@ -259,7 +259,7 @@ test('restore keeps current matching decisions in configured scopes and restores
 });
 
 test('schema-four pilot backups restore their mappings with no billing setup', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   customizeBackup(f.backupFile, (db) =>
     db.exec(
       'DROP TABLE reservation_inputs; DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; PRAGMA user_version = 4;',
@@ -275,8 +275,8 @@ test('schema-four pilot backups restore their mappings with no billing setup', a
   );
 });
 
-test('inspection reports date, mode and record counts without changing the backup or destination', (t) => {
-  const f = fixture(t);
+test('inspection reports date, mode and record counts without changing the backup or destination', async (t) => {
+  const f = await fixture(t);
   const before = readFileSync(f.backupFile);
   const manifest = readFileSync(`${f.backupFile}.json`);
   const destination = readFileSync(f.destination);
@@ -307,7 +307,7 @@ test('inspection reports date, mode and record counts without changing the backu
 });
 
 test('offline restore preserves local settings and a verified safety copy while resetting all freshness and automation', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   customizeBackup(f.backupFile, (db) =>
     db
       .prepare(
@@ -353,7 +353,7 @@ test('offline restore preserves local settings and a verified safety copy while 
 });
 
 test('offline restore keeps a calculated proposal for review and clears the instruction to resume', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   customizeBackup(f.backupFile, (db) => {
     db.exec('UPDATE listings SET paused = 1');
     db.exec('UPDATE proposals SET quantity = calculated, edited = 0, resume_on_publish = 1');
@@ -369,7 +369,7 @@ test('offline restore keeps a calculated proposal for review and clears the inst
 });
 
 test('confirmation and the inspected digest are required before any replacement', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const options = restoreOptions(f);
   const original = readFileSync(f.destination);
   await assert.rejects(
@@ -387,7 +387,7 @@ test('confirmation and the inspected digest are required before any replacement'
 });
 
 test('a running workspace refuses restore before its database is touched', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const original = readFileSync(f.destination);
   const owner = await acquireWorkspaceOwnership(f.dataDirectory, 'live');
   try {
@@ -407,7 +407,7 @@ test('invalid, incompatible and mismatched backup files are rejected without rep
     'broken-relationship',
   ] as const) {
     await t.test(invalid, async (nested) => {
-      const f = fixture(nested);
+      const f = await fixture(nested);
       const options = restoreOptions(f);
       const original = readFileSync(f.destination);
       if (invalid === 'missing-manifest') rmSync(`${f.backupFile}.json`);
@@ -428,8 +428,8 @@ test('invalid, incompatible and mismatched backup files are rejected without rep
   }
 });
 
-test('working SQLite files and WAL-mode sources are not accepted as completed backups', (t) => {
-  const f = fixture(t);
+test('working SQLite files and WAL-mode sources are not accepted as completed backups', async (t) => {
+  const f = await fixture(t);
   writeFileSync(`${f.backupFile}-wal`, 'working data');
   assert.throws(() => inspectPilotBackup(f.backupFile, 'live'), /working files/);
   rmSync(`${f.backupFile}-wal`);
@@ -440,7 +440,7 @@ test('working SQLite files and WAL-mode sources are not accepted as completed ba
 });
 
 test('another SQLite reader prevents replacement without losing the current workspace', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const reader = new DatabaseSync(f.destination);
   try {
     reader.exec('PRAGMA journal_mode = WAL; BEGIN;');
@@ -454,7 +454,7 @@ test('another SQLite reader prevents replacement without losing the current work
 });
 
 test('a staging failure retains the original database and its verified safety copy', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   customizeBackup(f.backupFile, (database) =>
     database.prepare('UPDATE stock_items SET version = ?').run(Number.MAX_SAFE_INTEGER),
   );
@@ -474,7 +474,7 @@ test('a staging failure retains the original database and its verified safety co
 });
 
 test('older schema-two backup manifests remain eligible and restore into the current schema', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   queryFile(f.backupFile, (database) =>
     database.exec(
       'DROP TABLE reservation_inputs; DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; DROP TABLE listing_pack_settings; DROP TABLE marketplace_changes; DROP TABLE marketplace_listings; DROP TABLE marketplace_accounts; PRAGMA user_version = 2;',
@@ -498,7 +498,7 @@ test('older schema-two backup manifests remain eligible and restore into the cur
 });
 
 test('restoring marketplace data retains seller binding, invalidates observations and never replays unfinished edits', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const saved = marketplaceData(f.saved.accounts[0].id);
   saved.changes = ['pending', 'sending', 'checking', 'uncertain', 'confirmed', 'failed'].map(
     (state, index) => ({
@@ -529,7 +529,7 @@ test('restoring marketplace data retains seller binding, invalidates observation
 });
 
 test('an older backup cannot erase newer seller binding or unfinished update barriers', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const current = marketplaceData(f.local.accounts[0].id);
   current.changes = ['pending', 'sending', 'checking', 'uncertain', 'confirmed', 'failed'].map(
     (state, index) => ({
@@ -593,7 +593,7 @@ test('an older backup cannot erase newer seller binding or unfinished update bar
 });
 
 test('restore keeps a later recovery and never promotes a backup-only prepared request into proof of non-dispatch', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const saved = marketplaceData(f.saved.accounts[0].id);
   const prepared = {
     ...saved.changes[0],
@@ -626,7 +626,7 @@ test('restore keeps a later recovery and never promotes a backup-only prepared r
 });
 
 test('schema-two restore keeps later account identities needed for unfinished updates', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   customizeBackup(f.backupFile, (database) =>
     database.exec(
       'DROP TABLE reservation_inputs; DROP TABLE stock_coverage_orders; DROP TABLE stock_coverage; DROP TABLE billing_links; DROP TABLE billing_rules; DROP TABLE listing_pack_settings; DROP TABLE marketplace_changes; DROP TABLE marketplace_listings; DROP TABLE marketplace_accounts; PRAGMA user_version = 2;',
@@ -666,7 +666,7 @@ test('old editors remain stale after restore and fresh import for existing and n
     await t.test(
       includedInBackup ? 'older listing version' : 'listing added after backup',
       async (nested) => {
-        const f = fixture(nested);
+        const f = await fixture(nested);
         const current = marketplaceData(f.local.accounts[0].id);
         current.changes = [];
         current.listings[0].version = 3;
@@ -745,7 +745,7 @@ test('old editors remain stale after restore and fresh import for existing and n
 });
 
 test('conflicting seller bindings refuse restore and retain the current marketplace records', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const current = marketplaceData(f.local.accounts[0].id, 'current-seller');
   queryFile(f.destination, (database) => writeMarketplace(database, current));
   customizeBackup(f.backupFile, (database) =>
@@ -760,7 +760,7 @@ test('conflicting seller bindings refuse restore and retain the current marketpl
 });
 
 test('a backup with disjoint catalogue ownership cannot attach its listings to an existing account', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const current = marketplaceData(f.local.accounts[0].id);
   current.accounts[0].sellerId = null;
   current.listings[0].sellerId = null;
@@ -781,7 +781,7 @@ test('restore refuses to remove a destination allowance or reopen a consumed sal
     await t.test(
       includedInBackup ? 'consumed allowance' : 'missing destination',
       async (nested) => {
-        const f = fixture(nested, 'demo');
+        const f = await fixture(nested, 'demo');
         const store = new Store(f.destination, 'demo');
         let current;
         try {
@@ -806,7 +806,7 @@ test('restore refuses to remove a destination allowance or reopen a consumed sal
 });
 
 test('restoring an older backup converts a hold to a pause without changing its last observed quantity', async (t) => {
-  const f = fixture(t, 'demo');
+  const f = await fixture(t, 'demo');
   customizeBackup(f.backupFile, (db) => {
     db.exec('PRAGMA user_version = 8');
     db.prepare(
@@ -838,7 +838,7 @@ test('restore preserves existing paused destinations and refuses to discard a ne
     await t.test(
       includedInBackup ? 'existing destination' : 'newer destination',
       async (nested) => {
-        const f = fixture(nested, 'demo');
+        const f = await fixture(nested, 'demo');
         const store = new Store(f.destination, 'demo');
         let current;
         try {
@@ -868,8 +868,8 @@ test('restore preserves existing paused destinations and refuses to discard a ne
   }
 });
 
-test('a backup manifest must match its database schema and marketplace payloads must validate', (t) => {
-  const f = fixture(t);
+test('a backup manifest must match its database schema and marketplace payloads must validate', async (t) => {
+  const f = await fixture(t);
   const manifest = JSON.parse(readFileSync(`${f.backupFile}.json`, 'utf8'));
   writeFileSync(`${f.backupFile}.json`, JSON.stringify({ ...manifest, schemaVersion: 2 }));
   assert.throws(() => inspectPilotBackup(f.backupFile, 'live'), /does not match its manifest/);
@@ -884,7 +884,7 @@ test('a backup manifest must match its database schema and marketplace payloads 
 });
 
 test('restored sample data can be refreshed locally without changing quantities or saved drafts', async (t) => {
-  const f = fixture(t, 'demo');
+  const f = await fixture(t, 'demo');
   const current = new Store(f.destination, 'demo');
   current.update((state) => {
     state.items[0].version = 12;
@@ -923,8 +923,8 @@ test('restored sample data can be refreshed locally without changing quantities 
   }
 });
 
-test('the technician command inspects and restores from another working folder with explicit confirmation', (t) => {
-  const f = fixture(t);
+test('the technician command inspects and restores from another working folder with explicit confirmation', async (t) => {
+  const f = await fixture(t);
   const script = fileURLToPath(new URL('../../../scripts/restore-pilot.mjs', import.meta.url));
   const inspected = spawnSync(
     process.execPath,

@@ -18,6 +18,8 @@ In the shop’s private interactive service shell, run `node scripts/hosted-user
 
 Viewers can browse saved information on every dashboard page, search, filter, and open issued quotations. Stockbridge reserves refresh, edit, publish and connector setup for the owner. To reset a viewer’s password, repeat the viewer command with the same username. It signs out that viewer’s sessions. The owner, other viewers and the designated computer keep their access.
 
+All signed-in users in a shop can browse and download every file in **Documents**. Only the owner can upload, rename, move and delete. Explain this visibility before provisioning staff accounts. Each shop can hold 500 MB of originals across all folders. Check persistent disk headroom for the database, temporary writes and each backup or recovery copy before enabling uploads. Test the hosted path with a large sample file. The dashboard sends uploads in 512 KiB binary chunks and streams downloads, including byte ranges.
+
 ## Shop setup
 
 The same Owner or Viewer can sign in on multiple devices. Signing out ends the session in that browser. All devices use the shop’s designated Tally computer.

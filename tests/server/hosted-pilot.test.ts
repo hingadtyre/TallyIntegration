@@ -123,7 +123,51 @@ test('only the authenticated dashboard and designated connector can reach a host
   const other = { ...headers, cookie: second.cookie!.split(';')[0] };
   assert.equal(JSON.parse((await call('/api/state', viewer)).text).viewer, true);
   assert.equal(JSON.parse((await call('/api/state', headers)).text).viewer, undefined);
+  // Documents belong to the entire shop, even before the first Tally connection.
+  const library = '/api/documents/library';
+  assert.equal((await call(library)).status, 401);
+  assert.deepEqual(JSON.parse((await call(library, viewer)).text).entries, []);
+  const start = await call(
+    '/api/documents/start',
+    headers,
+    JSON.stringify({ parentId: null, name: 'sample.txt', size: 4 }),
+  );
+  assert.equal(start.status, 200);
+  const upload = JSON.parse(start.text);
+  const chunk = '/api/documents/chunk?id=' + upload.id + '&offset=0';
+  const binary = { 'content-type': 'application/octet-stream' };
+  assert.equal((await call(chunk, { ...viewer, ...binary }, 'text')).status, 403);
+  assert.equal(
+    (await call(chunk, { ...headers, ...binary, origin: 'https://different.example' }, 'text'))
+      .status,
+    403,
+  );
+  assert.equal((await call('/api/settings', { ...headers, ...binary }, 'text')).status, 403);
+  assert.equal((await call(chunk, { ...headers, ...binary }, 'text')).status, 200);
+  const fileUrl = '/api/documents/download?id=' + upload.id;
+  assert.equal((await call(fileUrl, viewer)).status, 404);
+  assert.equal((await call('/api/documents/finish', headers, start.text)).status, 200);
+  assert.equal(JSON.parse((await call(library, viewer)).text).entries[0].name, 'sample.txt');
+  assert.equal((await call(fileUrl, viewer)).text, 'text');
+  assert.equal((await call(fileUrl)).status, 401);
+  assert.equal(
+    (await call('/api/documents/delete', viewer, JSON.stringify({ ...upload, version: 0 }))).status,
+    403,
+  );
+  assert.equal((await call(fileUrl, other)).text, 'text');
+  assert.equal(
+    (await call('/api/documents/delete', headers, JSON.stringify({ ...upload, version: 0 })))
+      .status,
+    200,
+  );
+  assert.equal((await call(fileUrl, viewer)).status, 404);
   for (const path of [
+    '/api/documents/start',
+    '/api/documents/finish',
+    '/api/documents/cancel',
+    '/api/documents/folder',
+    '/api/documents/move',
+    '/api/documents/rename',
     '/api/refresh',
     '/api/inventory/reservations',
     '/api/inventory/reservations/open',

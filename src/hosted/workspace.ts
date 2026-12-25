@@ -8,6 +8,7 @@ import { ProtectedFlipkartCredentialStore } from '../server/flipkart-credentials
 import { InputError } from '../server/validation.js';
 import type { InventoryService } from '../server/service.js';
 import { readJsonObject, sendJson } from '../server/http.js';
+import { isDocumentChunk } from '../server/document-http.js';
 import { connectorProtocol } from '../shared/connector.js';
 import { CutoverReview } from './cutover.js';
 import { invalidateTallyObservations } from '../server/settings.js';
@@ -15,6 +16,8 @@ import { signInPage } from './sign-in-page.js';
 
 // These endpoints return saved data. Several read operations accept POST search criteria.
 const viewerGet = new Set([
+  '/api/documents/library',
+  '/api/documents/download',
   '/api/health',
   '/api/hosted',
   '/api/marketplaces',
@@ -141,7 +144,8 @@ export class HostedWorkspace {
       req.method === 'POST' &&
       (req.headers.origin !== this.origin.origin ||
         req.headers['x-stockbridge-request'] !== '1' ||
-        !req.headers['content-type']?.startsWith('application/json'))
+        (!req.headers['content-type']?.startsWith('application/json') &&
+          !isDocumentChunk(req, path)))
     )
       throw new InputError('Use the signed-in dashboard.', 403);
     if (role === 'viewer') {
