@@ -150,7 +150,10 @@ type CheckedStock = {
   verify: () => void;
 };
 type ReviewedOrder = { order: StockCoverageOrder; result: PendingOrderResult };
+const cancelledReturnIssue =
+  'The return was cancelled. This item needs confirmation of the original Tally stock deduction. Stockbridge will check again automatically.';
 type CompanyCheck = {
+  ordersComplete: boolean;
   checkedSetup: () => Promise<{
     coverage: StockSyncCoverage;
     unverifiedItems: Set<string>;
@@ -163,7 +166,6 @@ type CompanyCheck = {
   ) => Promise<{
     items: Record<string, ItemReservations>;
     issue?: string;
-    unmappedUnknownOnly?: number;
   }>;
   reservationItems: () => Set<string>;
   forItem: (id: string, saveForInventory?: boolean) => Promise<CheckedStock>;
@@ -197,6 +199,48 @@ function configuration(store: Store, companyId: string) {
     store.readBilling(),
     companyId,
   );
+}
+
+function matchesBalance(item: StockItem, observed: TallyStockItem | undefined, physical: number) {
+  return observed?.unit === item.unit && observed.physical === physical;
+}
+
+/** A bill check can see a newer balance before Inventory refreshes. Retire the
+ * contradicted observation before a deduction can be saved against it. */
+function invalidateContradictedStock(
+  store: Store,
+  companyId: string,
+  baseline: StockItem[],
+  balances: Map<string, TallyStockItem>,
+) {
+  const conflicts = new Map<string, StockItem>();
+  for (const item of baseline) {
+    if (
+      item.companyId === companyId &&
+      item.observedAt &&
+      item.physical !== null &&
+      !matchesBalance(item, balances.get(item.externalId), item.physical)
+    )
+      conflicts.set(item.id, item);
+  }
+  if (!conflicts.size) return;
+  store.update((state) => {
+    for (const item of state.items) {
+      const prior = conflicts.get(item.id);
+      // A concurrent Inventory refresh may already have replaced this reading.
+      if (
+        !prior ||
+        item.observedAt !== prior.observedAt ||
+        item.physical !== prior.physical ||
+        item.unit !== prior.unit ||
+        item.externalId !== prior.externalId ||
+        item.companyId !== prior.companyId
+      )
+        continue;
+      item.observedAt = null;
+      item.version++;
+    }
+  });
 }
 
 export function rulesForCheck(
@@ -1645,10 +1689,7 @@ export function reconcileOrders(
           order.invoiceLookup === 'failed' ||
           (priorBill.billingDeduction && priorBill.billingDeduction.billId !== proof.billId)
         ) {
-          markClaimConflict(
-            entry,
-            'The return was cancelled. Verify the original Tally stock deduction before increasing stock.',
-          );
+          markClaimConflict(entry, cancelledReturnIssue);
           continue;
         }
       }
@@ -2149,18 +2190,24 @@ export class StockAvailabilityService {
       reviewed.coverage,
       (state) => {
         invalidateReservationDrafts(state, items);
-        for (const item of state.items)
-          if (reviewed.unverifiedItems.has(item.id)) item.observedAt = null;
+        const versions = new Map<string, number>();
+        for (const item of state.items) {
+          if (!items.has(item.id)) continue;
+          if (reviewed.unverifiedItems.has(item.id) && item.observedAt) {
+            item.observedAt = null;
+            item.version++;
+          }
+          versions.set(item.id, item.version);
+        }
         for (const listing of state.listings) {
-          const item = listing.itemId && ctx.items.get(listing.itemId);
+          const version = listing.itemId ? versions.get(listing.itemId) : undefined;
           if (
-            item &&
-            items.has(item.id) &&
+            version !== undefined &&
             listing.verified &&
             !listing.paused &&
             ctx.company.automation
           )
-            listing.syncPendingItemVersion = item.version;
+            listing.syncPendingItemVersion = version;
         }
       },
       describeStockSetup(ctx),
@@ -2270,18 +2317,17 @@ export class StockAvailabilityService {
       saveCalculation(this.store, state, companyId, selected, { sources, refreshStale: true });
     }
     if (check instanceof InputError) throw check;
-    const incomplete = (reason: string) =>
-      'Marketplace order check incomplete. See Activity. ' + reason;
+    const orderResult = check.ordersComplete
+      ? 'Checked marketplace orders for stock reservations.'
+      : 'Marketplace order check incomplete. Check the seller connection.';
     try {
       // Reuse the order scan and any bills already read for its calculated proposals.
-      const { issue, unmappedUnknownOnly } = await check.inventoryBalances(true, hardBlocks);
+      const { issue } = await check.inventoryBalances(true, hardBlocks);
       this.recentScans.set(companyId, { until: Date.now() + 20_000, check: new WeakRef(check) });
-      if (unmappedUnknownOnly)
-        return `Checked marketplace orders for stock reservations. ${unmappedUnknownOnly} unmapped Tally ${unmappedUnknownOnly === 1 ? 'item has' : 'items have'} unknown stock.`;
-      return issue ? incomplete(issue) : undefined;
+      return issue ? `${orderResult} ${issue}` : undefined;
     } catch (error) {
       // The seller order scan succeeded even if Tally could not verify the balances.
-      return incomplete(recordIssue(error).message);
+      return `${orderResult} ${recordIssue(error).message}`;
     }
   }
 
@@ -2684,13 +2730,18 @@ export class StockAvailabilityService {
         versionOfClaims(archivedClaims()) !== claimsVersion
       )
         throw hold(
-          'Stock, orders or billing setup changed during this check. Retry with fresh evidence.',
+          'Stock, orders or billing setup changed during this check. Wait for the refresh to finish, then calculate again.',
         );
       return current;
     };
     const balances = async () => {
       const values = new Map<string, TallyStockItem>();
       if (!demo) {
+        // Inventory may have refreshed during the order scan or the ledger read.
+        // Compare each response with the observation in force when that read began.
+        const baseline = this.store.readStockWithoutActivity();
+        if (baseline.settings.tallyUrl !== ctx.state.settings.tallyUrl)
+          throw hold('The Tally connection changed. Refresh the company and retry.');
         let stock: TallyStockItem[];
         try {
           stock = await tally.readStock(identity, saleDay(to));
@@ -2705,6 +2756,10 @@ export class StockAvailabilityService {
           values.set(item.externalId, item);
         }
         tallyReadAt = nowIso();
+        // Setup retires unverified items when the reviewed configuration commits,
+        // after checking that no external stock update superseded the review.
+        if (mode !== 'setup' && saleDay(to) === saleDay(tallyReadAt))
+          invalidateContradictedStock(this.store, companyId, baseline.items, values);
       }
       return values;
     };
@@ -2833,7 +2888,8 @@ export class StockAvailabilityService {
       verify();
       // This watermark describes a complete order scan. Publication additionally
       // checks the bills and balances below even if every receipt is familiar.
-      if (rules.length === ctx.rules.length && !orderIssues.size) {
+      const ordersComplete = rules.length === ctx.rules.length && !orderIssues.size;
+      if (ordersComplete) {
         coverage.checkedThrough = to;
         if (persistOrders) this.store.saveStockCoverage(coverage);
       }
@@ -3003,7 +3059,7 @@ export class StockAvailabilityService {
           const before = await balances();
           const vouchers = await readVouchers();
           const after = await balances();
-          verify();
+          const latest = verify();
           const orders = reconcileStockBills(vouchers);
           if (
             persistOrders &&
@@ -3024,7 +3080,17 @@ export class StockAvailabilityService {
                 continue;
               const item = ctx.items.get(itemId)!;
               try {
-                checkedPhysical(item, before, after);
+                const physical = checkedPhysical(item, before, after);
+                // A later Inventory poll won the race with the final balance read.
+                // Its stock cannot inherit a deduction proved against a different balance.
+                const current = latest.items.get(itemId);
+                if (
+                  !current ||
+                  current.externalId !== item.externalId ||
+                  current.unit !== item.unit ||
+                  (current.observedAt && current.physical !== physical)
+                )
+                  continue;
               } catch (error) {
                 if (error instanceof InputError) continue;
                 throw error;
@@ -3187,9 +3253,7 @@ export class StockAvailabilityService {
             let checkedAt: string;
             if (issue) {
               if (entries.some((entry) => entry.order.stockCancelledReturn))
-                throw hold(
-                  'The return was cancelled. Verify the original Tally stock deduction before increasing stock.',
-                );
+                throw hold(cancelledReturnIssue);
               if (!saved || saved.unit !== item.unit)
                 throw hold(
                   `Could not verify reservations for ${ctx.state.accounts.find((a) => a.id === accountId)?.name ?? accountId}. ${issue} This item has no successful reservation check for that seller.`,
@@ -3405,8 +3469,7 @@ export class StockAvailabilityService {
           !demo &&
           [before, after].some((values) => {
             if (!values) return false;
-            const value = values.get(item.externalId);
-            return !value || value.unit !== item.unit || value.physical !== physical;
+            return !matchesBalance(item, values.get(item.externalId), physical);
           })
         )
           throw hold(
@@ -3450,6 +3513,7 @@ export class StockAvailabilityService {
         return verify();
       }
       return {
+        ordersComplete,
         checkedSetup: async () => {
           const { before, after } = await (books ??= readBooks());
           const unverifiedItems = new Set<string>();
@@ -3468,11 +3532,14 @@ export class StockAvailabilityService {
             verify: () => {
               const current = verifyStockCheck();
               if (
-                [...current.items.values()].some(
-                  (item) =>
-                    item.companyId === companyId &&
-                    ctx.items.get(item.id)?.version !== item.version,
-                )
+                [...current.items.values()].some((item) => {
+                  if (item.companyId !== companyId) return false;
+                  const original = ctx.items.get(item.id);
+                  return (
+                    original?.version !== item.version ||
+                    (unverifiedItems.has(item.id) && original.observedAt !== item.observedAt)
+                  );
+                })
               )
                 throw hold(
                   'Tally stock changed during the setup review. Retry with the current balance.',
@@ -3573,11 +3640,11 @@ export class StockAvailabilityService {
           for (const item of ctx.items.values()) {
             if (item.companyId !== companyId) continue;
             try {
+              const physical = checkedPhysical(item, before, after);
               if (current.items.get(item.id)?.version !== item.version)
                 throw hold(
                   'Tally stock changed during this check. Retry with the current balance.',
                 );
-              const physical = checkedPhysical(item, before, after);
               items[item.id] = observation(item, physical, byItem.get(item.id) ?? [], updates);
               const fallback = fallbackReason(items[item.id]);
               if (fallback) issues[item.id] = fallback;
@@ -3600,42 +3667,26 @@ export class StockAvailabilityService {
           requireCurrentCutoff();
           const affected = Object.keys(issues);
           const incomplete = Boolean(orderIssues.size || ledgerIssues.size || tallyIssue);
-          let unmappedUnknownOnly = false;
+          // Keep successful fallback calculations out of the count of blocked items.
+          // The order scan and the Tally checks are independent.
+          const usable = (id: string) =>
+            !issues[id] || (items[id]?.sources && issues[id] !== keepBackUnitIssue);
+          const blocked = affected.filter((id) => !usable(id));
+          const saved = affected.length - blocked.length;
+          const mapped = new Set(current.state.listings.map((row) => row.itemId));
+          const unknown = (id: string) =>
+            !mapped.has(id) && current.items.get(id)?.physical === null;
           if (displayScope && saveForInventory) {
             saveInputs(updates);
-            const verified = Object.fromEntries(
-              Object.entries(items).filter(
-                ([id, value]) => !issues[id] || (value.sources && issues[id] !== keepBackUnitIssue),
-              ),
-            );
-            const mapped = new Set(current.state.listings.map((row) => row.itemId));
-            const saved = Object.values(verified).filter((row) => row.sources).length;
-            const unmappedUnknown = affected.filter(
-              (id) => !mapped.has(id) && current.items.get(id)?.physical === null,
-            ).length;
-            // These balances still fail the whole-company check. Only distinguish
-            // them in Refresh when no other source, order or item change is involved.
-            unmappedUnknownOnly =
-              !incomplete &&
-              affected.length > 0 &&
-              unmappedUnknown === affected.length &&
-              affected.every((id) => {
-                const item = ctx.items.get(id);
-                return (
-                  item?.physical === null &&
-                  current.items.get(id)?.version === item.version &&
-                  item.keepBackPreviousUnit === undefined &&
-                  !byItem.has(id)
-                );
-              });
+            const verified = Object.fromEntries(Object.entries(items).filter(([id]) => usable(id)));
             this.store.saveInventoryReservationCheck(companyId, to, verified, issues, {
               scope: displayScope,
               blockers,
               summary: {
                 verified: Object.keys(verified).length - saved,
                 saved,
-                mappedIssues: affected.filter((id) => mapped.has(id)).length,
-                unmappedUnknown,
+                mappedIssues: blocked.filter((id) => mapped.has(id)).length,
+                unmappedUnknown: blocked.filter(unknown).length,
               },
               complete: true,
               incomplete,
@@ -3643,19 +3694,38 @@ export class StockAvailabilityService {
           }
           if (hardBlocks && !orderIssues.size && !ledgerIssues.size && !tallyIssue)
             for (const id of Object.keys(blockers)) hardBlocks.set(id, issues[id]);
-          if (unmappedUnknownOnly) return { items, unmappedUnknownOnly: affected.length };
-          if (!affected.length) {
-            return incomplete
-              ? {
-                  items,
-                  issue:
-                    'The company check was incomplete. Items with sufficient stock inputs were calculated.',
-                }
-              : { items };
+          if (!affected.length && !incomplete) return { items };
+          const notes: string[] = [];
+          if (tallyIssue) notes.push('Tally stock unavailable.');
+          if (ledgerIssues.size) notes.push('Tally bill checks incomplete.');
+          if (saved)
+            notes.push(
+              `Using saved stock inputs for ${saved} stock ${saved === 1 ? 'item' : 'items'}.`,
+            );
+          const waiting = blocked.filter((id) => {
+            const item = ctx.items.get(id);
+            return (
+              !unknown(id) ||
+              !item ||
+              current.items.get(id)?.version !== item.version ||
+              item.keepBackPreviousUnit !== undefined ||
+              byItem.has(id)
+            );
+          });
+          const missing = blocked.length - waiting.length;
+          if (missing)
+            notes.push(
+              `${missing} unmapped Tally ${missing === 1 ? 'item has' : 'items have'} unknown stock.`,
+            );
+          if (waiting.length) {
+            const first = waiting.find((id) => mapped.has(id)) ?? waiting[0];
+            notes.push(
+              `Could not verify reservations for ${waiting.length} stock ${waiting.length === 1 ? 'item' : 'items'}. ${issues[first]}`,
+            );
           }
           return {
             items,
-            issue: `Could not verify reservations for ${affected.length} stock ${affected.length === 1 ? 'item' : 'items'}. ${issues[affected[0]]}`,
+            issue: notes.join(' ') || 'Stock reservations could not be fully checked.',
           };
         },
         billEvidence: async () => {

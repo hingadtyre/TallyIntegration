@@ -420,6 +420,11 @@ test('an unverified stale proposal keeps its old quantity and reason until the b
   assert.equal(waiting.proposals[0].quantity, 5);
   assert.equal(waiting.proposals[0].stale, true);
   assert.match(waiting.listings[0].proposalIssue!, /Verify the mapping and pack size/);
+  assert.match(waiting.proposals[0].reviewProblem!, /Verify the mapping and pack size/);
+  assert.match(
+    f.service.review('demo-a', ['listing-1']).rows[0].problem!,
+    /Verify the mapping and pack size/,
+  );
   f.store.update((state) => {
     const otherItem = state.items.find((item) => item.id === 'item-b')!;
     otherItem.physical = 0;

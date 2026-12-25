@@ -44,6 +44,9 @@ A seller’s request to prepare stock proposals for unpaused listings from saved
 **Last stock read**:
 The most recent time the **Stockbridge workspace** successfully read stock balances for a particular **Tally company**. A failed attempt leaves this time unchanged.
 
+**Saved Tally balance**:
+The most recent verified quantity and unit for a **stock item**, with the time Tally reported them. This balance remains usable during an outage until a newer reading contradicts it or the stock source changes.
+
 **Customer authorization**:
 A customer's permission for a registered application to access a particular marketplace seller account. This permission is separate from approval to publish a stock change.
 
@@ -176,6 +179,9 @@ An attempt to send a proposed stock quantity to a marketplace. A sent request an
 
 **Order-to-bill match**:
 Evidence that a Flipkart order item was billed through the selected Tally company and sales ledger for its mapped item and units. An approved order can already have a Tally bill while it awaits packing or pickup. A ledger entry identifies a possible sales channel. A matching reference or explicit seller confirmation links a qualifying bill to the whole order item or to one verified shipment of that item.
+
+**Previous bill match**:
+An **order-to-bill match** verified on an earlier check and awaiting confirmation from Tally. The bill number, date and matching method identify what was verified then.
 
 **Unbilled stock reservation**:
 The units of a **Tally stock item** committed to a verified order while its stock deduction is outstanding. Releasing the reservation removes that commitment from shared availability and leaves the recorded Tally balance untouched.

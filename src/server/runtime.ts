@@ -258,7 +258,14 @@ export async function startRuntime(
       diagnostics,
       marketplaces,
       hosted: hosted
-        ? () => ({ needsComputer: !hosted!.bridge.status().active, readOnly: hosted!.readOnly })
+        ? () => {
+            const { active, needsUpdate, online } = hosted!.bridge.status();
+            const connectorStatus = needsUpdate ? 'update-required' : online ? 'online' : 'offline';
+            return {
+              connectorStatus: active ? connectorStatus : undefined,
+              readOnly: hosted!.readOnly,
+            };
+          }
         : undefined,
       createTallyReader: hosted?.bridge.reader,
     });

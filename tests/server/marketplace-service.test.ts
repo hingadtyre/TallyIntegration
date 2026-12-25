@@ -841,6 +841,76 @@ test('Inventory refresh distinguishes unknown unmapped Tally stock from a failed
   assert.equal(s.f.writes.length, 0);
 });
 
+test('an offline Tally PC does not turn successful Flipkart reads into failed order checks', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 14, packSize: 4, tyreFloor: false });
+  const { companyId, id } = s.item;
+  const refresh = () => s.service.refreshInventory(companyId, s.account.id);
+  const before = await refresh();
+  const complete = before.inventoryReservations![companyId].lastSuccessfulAt;
+  assert.ok(complete);
+  s.setTallyOutage('all');
+  recordMappedSale(s);
+  const result = await refresh();
+  const check = result.inventoryReservations![companyId];
+  assert.equal(result.refresh.partial, true);
+  assert.equal(check.lastSuccessfulAt, complete);
+  assert.equal(check.items[id].physical, 14);
+  assert.equal(check.items[id].units, 4);
+  assert.ok(check.usingSaved?.[id]);
+  assert.equal(check.summary?.saved, 1);
+  assert.equal(check.summary?.mappedIssues, 0);
+  assert.equal(check.ordersCheckedThrough, check.attemptedAt);
+  assert.match(result.refresh.message, /Refreshed listings for seller-a/);
+  assert.match(result.refresh.message, /Checked marketplace orders/);
+  assert.doesNotMatch(
+    result.refresh.message,
+    /order check incomplete|Could not verify reservations for/,
+  );
+  assert.equal(s.f.writes.length, 0);
+  s.setOrdersOffline(true);
+  const missed = await refresh();
+  assert.equal(
+    missed.inventoryReservations![companyId].ordersCheckedThrough,
+    check.ordersCheckedThrough,
+  );
+  assert.match(missed.refresh.message, /order check incomplete/);
+  s.setOrdersOffline(false);
+  s.setTallyOutage(null);
+  const recovered = await refresh();
+  assert.equal(recovered.refresh.partial, false, recovered.refresh.message);
+  assert.equal(recovered.inventoryReservations![companyId].items[id].units, 4);
+});
+
+test('Refresh inventory can raise eligible stock and then reduce it for a new order with the Tally PC off', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 16, packSize: 2, tyreFloor: false });
+  const { companyId, id } = s.item;
+  const refresh = () => s.service.refreshInventory(companyId, s.account.id);
+  const baseline = await refresh();
+  const observed = baseline.items.find((item) => item.id === id)!.observedAt;
+  assert.ok(observed);
+  assert.equal(s.remote.locations[0].quantity, 5);
+  s.service.automation(companyId, true);
+  s.setTallyOutage('all');
+  const higher = await refresh();
+  assert.equal(higher.refresh.partial, true);
+  assert.equal(s.remote.locations[0].quantity, 8, higher.refresh.message);
+  recordMappedSale(s);
+  const lower = await refresh();
+  assert.equal(s.remote.locations[0].quantity, 7, lower.refresh.message);
+  const reservation = lower.inventoryReservations![companyId].items[id];
+  assert.equal(reservation.sources?.tallyAt, observed);
+  assert.equal(reservation.units, 2);
+  await refresh();
+  s.setTallyOutage(null);
+  const fresh = await refresh();
+  assert.equal(fresh.refresh.partial, false, fresh.refresh.message);
+  assert.equal(fresh.inventoryReservations![companyId].items[id].units, 2);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [8, 7],
+  );
+});
+
 test('an incomplete Inventory refresh keeps fresh Tally stock, cached listings and guarded updates', async (t) => {
   const s = await mappedInventory(t);
   const { companyId } = s.item;
@@ -1331,16 +1401,10 @@ test('a trial refuses changed stock and uncertain updates; company approval incl
 });
 
 test('a trial rechecks its selected destination when another stock item changes after company preview', async (t) => {
-  const s = await mappedInventory(t, 'manual', { coverage: false });
+  const other = { externalId: 'other', name: 'Another tyre', physical: 0, unit: 'pieces' };
+  const s = await mappedInventory(t, 'manual', { coverage: false, additionalStock: [other] });
   const companyId = s.item.companyId;
-  const secondItem = {
-    ...s.item,
-    id: 'other-item',
-    externalId: 'other',
-    name: 'Another tyre',
-    physical: 0,
-  };
-  s.f.store.update((state) => state.items.push(secondItem));
+  const secondItem = s.service.snapshot().items.find((row) => row.externalId === 'other')!;
   const second = s.service.snapshot().listings.find((l) => l.location === 'warehouse-b')!;
   s.service.mapping({
     itemId: secondItem.id,
@@ -1355,11 +1419,8 @@ test('a trial rechecks its selected destination when another stock item changes 
   await s.enableCoverage();
   const preview = await s.service.automationReviews.preview(companyId);
   assert.equal(preview.rows.filter((r) => r.status === 'ready').length, 2);
-  s.f.store.update((state) => {
-    const item = state.items.find((i) => i.id === secondItem.id)!;
-    item.physical = 4;
-    item.version++;
-  });
+  other.physical = 4;
+  await s.service.refresh(companyId);
   const trial = await s.service.automationReviews.trial(companyId, preview.id, s.listing.id);
   assert.equal(trial.status, 'confirmed', trial.message);
   assert.deepEqual(

@@ -13,6 +13,7 @@ import {
   type MarketplaceOrderLookup,
   type TrackedBillHistory,
 } from '../shared/billing-contracts.js';
+import { ConnectorUnavailableError } from '../shared/connector.js';
 import {
   isBillEligible,
   isVerifiedReturn,
@@ -84,6 +85,9 @@ export interface ExpandedBillEvidence {
 
 const changed = () =>
   new InputError('This order check changed or expired. Refresh tracked orders.', 409);
+
+export const billingConnectorIssue =
+  'The Tally connector was unavailable. Check the shop PC in Connections and retry when it reconnects.';
 
 /** Billing observations are journalled separately from orders used to reserve inventory. */
 export class TrackedBillingService {
@@ -319,6 +323,7 @@ export class TrackedBillingService {
     const reads: GroupRead[] = [];
     const vouchers = new Map<string, TallySalesBill[]>();
     const byLedger = new Map<string, TallySalesBill[]>();
+    let ordersReadAt: string | undefined;
     let billingIssue: string | undefined;
     const unreadableLedgers = new Set<string>();
     const demo = ctx.state.mode === 'demo';
@@ -461,6 +466,8 @@ export class TrackedBillingService {
           }
         }
       }
+      // A retry limited to a competing seller must not advance this seller's search time.
+      if (rule.accountId === accountId && groups.length) ordersReadAt = new Date().toISOString();
       let bills = byLedger.get(rule.ledgerId);
       if (!bills) {
         try {
@@ -470,9 +477,11 @@ export class TrackedBillingService {
             (await (batch
               ? batch.readSalesBills(tally, ctx.state.settings.tallyUrl, ...args)
               : tally.readSalesBills(...args)));
-        } catch {
-          billingIssue =
-            'Could not read the Tally sales bills for this check. Verify the company and ledger, then refresh.';
+        } catch (error) {
+          if (error instanceof ConnectorUnavailableError) billingIssue = billingConnectorIssue;
+          else
+            billingIssue ??=
+              'Could not read the Tally sales bills for this check. Check the company in Tally and refresh tracked orders.';
           if (inspection && !inspection.previewRule) throw new InputError(billingIssue, 502);
           unreadableLedgers.add(rule.ledgerId);
           bills = [];
@@ -710,6 +719,10 @@ export class TrackedBillingService {
     if (!inspection) {
       await this.availability?.verifyTrackedDeductions(accountId, checked);
       verify();
+      check.lastOrdersAt =
+        ordersReadAt && checks.every((row) => row.count !== null)
+          ? ordersReadAt
+          : this.store.readTrackedBillCheck(companyId, accountId, signature)?.lastOrdersAt;
       if (check.complete) {
         check.lastCompleteAt = new Date().toISOString();
         this.store.saveLastBillingCheck(companyId, accountId, signature, check.lastCompleteAt);

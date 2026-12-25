@@ -41,6 +41,50 @@ function setup(t: TestContext) {
   return { store, fixture, companyId, id, other, coverage, scope, balance };
 }
 
+test('an item check retains the company order cutoff without implying a full reservation check', (t) => {
+  const { store, fixture, companyId, id, coverage, scope, balance } = setup(t);
+  assert.equal(store.readInventoryReservations()[companyId], undefined);
+  store.saveInventoryReservationCheck(
+    companyId,
+    first,
+    { [id]: balance },
+    {},
+    { scope, complete: true },
+  );
+
+  const changed = { ...coverage, from: '2026-11-15T18:30:00.000Z' };
+  store.saveStockCoverage(changed);
+  assert.equal(store.readInventoryReservations()[companyId], undefined);
+  store.saveStockCoverage({ ...changed, checkedThrough: second });
+  const item = { ...balance, checkedAt: second };
+  store.saveInventoryReservationCheck(
+    companyId,
+    second,
+    { [id]: item },
+    {},
+    { scope: store.readInventoryReservationScope(companyId)! },
+  );
+  const reopened = fixture.open();
+  assert.equal(reopened.readInventoryReservations([])[companyId], undefined);
+  assert.deepEqual(reopened.readInventoryReservations([id])[companyId], {
+    items: { [id]: item },
+    issues: {},
+    ordersCheckedThrough: second,
+  });
+  reopened.saveInventoryReservationCheck(
+    companyId,
+    third,
+    {},
+    {},
+    { scope: reopened.readInventoryReservationScope(companyId)!, complete: true, incomplete: true },
+  );
+  const partial = reopened.readInventoryReservations()[companyId];
+  assert.equal(partial.ordersCheckedThrough, second);
+  assert.equal(partial.attemptedAt, third);
+  assert.equal(partial.lastSuccessfulAt, undefined);
+  assert.equal(partial.latestWholeCheckFailed, true);
+});
+
 test('order details stay with their verified balance and blockers follow the latest attempt across restart', (t) => {
   const { store, fixture, companyId, id, other, scope, balance } = setup(t);
   store.saveInventoryReservationCheck(

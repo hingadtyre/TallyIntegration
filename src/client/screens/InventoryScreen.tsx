@@ -19,7 +19,7 @@ import {
 } from '../selectors.js';
 import { CheckResult, Icon, Stat } from '../components.js';
 import { MarketplaceLogo, SellerAccountPicker } from '../MarketplaceSeller.js';
-import { formatCompanyStockIssue } from '../format.js';
+import { formatCompanyStockIssue, tallyStockCheck } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
 import { ItemRows } from './InventoryTable.js';
 import { HistoryDialog, RemoveMappingDialog, ReviewDialog } from './InventoryDialogs.js';
@@ -170,8 +170,16 @@ export function InventoryScreen({
           if (row.status === 'blocked' || row.status === 'skipped-paused') return [row];
           const draft = proposals.get(row.listingId);
           if (!draft) return [];
-          if (draft.reviewProblem)
-            return [{ listingId: row.listingId, status: 'blocked', reason: draft.reviewProblem }];
+          if (draft.reviewProblem || draft.stale)
+            return [
+              {
+                listingId: row.listingId,
+                status: 'blocked',
+                reason:
+                  draft.reviewProblem ??
+                  'The saved draft is out of date. Calculate again to review the latest stock.',
+              },
+            ];
           return [row];
         })
       : null;
@@ -201,7 +209,15 @@ export function InventoryScreen({
         ? undefined
         : openingCheck.error;
     const issue = reservationIssue(reservations, itemId) || openingError;
-    if (reservations?.usingSaved?.[itemId] && !openingError) return issue;
+    if (reservations?.usingSaved?.[itemId] && !openingError) {
+      if (
+        observation?.sources?.tallyIssue &&
+        observation.calculatedAt &&
+        observation.calculatedAt === reservations.ordersCheckedThrough
+      )
+        return 'Flipkart orders checked. Using saved Tally stock.';
+      return issue;
+    }
     if (issue) return 'Last reservation check failed. ' + issue;
     if (company?.stockIssue) return formatCompanyStockIssue(company) + '.';
     if (!company?.stockTrackingFrom) return 'Confirm starting stock in Order matching.';
@@ -211,6 +227,7 @@ export function InventoryScreen({
   const refreshButton = useRef<HTMLButtonElement>(null);
   async function refreshInventory() {
     if (busy || refreshFeedback?.pending) return;
+    setLastCalculation(null);
     const scope = [company?.name, account?.name].filter(Boolean).join(' / ');
     await workspace.refreshInventory(
       companyId,
@@ -325,7 +342,11 @@ export function InventoryScreen({
   }
   const reviewIds = scope.filter((id) => reviewDraftIds.has(id) && !blockedIds.has(id));
   const scopedProposalCount = reviewIds.length;
-  const draftCount = companyListings.filter((listing) => reviewDraftIds.has(listing.id)).length;
+  const savedDrafts = companyListings.filter((listing) => reviewDraftIds.has(listing.id));
+  const blockedDrafts = savedDrafts.filter(({ id }) => {
+    const draft = proposals.get(id);
+    return blockedIds.has(id) || draft?.stale || draft?.reviewProblem;
+  }).length;
   const brandOptions = [
     ...new Set(companyItems.map((item) => item.brand).filter((value) => value.trim().length > 0)),
   ].sort();
@@ -476,12 +497,7 @@ export function InventoryScreen({
                     indicator="Read"
                     action="Last read"
                     at={company?.lastSuccess}
-                    failureLabel={
-                      company?.missedByConnector ? 'Connector unavailable at last check' : undefined
-                    }
-                    failed={
-                      company?.stockIssue === 'read-failed' || company?.stockIssue === 'unloaded'
-                    }
+                    {...tallyStockCheck(state, company)}
                   />
                 </dd>
               </div>
@@ -541,15 +557,11 @@ export function InventoryScreen({
       {refreshFeedback?.progress && <p role="status">{refreshFeedback.progress}</p>}
       {refreshFeedback?.result && (
         <div
-          className={refreshFeedback.result.ok ? 'message success' : 'message error'}
-          role={refreshFeedback.result.ok ? 'status' : 'alert'}
+          className={'message ' + refreshFeedback.result.kind}
+          role={refreshFeedback.result.kind === 'success' ? 'status' : 'alert'}
         >
-          <Icon name={refreshFeedback.result.ok ? 'check' : 'info'} />
-          <span>
-            {refreshFeedback.result.ok
-              ? refreshFeedback.result.value
-              : refreshFeedback.result.error}
-          </span>
+          <Icon name={refreshFeedback.result.kind === 'success' ? 'check' : 'info'} />
+          <span>{refreshFeedback.result.message}</span>
           {!refreshFeedback.pending && !refreshFeedback.progress && (
             <button
               type="button"
@@ -648,8 +660,12 @@ export function InventoryScreen({
           onSelect={() => setView('drafts')}
           disabled={dirtyListings.length > 0}
           label="Saved proposals"
-          value={draftCount}
-          detail="Awaiting review"
+          value={savedDrafts.length}
+          detail={
+            blockedDrafts
+              ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
+              : 'Awaiting review'
+          }
         />
       </div>
       <section className="inventory-panel" aria-label="Inventory table">

@@ -2325,6 +2325,7 @@ test('first inventory discovery keeps its partial result and can retry for the d
   fireEvent.click(await screen.findByRole('button', { name: 'Refresh inventory' }));
   const alert = await screen.findByRole('alert');
   assert.ok(within(alert).getByText('Tally discovered the company. Listings need attention.'));
+  assert.ok(alert.classList.contains('warning'));
   assert.equal(screen.queryByRole('button', { name: 'Retry refresh' }), null);
   fireEvent.click(screen.getByRole('button', { name: 'Refresh inventory' }));
   await screen.findByText('Stock and listings refreshed.');
@@ -2479,6 +2480,7 @@ test('background Flipkart work leaves Tally discovery usable and reports a later
     screen.getByRole('alert').textContent!,
     /Stock read completed. Seller catalogue unavailable/,
   );
+  assert.ok(screen.getByRole('alert').classList.contains('warning'));
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss refresh result' }));
   assert.equal(screen.queryByRole('alert'), null);
 });
@@ -2958,6 +2960,22 @@ test('Calculate skips paused drafts, bulk Resume sync uses selected pauses, and 
   );
 });
 
+test('a background stock change removes a stale draft from the ready count', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await using workspace = await openStockInventory(t, [3]);
+  fireEvent.click(await screen.findByRole('button', { name: 'Calculate' }));
+  await screen.findByText('1 draft ready');
+  workspace.store.update((state) => {
+    state.items[0].physical = 8;
+    state.items[0].version++;
+  });
+  await act(async () => t.mock.timers.tick(15_000));
+  await screen.findByText('0 drafts ready · 1 listing needs attention');
+  assert.ok(screen.getByText(/The saved draft is out of date/));
+  assert.ok(screen.getByRole('button', { name: /Show saved proposals, 1\. 1 blocked/ }));
+  assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: /Review changes/ }).disabled);
+});
+
 test('Calculate groups blocked listings by reason and keeps their saved drafts out of Review', async (t) => {
   await using workspace = await openStockInventory(t, [3, 3, 3, 3, 3]);
   const { listings, store } = workspace;
@@ -2974,6 +2992,7 @@ test('Calculate groups blocked listings by reason and keeps their saved drafts o
   const results = within(await screen.findByRole('region', { name: 'Calculation results' }));
   const setOfReason = 'Verify the mapping and pack size first.';
   assert.ok(results.getByText('0 drafts ready · 5 listings need attention'));
+  assert.ok(screen.getByRole('button', { name: /Show saved proposals, 5\. 5 blocked/ }));
   assert.ok(results.getByText(startTrackingMessage));
   assert.ok(results.getByText(setOfReason));
   for (const listing of listings) assert.ok(!results.queryByText(new RegExp(listing.sku)));

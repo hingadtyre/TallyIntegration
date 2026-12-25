@@ -238,6 +238,115 @@ test('legacy voucher IDs in cached search text do not affect totals or displace 
   assert.equal(f.read({ search: 'hidden-123' }).total, 0);
 });
 
+test('a compatible pre-upgrade offline bill returns to Billed without promoting competing or changed orders', (t) => {
+  const f = setup(t);
+  const offline = { ...check, complete: false, billingIssue: 'PC unavailable' };
+  const prior: TrackedBillOrder = {
+    ...item('old'),
+    status: 'review',
+    reason: offline.billingIssue,
+    canFindBill: false,
+    billCheckIncomplete: true,
+    previousBills: [
+      { number: 'TALLY-7', date: '2026-11-30', method: 'automatic', verifiedAt: checkedAt },
+    ],
+  };
+  f.save({ check: offline, orders: [prior], billed: [] });
+  const refresh = (context: string | null, failed = false) => {
+    const order = { ...prior };
+    delete order.previousBills;
+    f.save({
+      check: failed
+        ? { ...offline, groups: [{ group: 'standard', count: null, error: 'seller unavailable' }] }
+        : offline,
+      orders: [{ ...order, billMatchContext: context }],
+      billed: [],
+    });
+    return f.read({ filter: 'billed', search: 'TALLY-7' });
+  };
+  const legacy = refresh('original');
+  assert.equal(legacy.orders[0]?.previouslyMatched, true);
+  assert.deepEqual(legacy.billed, []);
+  assert.equal(refresh('original', true).total, 0);
+  assert.equal(refresh(null).total, 0);
+  assert.equal(refresh('changed').total, 0);
+  assert.equal(refresh('changed').total, 0);
+  assert.equal(f.read({ filter: 'waiting', search: 'TALLY-7' }).total, 1);
+});
+
+test('pre-upgrade matches allow delivery progress but require the same invoices and shipment lifecycle', (t) => {
+  const f = setup(t);
+  const offline = { ...check, complete: false, billingIssue: 'PC unavailable' };
+  const prior = (id: string): TrackedBillOrder => ({
+    ...item(id),
+    status: 'review',
+    reason: offline.billingIssue,
+    canFindBill: false,
+    billCheckIncomplete: true,
+    marketplaceStatus: 'PACKED',
+    invoiceNumber: 'INV-1',
+    previousBills: [{ number: 'SALE-' + id, date: '2026-11-30', method: 'automatic' }],
+  });
+  const split = (id: string): TrackedBillOrder => ({
+    ...prior(id),
+    invoiceNumber: undefined,
+    quantity: 2,
+    shipments: ['A', 'B'].map((shipmentId) => ({
+      shipmentId,
+      quantity: 1,
+      invoiceNumber: 'INV-' + shipmentId,
+      marketplaceStatus: 'PACKED',
+      bill: null,
+    })),
+    previousBills: ['A', 'B'].map((shipmentId) => ({
+      shipmentId,
+      number: 'SALE-' + id + shipmentId,
+      date: '2026-11-30',
+      method: 'automatic',
+    })),
+  });
+  const orders = [
+    prior('changed'),
+    prior('missing'),
+    prior('returned'),
+    split('cancelled'),
+    split('return-requested'),
+    split('shipped'),
+  ];
+  f.save({ check: offline, orders, billed: [] });
+  for (const order of orders) {
+    delete order.previousBills;
+    order.billMatchContext = 'current';
+    if (order.shipments) {
+      order.marketplaceStatus = undefined;
+      order.shipments[1].marketplaceStatus =
+        order.orderItemId === 'cancelled'
+          ? 'CANCELLED'
+          : order.orderItemId === 'return-requested'
+            ? 'RETURN_REQUESTED'
+            : 'SHIPPED';
+    }
+  }
+  orders[0].invoiceNumber = 'INV-2';
+  delete orders[1].invoiceNumber;
+  orders[2].marketplaceStatus = 'DELIVERED';
+  orders[2].marketplaceReturnReported = true;
+  f.save({ check: offline, orders, billed: [] });
+  const billed = f.read({ filter: 'billed', search: 'SALE-' });
+  assert.deepEqual(
+    billed.orders.map((row) => row.orderItemId),
+    ['shipped'],
+  );
+  assert.equal(billed.orders[0].previouslyMatched, true);
+  assert.deepEqual(billed.billed, []);
+  const waiting = f.read({ filter: 'waiting', search: 'SALE-' });
+  assert.equal(waiting.total, 5);
+  assert.equal(
+    waiting.orders.find((row) => row.orderItemId === 'cancelled')?.previousBills?.length,
+    2,
+  );
+});
+
 test('an unseen split keeps only past bill details until the sale identity or setup changes', (t) => {
   const f = setup(t);
   const order = { ...item('split'), invoiceNumber: 'INV-888', status: 'matched' as const };

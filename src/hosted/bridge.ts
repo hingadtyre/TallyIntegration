@@ -200,7 +200,7 @@ export class HostedBridge {
       });
     }
     this.authorized(token);
-    this.seen = Date.now();
+    // An idle timeout or a new job wakes the server even if the PC has lost power.
     const work = [...this.pending.values()].find((p) => !p.sent);
     if (work) work.sent = true;
     return work?.job ?? null;

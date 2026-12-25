@@ -46,6 +46,8 @@ export interface FulfilmentCheck {
   from: string;
   to: string;
   complete: boolean;
+  /** All fulfilment counts were available for this seller, independently of bill matching. */
+  lastOrdersAt?: string;
   lastCompleteAt?: string;
   billingIssue?: string;
   /** Visible order items observed for this seller, counted once across fulfilment types. */
@@ -198,6 +200,10 @@ export interface PendingOrderResult extends SplitBillingProgress {
 
 export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBillingProgress {
   billCheckIncomplete?: true;
+  /** Display in Billed as a prior match. Never evidence for a new deduction. */
+  previouslyMatched?: true;
+  /** Compare the sale and bill assignment across checks, including split shipments. */
+  billMatchContext?: string | null;
   verifiedCancellation?: true;
   /** Display only. These bills could not be checked again and do not count as billed. */
   previousBills?: {

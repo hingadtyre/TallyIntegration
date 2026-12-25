@@ -231,6 +231,8 @@ test('only the authenticated dashboard and designated connector can reach a host
   assert.equal((await call('/api/state', { authorization: 'Bearer ' + token })).status, 401);
   const status = JSON.parse((await call('/api/hosted', headers)).text);
   assert.equal(status.active, null);
+  const snapshot = async () => JSON.parse((await call('/api/state', headers)).text);
+  assert.equal((await snapshot()).needsComputer, true);
   assert.equal(
     (
       await call(
@@ -241,6 +243,9 @@ test('only the authenticated dashboard and designated connector can reach a host
     ).status,
     200,
   );
+  const activated = await snapshot();
+  assert.equal(activated.needsComputer, false);
+  assert.equal(activated.connectorStatus, 'offline');
   // Simulate a balance already imported from the original PC.
   const store = new Store(join(dir, 'live.sqlite'), 'live');
   try {
@@ -325,6 +330,33 @@ test('only the authenticated dashboard and designated connector can reach a host
   assert.equal((await call('/', form, credentials)).status, 303);
   provision(users, 'shop', 'reset-password-123');
   assert.equal((await call('/api/state', headers)).status, 401);
+});
+
+test('an idle poll timeout does not extend the last contact from a powered-off PC', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stockbridge-idle-poll-'));
+  const db = openAccess(dir);
+  const bridge = new HostedBridge(db);
+  t.after(() => {
+    bridge.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const token = randomBytes(32).toString('hex');
+  bridge.register(token, 'Shop PC', [{ name: 'Alpha', externalId: 'A' }]);
+  bridge.activate(bridge.status().candidate!.id, ['A'], []);
+
+  const contact = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: contact });
+  const poll = bridge.poll(token, connectorProtocol);
+  assert.equal(bridge.status().lastSeen, contact);
+  // The PC powers off while the server waits for a job. No further request arrives.
+  t.mock.timers.tick(8_000);
+  assert.equal(await poll, null);
+  t.mock.timers.tick(22_000);
+  const { lastSeen, online } = bridge.status();
+  assert.deepEqual({ lastSeen, online }, { lastSeen: contact, online: false });
+  const reader = bridge.reader('http://127.0.0.1:9000');
+  await assert.rejects(reader.listCompanies(), ConnectorUnavailableError);
 });
 
 test('Tally reads, including billing, are scoped to the selected computer and company', async (t) => {

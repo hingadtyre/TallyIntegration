@@ -1,8 +1,105 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { render, screen, fireEvent } from '../../support/client-dom.js';
+import { render, screen, fireEvent, within } from '../../support/client-dom.js';
 import { ActivityScreen } from '../../../src/client/screens/ActivityScreen.js';
 import { initialState } from '../../../src/server/seed.js';
+
+function historyFixture() {
+  const state = initialState('demo', 'unused');
+  state.activity = Array.from({ length: 103 }, (_, index) => ({
+    id: String(index),
+    at: new Date(2026, 11, index < 60 ? 19 : 18, 10).toISOString(),
+    level: index % 2 === 0 ? 'warning' : 'info',
+    operation: 'refresh',
+    companyId: 'demo-a',
+    message: `Observation ${index}`,
+  }));
+  return state;
+}
+
+test('Business activity pages 50 events in server order and counts the whole matching day', () => {
+  const state = historyFixture();
+  const view = (active = true) => (
+    <ActivityScreen state={state} companyId="demo-a" active={active} />
+  );
+  const { container, rerender } = render(view());
+  function checkPage(start: number, end: number) {
+    const rows = container.querySelectorAll('.log-entry');
+    assert.equal(rows.length, end - start);
+    assert.deepEqual(
+      Array.from(rows, (row) => row.querySelector('.outcome')?.textContent),
+      state.activity.slice(start, end).map((event) => event.message),
+    );
+  }
+  checkPage(0, 50);
+  const controls = within(screen.getByRole('navigation', { name: 'Activity pages' }));
+  assert.ok(controls.getByText('Events 1–50 of 103'));
+  assert.ok(screen.getByText('60 events'));
+  assert.equal(screen.queryByText('18 Dec 2026'), null);
+  fireEvent.click(controls.getByRole('button', { name: 'Next' }));
+  checkPage(50, 100);
+  assert.ok(screen.getByText('60 events'));
+  assert.ok(screen.getByText('43 events'));
+  rerender(view(false));
+  rerender(view());
+  checkPage(50, 100);
+  const lower = within(screen.getByRole('navigation', { name: 'Activity pages below events' }));
+  fireEvent.click(lower.getByRole('button', { name: 'Next' }));
+  checkPage(100, 103);
+  assert.ok(screen.getByText('43 events'));
+  assert.equal(screen.queryByText('19 Dec 2026'), null);
+  assert.equal(document.activeElement?.getAttribute('aria-label'), 'Activity pages');
+  const top = within(screen.getByRole('navigation', { name: 'Activity pages' }));
+  assert.ok(top.getByRole('button', { name: 'Next' }).hasAttribute('disabled'));
+  fireEvent.click(top.getByRole('button', { name: 'Previous' }));
+  checkPage(50, 100);
+});
+
+test('search and level filters apply to the entire history and reset the current page', () => {
+  const state = historyFixture();
+  state.activity[102].operation = 'marketplace-refresh';
+  state.activity[102].message = 'South: 14 listings refreshed from Flipkart.';
+  render(<ActivityScreen state={state} companyId="demo-a" active />);
+  const controls = within(screen.getByRole('navigation', { name: 'Activity pages' }));
+  fireEvent.click(controls.getByRole('button', { name: 'Next' }));
+  fireEvent.change(screen.getByLabelText('Activity level'), { target: { value: 'warning' } });
+  assert.ok(controls.getByText('Events 1–50 of 52'));
+  assert.ok(screen.getByText('30 events'));
+  assert.ok(screen.getByText('22 events'));
+  fireEvent.change(screen.getByLabelText('Search activity'), {
+    target: { value: '14 listings from South' },
+  });
+  assert.ok(screen.getByText('14 listings from South'));
+  assert.equal(screen.queryByRole('navigation', { name: 'Activity pages' }), null);
+  assert.ok(screen.getByText('1 event'));
+  fireEvent.change(screen.getByLabelText('Search activity'), {
+    target: { value: 'refreshed from Flipkart' },
+  });
+  assert.ok(screen.getByText('14 listings from South'));
+});
+
+test('Activity keeps a valid page during updates, clamps a shortened history and resets by company', () => {
+  const state = historyFixture();
+  const view = (companyId = 'demo-a') => (
+    <ActivityScreen state={state} companyId={companyId} active />
+  );
+  const { rerender } = render(view());
+  const pages = within(screen.getByRole('navigation', { name: 'Activity pages' }));
+  fireEvent.change(pages.getByLabelText('Activity page'), { target: { value: '3' } });
+  assert.ok(pages.getByText('Events 101–103 of 103'));
+  state.activity = [{ ...state.activity[0], id: 'new', message: 'New check' }, ...state.activity];
+  rerender(view());
+  assert.ok(pages.getByText('Events 101–104 of 104'));
+  assert.ok(screen.getByText('Observation 99'));
+  state.activity = state.activity.slice(0, 51);
+  rerender(view());
+  assert.ok(pages.getByText('Events 51–51 of 51'));
+  assert.ok(screen.getByText('51 events'));
+  state.activity = state.activity.map((event) => ({ ...event, companyId: 'demo-b' }));
+  rerender(view('demo-b'));
+  assert.ok(pages.getByText('Events 1–50 of 51'));
+  assert.ok(screen.getByText('New check'));
+});
 
 test('activity includes global and current-company events and combines search with level filters', () => {
   const state = initialState('demo', 'unused');

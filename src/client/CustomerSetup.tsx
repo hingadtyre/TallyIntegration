@@ -166,13 +166,20 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Other verified companies can continue.
         </p>
         <p>
-          Choose Saved proposals at the top of Inventory to see drafts that still need review.
-          Choose Tally stock items to see all items. You can search with words from the item name,
-          listing title or SKU in any order. The brand filter appears when the company has saved
-          brands. The pack size filter appears when a mapped listing for this seller has a Set of.
-          Use Collapse all to hide the mapped listings in your filtered view, or Expand all to show
-          them again. Inventory groups up to 50 stock items on a page. Select all filtered listings
-          includes every matching page. Show unsaved edits returns you to a pending edit.
+          While Tally is offline, Refresh inventory can still check Flipkart, reserve new sales and
+          send eligible stock changes when automatic updates are on. Check the last Tally read time
+          and allow for any later shop sales. If a newer balance disagrees, the affected item waits
+          for a fresh stock check. Unchanged matches stay in Billed. Stockbridge automatically
+          checks these bills again when Tally reconnects.
+        </p>
+        <p>
+          Choose Saved proposals at the top of Inventory to see blocked drafts and drafts awaiting
+          review. Choose Tally stock items to see all items. You can search with words from the item
+          name, listing title or SKU in any order. The brand filter appears when the company has
+          saved brands. The pack size filter appears when a mapped listing for this seller has a Set
+          of. Use Collapse all to hide the mapped listings in your filtered view, or Expand all to
+          show them again. Inventory groups up to 50 stock items on a page. Select all filtered
+          listings includes every matching page. Show unsaved edits returns you to a pending edit.
         </p>
         <p>
           Calculate prepares drafts for unpaused listings using verified saved Tally stock and

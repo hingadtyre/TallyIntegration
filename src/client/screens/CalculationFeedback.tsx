@@ -56,7 +56,9 @@ function SavedInputs({ rows, state }: { rows: CalculationRow[]; state: Snapshot 
           {' '}
           {fallback && 'A source was unavailable. '}
           {older && 'Some data is older than the scheduled interval. '}
-          Use Refresh inventory for newer data.
+          {state.connectorStatus === 'offline'
+            ? 'Refresh inventory can still check Flipkart. Tally stock and bills can be checked when the shop PC reconnects.'
+            : 'Use Refresh inventory for newer data.'}
         </strong>
       )}
     </p>

@@ -24,13 +24,31 @@ function invalidateStockSource(state: Snapshot, companyId: string): void {
   }
 }
 
-function mergeStock(state: Snapshot, company: Company, items: TallyStockItem[], at: string): void {
+function mergeStock(
+  state: Snapshot,
+  company: Company,
+  items: TallyStockItem[],
+  at: string,
+  observedAtStart: ReadonlySet<string>,
+): number {
   const companyId = company.id;
-  company.lastSuccess = at;
-  delete company.stockIssue;
-  const seenIds = new Set<string>();
+  // A bill check can retire stock while this request is in flight. Keep that
+  // item's history untouched until a read that starts after the retirement.
+  const held = new Set(
+    state.items
+      .filter((item) => item.observedAt === null && observedAtStart.has(item.id))
+      .map((item) => item.id),
+  );
+  const seenIds = new Set(held);
+  if (held.size && items.every((item) => held.has(`${companyId}:${item.externalId}`))) {
+    company.stockIssue = 'not-checked';
+  } else {
+    company.lastSuccess = at;
+    delete company.stockIssue;
+  }
   for (const incoming of items) {
     const itemId = `${companyId}:${incoming.externalId}`;
+    if (held.has(itemId)) continue;
     seenIds.add(itemId);
     const existing = state.items.find((row) => row.id === itemId);
     if (existing) {
@@ -82,6 +100,7 @@ function mergeStock(state: Snapshot, company: Company, items: TallyStockItem[], 
     missing.physical = null;
     missing.observedAt = null;
   }
+  return held.size;
 }
 
 /** Only a complete read of a company can replace its saved stock. */
@@ -138,6 +157,8 @@ export class StockRefresh {
 
     const revision = this.endpointRevision;
     const endpoint = initial.settings.tallyUrl;
+    // Each read starts immediately after discovery or the preceding company's save.
+    let latestItems = initial.items;
     const save = (change: (state: Snapshot) => void) =>
       this.store.update((state) => {
         // The seller may change the address and even switch back during a slow read.
@@ -148,6 +169,7 @@ export class StockRefresh {
         )
           return false;
         change(state);
+        latestItems = state.items;
         return true;
       });
     let reader: TallyReader;
@@ -225,11 +247,17 @@ export class StockRefresh {
     if (!connected || discoveryOnly) return connected;
 
     let refreshed = 0;
+    let held = 0;
     const failed: string[] = [];
     const missed: string[] = [];
     for (const discoveredCompany of discovered) {
       const id = `tally:${discoveredCompany.externalId}`;
       if (companyId && id !== companyId) continue;
+      const observedAtStart = new Set(
+        latestItems
+          .filter((item) => item.companyId === id && item.observedAt)
+          .map((item) => item.id),
+      );
       let stock: TallyStockItem[] | undefined;
       let identityConflict = false;
       let connectorUnavailable = false;
@@ -263,8 +291,8 @@ export class StockRefresh {
         }
         company.name = discoveredCompany.name;
         if (stock) {
-          mergeStock(state, company, stock, new Date().toISOString());
-          refreshed++;
+          held += mergeStock(state, company, stock, new Date().toISOString(), observedAtStart);
+          if (!company.stockIssue) refreshed++;
         } else {
           company.stockIssue = 'read-failed';
           if (identityConflict) invalidateStockSource(state, id);
@@ -278,6 +306,10 @@ export class StockRefresh {
       `Refreshed stock for ${refreshed} ${refreshed === 1 ? 'company' : 'companies'}.`,
     ];
     if (!discovered.length) messages.push('No companies are loaded in Tally.');
+    if (held)
+      messages.push(
+        `${held} stock ${held === 1 ? 'item changed' : 'items changed'} during this read. Stockbridge will verify ${held === 1 ? 'it' : 'them'} on the next stock check.`,
+      );
     if (failed.length) messages.push(`Stock read failed for ${failed.join(', ')}.`);
     if (missed.length)
       messages.push(
@@ -292,13 +324,15 @@ export class StockRefresh {
       state.connection.lastChecked = new Date().toISOString();
       recordActivity(state, 'tally-refresh', state.connection.message, {
         companyId,
-        level: missed.length || failed.length || unavailable.length ? 'warning' : 'info',
+        level: held || missed.length || failed.length || unavailable.length ? 'warning' : 'info',
       });
     });
     this.diagnostics.write('tally-refresh', `Completed in ${Date.now() - startedAt} ms`);
     // A healthy company continues on its configured schedule even if a peer fails.
     return (
-      completed && (refreshed > 0 || (!missed.length && !failed.length && !unavailable.length))
+      completed &&
+      !held &&
+      (refreshed > 0 || (!missed.length && !failed.length && !unavailable.length))
     );
   }
 }

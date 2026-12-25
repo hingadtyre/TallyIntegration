@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { TallyClient } from '../adapters/tally.js';
 import { availableForMarketplaces } from '../domain/stock-policy.js';
-import { billingOnlyMapping, calculatedStockMatchesObservation } from '../shared/contracts.js';
+import {
+  billingOnlyMapping,
+  calculatedStockMatchesObservation,
+  reservationIssue,
+} from '../shared/contracts.js';
 import { draftStockLimitIssue } from '../shared/marketplace-contracts.js';
 import type {
   Activity,
@@ -54,7 +58,7 @@ import {
 export { InputError } from './validation.js';
 
 interface InventoryDependencies {
-  hosted?: () => { needsComputer: boolean; readOnly: boolean };
+  hosted?: () => { connectorStatus?: Snapshot['connectorStatus']; readOnly: boolean };
   marketplaces?: MarketplaceService;
   diagnostics?: Diagnostics;
   createTallyReader?: TallyReaderFactory;
@@ -104,7 +108,16 @@ function draftReviewProblem(
     );
   const issue = draftStockLimitIssue(draft.quantity);
   if (issue) return issue;
-  if (draft.stale) return 'Source, mapping or policy changed. Review a fresh proposal.';
+  if (draft.stale) {
+    if (!draft.edited && listing.itemId) {
+      const check = state.inventoryReservations?.[companyId];
+      const reason =
+        !check?.usingSaved?.[listing.itemId] && reservationIssue(check, listing.itemId);
+      if (reason) return reason;
+      if (listing.proposalIssue) return listing.proposalIssue;
+    }
+    return 'Source, mapping or policy changed. Review a fresh proposal.';
+  }
   try {
     if (catalog) {
       const destinations = catalog.listingsFor(listing);
@@ -317,7 +330,8 @@ export class InventoryService {
     if (this.dependencies.hosted) {
       state.hosted = true;
       const hosted = this.dependencies.hosted();
-      state.needsComputer = hosted.needsComputer;
+      state.needsComputer = !hosted.connectorStatus;
+      state.connectorStatus = hosted.connectorStatus;
       if (hosted.readOnly) state.hostedReadOnly = true;
     }
     state.publishingEnabled = !!this.marketplaces && !state.hostedReadOnly;
@@ -377,7 +391,13 @@ export class InventoryService {
       const listing = listings.get(draft.listingId);
       const item = listing?.itemId ? items.get(listing.itemId) : undefined;
       draft.stale = isStaleProposal(state, draft, listing, item);
-      if (!item || !listing || draft.edited || draft.stale) return;
+      if (!item || !listing || draft.edited) return;
+      if (
+        draft.stale &&
+        !listing.proposalIssue &&
+        !reservationIssue(state.inventoryReservations?.[item.companyId], item.id)
+      )
+        return;
       const problem = draftReviewProblem(
         state,
         listing,

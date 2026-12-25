@@ -382,6 +382,18 @@ export function readInventoryReservations(
         (check.usingSaved ??= {})[id] = true;
     }
   }
+  // A single item can require a full seller search before the first company
+  // reservation check. A tracking setup alone is not a reservation result.
+  if (companies.size) {
+    for (const row of database
+      .prepare(
+        'SELECT company_id, checked_through FROM stock_coverage WHERE checked_through IS NOT NULL',
+      )
+      .iterate()) {
+      const check = companies.get(String(row.company_id));
+      if (check) check.ordersCheckedThrough = String(row.checked_through);
+    }
+  }
   return Object.fromEntries(companies);
 }
 

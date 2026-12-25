@@ -23,8 +23,10 @@ import {
   stockIdentityToken,
 } from '../../src/server/stock-availability.js';
 import { stockConfiguration } from '../../src/server/stock-configuration.js';
+import { ConnectorUnavailableError } from '../../src/shared/connector.js';
 import type { StockCoverageOrder } from '../../src/shared/stock-coverage.js';
 import { desiredStock } from '../../src/server/proposals.js';
+import { mappedInventory } from '../support/mapped-inventory.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
 import { serverFixture } from '../support/server-fixture.js';
 
@@ -2414,6 +2416,198 @@ test('a Tally or ledger outage retains the old deduction, adds a newly known ord
   assert.deepEqual([now.physical, now.reservedUnits, now.available], [12, 2, 10]);
 });
 
+function simulateInventoryRead(s: ReturnType<typeof setup>, balance: number | 'offline') {
+  if (balance === 'offline') {
+    const unavailable = () => {
+      throw new ConnectorUnavailableError('Tally computer offline');
+    };
+    s.source.stockRead = unavailable;
+    s.source.beforeBills = unavailable;
+    s.f.store.update((state) => {
+      state.connection.tally = 'not-checked';
+      state.companies[0].stockIssue = 'read-failed';
+    });
+    return;
+  }
+  s.source.beforeBills = undefined;
+  s.source.stockRead = () => balance;
+  s.setStock(balance);
+  s.f.store.update((state) => {
+    state.connection.tally = 'online';
+    delete state.companies[0].stockIssue;
+    const at = new Date().toISOString();
+    state.companies[0].lastSuccess = at;
+    state.items[0].observedAt = at;
+  });
+}
+
+for (const split of [false, true]) {
+  test(`a tracked ${split ? 'shipment' : 'whole order'} bill cannot release stock from an older balance during an outage`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
+    const s = setup(t, [2]);
+    const [sale] = s.orders.get('seller-0')!;
+    const bill = s.bill();
+    if (split) {
+      s.f.store.updateBilling((data) => {
+        data.rules[0].field = 'number';
+        data.rules[0].reference = 'invoiceNumber';
+      });
+      sale.quantity = 2;
+      sale.shipments = [
+        { shipmentId: 'A', quantity: 1, invoiceNumber: 'invoice-A', marketplaceStatus: 'PACKED' },
+        { shipmentId: 'B', quantity: 1, invoiceNumber: 'invoice-B', marketplaceStatus: 'PACKED' },
+      ];
+      sale.marketplaceStatus = 'PACKED';
+      bill.number = 'invoice-A';
+      bill.reference = '';
+    }
+    s.orders.set('seller-0', []);
+    s.confirm();
+    assert.equal((await s.available()).available, 6);
+
+    // Order matching reads the posted pair before Inventory sees the new balance.
+    t.mock.timers.tick(1_000);
+    s.orders.set('seller-0', [{ ...sale, orderDate: new Date().toISOString() }]);
+    s.bills.set('seller-0', [bill]);
+    s.source.stockRead = () => {
+      if (!split) {
+        // An overlapping Inventory poll confirms six while the first reply is in
+        // flight. The second balance read must still retire that newer observation.
+        t.mock.timers.tick(1_000);
+        s.f.store.update((state) => {
+          const at = new Date().toISOString();
+          state.companies[0].lastSuccess = at;
+          state.items[0].observedAt = at;
+        });
+      }
+      s.source.stockRead = () => 4;
+      return 4;
+    };
+    await s.track();
+    const order = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+    const proof = split ? order.verifiedShipmentDeductions?.[0] : order.verifiedDeduction;
+    assert.equal(proof?.billId, bill.externalId);
+    assert.equal(s.f.store.read().items[0].physical, 6);
+
+    t.mock.timers.tick(1_000);
+    s.restoreService();
+    simulateInventoryRead(s, 'offline');
+    await assert.rejects(s.available(), /Refresh the current Tally stock item/);
+    t.mock.timers.tick(1_000);
+    simulateInventoryRead(s, 4);
+    const recovered = await s.available();
+    assert.deepEqual([recovered.available, recovered.reservedUnits], split ? [2, 2] : [4, 0]);
+  });
+}
+
+test('a balance contradicted by a live stock check stays blocked through a restart and an outage', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
+  const s = setup(t, [1, 1]);
+  s.f.store.update((state) => {
+    state.items.push({ ...state.items[0], id: 'wheel', externalId: 'wheel', physical: 7 });
+    state.listings[1].itemId = 'wheel';
+  });
+  s.otherStock.push({ externalId: 'wheel', name: 'Wheel', unit: 'ea', physical: 7 });
+  s.orders.set('seller-0', []);
+  s.confirm();
+  const earlier = await s.available();
+  assert.equal(earlier.available, 6);
+  const peer = await s.available(undefined, 'wheel');
+  assert.equal(peer.available, 6);
+  t.mock.timers.tick(1_000);
+  s.source.stockRead = () => 1;
+  await assert.rejects(s.available(), /Tally balance changed/);
+  assert.throws(earlier.verify, /Tally stock changed/);
+  peer.verify();
+
+  t.mock.timers.tick(1_000);
+  s.restoreService();
+  simulateInventoryRead(s, 'offline');
+  await assert.rejects(s.available(), /Refresh the current Tally stock item/);
+  const offlinePeer = await s.available(undefined, 'wheel');
+  assert.equal(offlinePeer.available, 6);
+  assert.ok(offlinePeer.fallback);
+
+  t.mock.timers.tick(1_000);
+  simulateInventoryRead(s, 1);
+  assert.equal((await s.available()).available, 1);
+});
+
+test('a contradicted balance blocks calculated drafts and publication until Inventory verifies it again', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 6, packSize: 1, tyreFloor: false });
+  const { companyId, id } = s.item;
+  const ids = [s.listing.id];
+  await s.service.inventoryReservations(companyId);
+  const ready = await s.service.calculateAvailable(companyId, ids);
+  assert.equal(ready.proposals[0].quantity, 6);
+  const review = await s.service.prepareReview(companyId, ids);
+
+  s.setPhysical(1);
+  await assert.rejects(s.f.service.availableStock(companyId, id), /Tally balance changed/);
+  s.setTallyOutage('all');
+  await s.service.refresh(companyId);
+  const held = s.service.snapshot();
+  assert.equal(held.inventoryReservations?.[companyId].items[id].physical, 6);
+  assert.equal(held.proposals[0].stale, true);
+  assert.equal((await s.service.publish(review.id)).rows[0].status, 'blocked');
+  const blocked = await s.service.calculateAvailable(companyId, ids);
+  assert.equal(blocked.calculation[0].status, 'blocked');
+  s.service.automation(companyId, true);
+  await s.service.refresh(companyId);
+  assert.equal(s.f.writes.length, 0);
+
+  s.setTallyOutage(null);
+  s.setPhysical(6);
+  await s.service.refresh(companyId);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [6],
+  );
+});
+
+test('a late stock reply cannot retire a newer Inventory observation of the same quantity', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
+  const s = setup(t);
+  s.confirm();
+  assert.equal((await s.available()).available, 5);
+  s.source.stockRead = () => {
+    t.mock.timers.tick(1_000);
+    simulateInventoryRead(s, 6);
+    return 1;
+  };
+  await assert.rejects(s.available(), /Tally balance changed/);
+  const latest = new Date().toISOString();
+  assert.equal(s.f.store.read().items[0].observedAt, latest);
+  simulateInventoryRead(s, 'offline');
+  assert.equal((await s.available()).available, 5);
+});
+
+test('a delayed final balance cannot attach a bill deduction to newer conflicting stock', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
+  const s = setup(t, [2]);
+  const [sale] = s.orders.get('seller-0')!;
+  s.orders.set('seller-0', []);
+  s.confirm();
+  assert.equal((await s.available()).available, 6);
+  t.mock.timers.tick(1_000);
+  s.orders.set('seller-0', [{ ...sale, orderDate: new Date().toISOString() }]);
+  s.bills.set('seller-0', [s.bill()]);
+  let reads = 0;
+  s.source.stockRead = () => {
+    if (++reads === 2) {
+      t.mock.timers.tick(1_000);
+      simulateInventoryRead(s, 6);
+    }
+    return 4;
+  };
+  assert.equal((await s.track()).evidence.orders[0].result.status, 'matched');
+  assert.equal(reads, 2);
+  const order = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+  assert.equal(order.verifiedDeduction, undefined);
+  simulateInventoryRead(s, 'offline');
+  assert.equal((await s.available()).available, 4);
+});
+
 test('a conflicting bill invalidates the seller input until a complete recheck resolves it', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-03T08:00:00Z') });
   const s = setup(t, [2]);
@@ -3360,6 +3554,31 @@ test('reviewing a changed setup keeps its date and sales, rechecks providers and
   await assert.rejects(s.available(), /no successful reservation check/);
   s.source.unavailable = '';
   assert.equal((await s.available()).reservedUnits, 2);
+});
+
+test('setup approval retires its own stock mismatch and rejects an intervening Inventory change', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  await s.available();
+  s.f.store.update((state) => {
+    state.listings[0].packSize = 2;
+  });
+  const prior = s.f.store.readStockCoverage(s.companyId);
+  s.source.beforeBills = async () => {
+    s.setStock(5);
+  };
+  await assert.rejects(s.reviewSetup(), /stock changed during the setup review/);
+  assert.deepEqual(s.f.store.readStockCoverage(s.companyId), prior);
+  const fresh = s.f.store.read().items[0];
+  assert.ok(fresh.observedAt);
+
+  s.source.beforeBills = undefined;
+  s.source.stockRead = () => 4;
+  assert.equal((await s.reviewSetup()).current, true);
+  const held = s.f.store.read();
+  assert.equal(held.items[0].observedAt, null);
+  assert.equal(held.items[0].version, fresh.version + 1);
+  assert.equal(held.listings[0].syncPendingItemVersion, held.items[0].version);
 });
 
 test('a changed pack rechecks the old billed quantity before releasing the retained sale', async (t) => {

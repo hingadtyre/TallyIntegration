@@ -62,28 +62,40 @@ export function useOpeningReservationCheck(
 }
 
 export function ReservationCheckResult({ check }: { check?: InventoryReservationCheck }) {
-  const { summary, lastSuccessfulAt, latestWholeCheckFailed, attemptedAt } = check ?? {};
+  const { summary, lastSuccessfulAt, latestWholeCheckFailed, attemptedAt, ordersCheckedThrough } =
+    check ?? {};
   const partial = summary && (summary.verified > 0 || summary.saved > 0);
+  const showOrderTime = ordersCheckedThrough && ordersCheckedThrough !== lastSuccessfulAt;
   return (
     <CheckResult
       indicator="Checked"
       action={
-        summary && latestWholeCheckFailed ? 'Last complete check through' : 'Orders checked through'
+        showOrderTime
+          ? 'Flipkart orders checked through'
+          : summary && latestWholeCheckFailed
+            ? 'Last complete check through'
+            : 'Orders checked through'
       }
-      at={lastSuccessfulAt}
+      at={showOrderTime ? ordersCheckedThrough : lastSuccessfulAt}
       failed={latestWholeCheckFailed}
       failureLabel={partial ? 'Partial check' : undefined}
       emptyLabel={latestWholeCheckFailed ? 'No complete company check yet.' : undefined}
       details={
-        summary && (
+        (summary || showOrderTime) && (
           <small className="reservation-summary">
             {[
-              latestWholeCheckFailed && attemptedAt && `Attempted ${formatDateTime(attemptedAt)}`,
-              `${summary.verified} verified`,
-              summary.saved && `${summary.saved} using saved inputs`,
-              summary.mappedIssues &&
+              showOrderTime &&
+                lastSuccessfulAt &&
+                `Last complete reservation check through ${formatDateTime(lastSuccessfulAt)}`,
+              latestWholeCheckFailed &&
+                attemptedAt &&
+                ordersCheckedThrough !== attemptedAt &&
+                `Attempted ${formatDateTime(attemptedAt)}`,
+              summary?.verified && `${summary.verified} verified`,
+              summary?.saved && `${summary.saved} using saved inputs`,
+              summary?.mappedIssues &&
                 `${summary.mappedIssues} mapped ${summary.mappedIssues === 1 ? 'item' : 'items'} with issues`,
-              summary.unmappedUnknown &&
+              summary?.unmappedUnknown &&
                 `${summary.unmappedUnknown} unmapped ${summary.unmappedUnknown === 1 ? 'item' : 'items'} with unknown stock`,
             ]
               .filter(Boolean)

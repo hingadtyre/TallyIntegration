@@ -180,10 +180,8 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
   const trackedRefresh = screen.getByRole('button', {
     name: 'Refresh tracked orders',
   }).parentElement!;
-  assert.match(
-    trackedRefresh.textContent!,
-    /Flipkart orders and Tally bills · No successful check yet/,
-  );
+  assert.match(trackedRefresh.textContent!, /Flipkart orders · Search time unavailable/);
+  assert.match(trackedRefresh.textContent!, /Tally bill matching · No successful check yet/);
   assert.ok(screen.getByText('Unknown'));
   assert.match(screen.getByRole('table', { name: 'Tracked orders' }).textContent!, /INV-4/);
   assert.ok(screen.getByText('Flipkart could not check Express orders.'));

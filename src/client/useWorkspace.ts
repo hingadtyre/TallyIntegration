@@ -20,7 +20,7 @@ type InventoryRefreshFeedback = {
   pending: boolean;
   backgroundId?: string;
   progress?: string;
-  result?: ActionResult<string>;
+  result?: { kind: 'success' | 'warning' | 'error'; message: string };
 };
 
 function refreshFeedback(
@@ -31,19 +31,19 @@ function refreshFeedback(
   const job = state?.inventoryRefreshes?.find((row) => row.id === feedback.backgroundId);
   if (job?.pending) return { ...feedback, pending: false, progress: job.message };
   const first = feedback.result;
-  const stock = first?.ok ? first.value : first?.error;
   const message = [
-    stock,
+    first?.message,
     job?.message ?? 'Flipkart refresh status unavailable. Refresh again to verify.',
   ]
     .filter(Boolean)
     .join(' ');
   return {
     pending: false,
-    result:
-      job && !job.partial && first?.ok
-        ? { ok: true, value: message }
-        : { ok: false, error: message },
+    result: {
+      kind:
+        !job || !first || first.kind === 'error' ? 'error' : job.partial ? 'warning' : first.kind,
+      message,
+    },
   };
 }
 
@@ -322,8 +322,7 @@ export function useWorkspace() {
           }
           if (mounted.current) setState(next);
           backgroundId = refresh.backgroundId;
-          if (refresh.partial) throw new Error(refresh.message);
-          return refresh.message;
+          return refresh;
         },
         null,
       );
@@ -331,7 +330,16 @@ export function useWorkspace() {
         setInventoryRefreshes((current) => {
           const updated = { ...current };
           if (resultKey !== key) delete updated[key];
-          updated[resultKey] = { pending: false, result, backgroundId };
+          updated[resultKey] = {
+            pending: false,
+            backgroundId,
+            result: result.ok
+              ? {
+                  kind: result.value.partial ? 'warning' : 'success',
+                  message: result.value.message,
+                }
+              : { kind: 'error', message: result.error },
+          };
           return updated;
         });
     },

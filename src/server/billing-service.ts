@@ -11,6 +11,7 @@ import type {
   PendingListings,
 } from '../shared/billing-contracts.js';
 import { billingPreviewPeriod } from '../shared/billing-contracts.js';
+import { ConnectorUnavailableError } from '../shared/connector.js';
 import type { Company, Snapshot } from '../shared/contracts.js';
 import {
   hasUnverifiedCourierReturn,
@@ -35,7 +36,11 @@ import {
   type StockAvailabilityService,
 } from './stock-availability.js';
 import { stockConfiguration } from './stock-configuration.js';
-import { trackedBillCheckSignature, type TrackedBillingService } from './tracked-billing.js';
+import {
+  billingConnectorIssue,
+  trackedBillCheckSignature,
+  type TrackedBillingService,
+} from './tracked-billing.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany, requireText } from './validation.js';
 
@@ -401,7 +406,9 @@ export class BillingService {
         externalId: company.id.slice('tally:'.length),
         name: company.name,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof ConnectorUnavailableError)
+        throw new InputError(billingConnectorIssue, 502);
       throw new InputError(
         'Could not read the ledgers for this company. Check that the company is open in Tally.',
         502,
@@ -455,6 +462,8 @@ export class BillingService {
     } catch (error) {
       if (error instanceof InputError) throw error;
       if (error instanceof FlipkartBillingError) throw new InputError(error.message, 502);
+      if (error instanceof ConnectorUnavailableError)
+        throw new InputError(billingConnectorIssue, 502);
       throw new InputError(
         'The order or sales-bill read could not be completed. Check seller access and Tally, then preview again. No decisions were saved.',
         502,

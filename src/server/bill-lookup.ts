@@ -27,7 +27,11 @@ import {
 } from './billing-matcher.js';
 import type { BillingService } from './billing-service.js';
 import { invalidateReservationDrafts } from './proposals.js';
-import type { CompanyBillEvidence, StockAvailabilityService } from './stock-availability.js';
+import {
+  stockIdentityToken,
+  type CompanyBillEvidence,
+  type StockAvailabilityService,
+} from './stock-availability.js';
 import { mappedSaleItem, mappedSaleListing, stockConfiguration } from './stock-configuration.js';
 import {
   trackedBillCheckSignature,
@@ -223,9 +227,11 @@ function trackedOrders(
       !expanded.uncheckedItems.has(itemId) &&
       mappedSaleItem(ctx, accountId, order) &&
       result.returnReceipt;
-    const knownQuantity =
-      !!item &&
-      mappedUnits(order, mappedSaleListing(ctx, accountId, order, 'billing') ?? undefined) !== null;
+    const units = mappedUnits(
+      order,
+      mappedSaleListing(ctx, accountId, order, 'billing') ?? undefined,
+    );
+    const knownQuantity = !!item && units !== null;
     const reservedUnits = result.reviewHoldUnits ?? result.remainingBaseUnits ?? result.baseUnits;
     const canFindBill =
       checked &&
@@ -237,8 +243,34 @@ function trackedOrders(
       !unverifiedShipmentLinks.length &&
       knownQuantity &&
       (shipments ? canFindShipmentBill(order, shipments) : isWholeOrderBillEligible(order));
+    // A forward sale can progress from packed to delivered during a Tally outage.
+    // Compare its identity and bill assignments, not its changing delivery timestamp.
+    const stockIdentity =
+      knownQuantity && isWholeOrderBillEligible(order)
+        ? stockIdentityToken(ctx, accountId, order, item, units, 'billing')
+        : null;
+    const billMatchContext = stockIdentity
+      ? fingerprint([
+          stockIdentity,
+          order.stockShipmentId,
+          order.invoiceNumber,
+          isVerifiedCancellation(order),
+          !!order.stockReturnObserved,
+          !!order.stockCancelledReturn,
+          order.shipments
+            ?.map((part) => [
+              part.shipmentId,
+              part.quantity,
+              part.invoiceNumber,
+              part.stockDisposition === 'cancelled',
+              !!part.stockReturnObserved,
+            ])
+            .sort(),
+        ])
+      : null;
     history.orders.push({
       ...identity,
+      billMatchContext,
       ...((!checked || uncheckedClaim || invoiceCheckIncomplete) && { billCheckIncomplete: true }),
       ...(isVerifiedCancellation(order) && { verifiedCancellation: true }),
       ...(checked &&

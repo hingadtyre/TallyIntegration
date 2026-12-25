@@ -1,6 +1,7 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
 import { ViewerContext } from './viewer.js';
 import { Icon } from './components.js';
+import { tallyConnectionLabel } from './format.js';
 import { useWorkspace } from './useWorkspace.js';
 import { InventoryScreen } from './screens/InventoryScreen.js';
 import { useOpeningReservationCheck } from './screens/InventoryReservations.js';
@@ -95,6 +96,7 @@ export function App() {
       </main>
     );
 
+  const tallyLabel = tallyConnectionLabel(state);
   const companyItems = state.items.filter((item) => item.companyId === companyId);
   const workspaceScreen =
     screen === 'settings' || screen === 'connections' || screen === 'documents';
@@ -254,15 +256,10 @@ export function App() {
             {state.viewer && <span className="connection-pill">Read-only access</span>}
             {screen !== 'marketplaces' && state.mode !== 'demo' && (
               <span
-                className={`connection-pill ${state.connection.tally === 'online' ? 'online' : 'offline'}`}
+                className={`connection-pill ${tallyLabel === 'Connected' ? 'online' : 'offline'}`}
               >
                 <span className="status-dot" />
-                Tally{' '}
-                {state.connection.tally === 'online'
-                  ? 'connected'
-                  : state.connection.tally === 'offline'
-                    ? 'offline'
-                    : 'not checked'}
+                Tally {tallyLabel.toLowerCase()}
               </span>
             )}
             {state.mode === 'demo' && (

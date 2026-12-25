@@ -142,6 +142,10 @@ export function HostedConnections({ state }: { state: Snapshot }) {
       {status?.active ? (
         !status.online && !status.needsUpdate ? (
           <div className="connector-recovery">
+            <p>
+              If the PC is off for the day, no action is needed. Stockbridge will read stock on
+              schedule once the connector is online and the company is open in Tally.
+            </p>
             <h3>Reconnect on {status.active.label}</h3>
             <ol>
               <li>

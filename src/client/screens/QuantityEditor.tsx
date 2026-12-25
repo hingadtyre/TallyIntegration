@@ -101,10 +101,9 @@ export function QuantityEditor({
     description = 'Save again to review';
     descriptionClass = 'text-danger';
   } else if (proposal?.stale) {
-    description = listing.proposalIssue
-      ? `Previous calculation. ${listing.proposalIssue}`
-      : 'Updating proposal…';
-    descriptionClass = listing.proposalIssue ? 'text-amber' : '';
+    const reason = proposal.reviewProblem ?? listing.proposalIssue;
+    description = reason ? `Previous calculation. ${reason}` : 'Updating proposal…';
+    descriptionClass = reason ? 'text-amber' : '';
   } else if (proposal?.edited) {
     description = listing.paused
       ? 'Tally sync stays paused after publishing'

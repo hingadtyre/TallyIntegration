@@ -1,5 +1,6 @@
 import { useViewer } from '../viewer.js';
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -115,6 +116,7 @@ export function TrackedBillOrders({
   const missingCounts = check?.groups.some((group) => group.count === null);
   const hasGroupIssue = missingCounts || check?.groups.some((group) => group.error);
   const verifiedSubtotal = check?.observedOrderCount;
+  const waitingForBills = !error && !!check?.billingIssue && filter === 'actionable' && !search;
   const checkedFrom = check?.from;
   const displayedFrom = checkedFrom ?? trackingFrom;
   const { onTrackingDateChanged } = scope;
@@ -167,11 +169,21 @@ export function TrackedBillOrders({
           </button>
           <span className="source-check-times">
             <CheckTime
-              source="Flipkart orders and Tally bills"
+              source="Flipkart orders"
+              action="Last full search"
+              at={check?.lastOrdersAt}
+              format={indiaTimestamp}
+              emptyLabel="Search time unavailable."
+              failed={!!error || missingCounts}
+              failureLabel="Latest search incomplete"
+            />
+            <CheckTime
+              source="Tally bill matching"
               action="Last complete check"
               at={lastCompleteAt}
               format={indiaTimestamp}
               failed={!!error || check?.complete === false}
+              failureLabel="Latest comparison incomplete"
             />
           </span>
         </div>
@@ -213,7 +225,19 @@ export function TrackedBillOrders({
             </strong>
           </p>
           {check.billingIssue && check.billingIssue !== error?.message && (
-            <p role="alert">{check.billingIssue}</p>
+            <p role="alert">
+              Some Tally bills were unavailable at the last check.{' '}
+              {hasGroupIssue || error
+                ? 'Flipkart checks were also incomplete. Look in Waiting for orders that need another check.'
+                : 'Unchanged, fully matched orders stay in Billed. Check Waiting for new orders.'}{' '}
+              Stockbridge retries automatically. There’s no need to match those bills again.
+            </p>
+          )}
+          {!error && !missingCounts && check.billingIssue && verifiedSubtotal !== undefined && (
+            <p>
+              Flipkart returned {verifiedSubtotal} order {verifiedSubtotal === 1 ? 'item' : 'items'}{' '}
+              for this seller across all tracked dates.
+            </p>
           )}
           {!error &&
             missingCounts &&
@@ -432,15 +456,18 @@ export function TrackedBillOrders({
         ) : (
           <div role="status" className="order-empty">
             <strong>
-              {error && !search
-                ? 'No saved order items in this view.'
-                : emptyResultMessage(
-                    filter,
-                    search,
-                    filter === 'all' && !search ? !!missingCounts : check?.complete === false,
-                  )}
+              {waitingForBills
+                ? 'No actions are available in this view while bill checks are incomplete.'
+                : error && !search
+                  ? 'No saved order items in this view.'
+                  : emptyResultMessage(
+                      filter,
+                      search,
+                      filter === 'all' && !search ? !!missingCounts : check?.complete === false,
+                    )}
             </strong>
-            {!error &&
+            {!waitingForBills &&
+              !error &&
               check &&
               !check.complete &&
               !missingCounts &&
@@ -484,6 +511,25 @@ export function TrackedBillOrders({
   );
 }
 
+function trackedBillingLabel(
+  order: TrackedBillOrder,
+  match: BilledOrderItem | undefined,
+  waiting: boolean,
+) {
+  if (match) return 'Billed';
+  if (order.verifiedCancellation) return 'Cancelled before dispatch';
+  if (order.previouslyMatched) return 'Previously matched';
+  if (
+    (order.status === 'reserved' || order.status === 'unmatched') &&
+    (order.billedQuantity ?? 0) > 0 &&
+    (order.billedQuantity ?? 0) < (order.quantity ?? 0)
+  )
+    return 'Partially billed';
+  if (waiting && !order.canReviewConflict && order.status !== 'unmapped')
+    return 'Waiting for bill check';
+  return statusLabel[order.status];
+}
+
 function TrackedOrderRow({
   order,
   search,
@@ -502,18 +548,7 @@ function TrackedOrderRow({
   onReviewSaved: () => void;
 }) {
   const waiting =
-    !match && (order.billCheckIncomplete || (billingIssue && order.reason === billingIssue));
-  const partial =
-    (order.billedQuantity ?? 0) > 0 && (order.billedQuantity ?? 0) < (order.quantity ?? 0);
-  const label = match
-    ? 'Billed'
-    : order.verifiedCancellation
-      ? 'Cancelled before dispatch'
-      : waiting && !order.canReviewConflict && order.status !== 'unmapped'
-        ? 'Waiting for bill check'
-        : partial && (order.status === 'reserved' || order.status === 'unmatched')
-          ? 'Partially billed'
-          : statusLabel[order.status];
+    !match && !!(order.billCheckIncomplete || (billingIssue && order.reason === billingIssue));
   return (
     <tr>
       <td>
@@ -535,7 +570,8 @@ function TrackedOrderRow({
         {order.savedOnly && <small>Saved order item · unseen in this check</small>}
       </td>
       <td data-label="Billing status">
-        <strong>{label}</strong>
+        <strong>{trackedBillingLabel(order, match, waiting)}</strong>
+        {order.verifiedCancellation && waiting && <small>Waiting for bill check</small>}
         <BillingShipments
           order={order}
           disabled={locked}
@@ -549,14 +585,21 @@ function TrackedOrderRow({
             <small>{match.method === 'seller-confirmed' ? 'Seller-confirmed' : 'Automatic'}</small>
           </>
         )}
-        {!match && order.reason !== billingIssue && <small>{order.reason}</small>}
+        {!match && !order.previouslyMatched && order.reason !== billingIssue && (
+          <small>{order.reason}</small>
+        )}
         {order.previousBills?.map((bill, index) => (
-          <small key={index}>
-            Previous bill {bill.number} · {formatIndiaDay(bill.date)}
-            {bill.shipmentId && ' · Shipment ' + bill.shipmentId}
-            {bill.verifiedAt && ' · Verified ' + indiaTimestamp(bill.verifiedAt)}
-            {' · Awaiting recheck'}
-          </small>
+          <Fragment key={index}>
+            <small>
+              {order.previouslyMatched ? 'Bill' : 'Previous bill'} {bill.number} ·{' '}
+              {formatIndiaDay(bill.date)}
+              {bill.shipmentId && ' · Shipment ' + bill.shipmentId}
+            </small>
+            <small>
+              {bill.method === 'seller-confirmed' ? 'Seller-confirmed' : 'Automatic'}
+              {bill.verifiedAt && ' · Last verified ' + indiaTimestamp(bill.verifiedAt)}
+            </small>
+          </Fragment>
         ))}
         {order.reserved && (
           <small>

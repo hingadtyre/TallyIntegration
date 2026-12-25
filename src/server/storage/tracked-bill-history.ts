@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { saleDay } from '../../domain/sale-day.js';
 import type {
   BilledOrderItem,
+  BillingMarketplaceStatus,
   FulfilmentCheck,
   TrackedBillHistory,
   TrackedBillOrder,
@@ -49,7 +50,12 @@ function registerSearch(db: DatabaseSync) {
 }
 
 function category(order: TrackedBillOrder, bills: BilledOrderItem[]): string {
-  if (order.status === 'matched' || bills.some((bill) => !bill.shipmentId)) return 'billed';
+  if (
+    order.previouslyMatched ||
+    order.status === 'matched' ||
+    bills.some((bill) => !bill.shipmentId)
+  )
+    return 'billed';
   // A split sale with only cancelled units left has no open billing task.
   if (
     (order.status === 'reserved' || order.status === 'unmatched') &&
@@ -60,13 +66,46 @@ function category(order: TrackedBillOrder, bills: BilledOrderItem[]): string {
   return ['accounted', 'received', 'cancelled'].includes(order.status) ? 'closed' : 'unresolved';
 }
 
-function previousBillReferences(
+// Pre-upgrade rows lack the match fingerprint. Normal delivery progress is
+// compatible, but a cancellation or return can change the bill assignment.
+function legacyDisposition(row: BillingMarketplaceStatus) {
+  if (row.marketplaceStatus === 'CANCELLED') return 'cancelled';
+  if (
+    row.marketplaceReturnReported ||
+    row.marketplaceStatus === 'RETURN_REQUESTED' ||
+    row.marketplaceStatus === 'RETURNED'
+  )
+    return 'return';
+  return 'forward';
+}
+
+function sameLegacySale(old: TrackedBillOrder, order: TrackedBillOrder) {
+  return (
+    old.verifiedCancellation === order.verifiedCancellation &&
+    legacyDisposition(old) === legacyDisposition(order) &&
+    (old.invoiceNumber ?? null) === (order.invoiceNumber ?? null) &&
+    old.shipments?.length === order.shipments?.length &&
+    (!old.shipments ||
+      old.shipments.every((part) =>
+        order.shipments?.some(
+          (other) =>
+            other.shipmentId === part.shipmentId &&
+            other.quantity === part.quantity &&
+            (other.invoiceNumber ?? null) === (part.invoiceNumber ?? null) &&
+            legacyDisposition(other) === legacyDisposition(part),
+        ),
+      ))
+  );
+}
+
+function retainBillHistory(
   order: TrackedBillOrder,
   row: Record<string, unknown> | undefined,
   current: BilledOrderItem[],
+  tallyUnavailable: boolean,
   check?: FulfilmentCheck,
-): TrackedBillOrder['previousBills'] {
-  if (!row) return;
+): TrackedBillOrder {
+  if (!row) return order;
   const old: TrackedBillOrder = JSON.parse(String(row.order_result));
   if (
     old.orderId !== order.orderId ||
@@ -74,7 +113,7 @@ function previousBillReferences(
     Date.parse(old.orderDate) !== Date.parse(order.orderDate) ||
     (old.shipmentId && order.shipmentId && old.shipmentId !== order.shipmentId)
   )
-    return;
+    return order;
   const bills: BilledOrderItem[] = JSON.parse(String(row.bills));
   // During a partial invoice outage, one child can be verified again while
   // another still needs the reference retained from an earlier check.
@@ -88,13 +127,40 @@ function previousBillReferences(
     })),
     ...(old.previousBills ?? []),
   ];
-  return references.filter(
+  const previousBills = references.filter(
     ({ shipmentId }) =>
       !current.some((bill) => !shipmentId || !bill.shipmentId || bill.shipmentId === shipmentId) &&
       (!shipmentId ||
         !order.shipments ||
         order.shipments.some((part) => part.shipmentId === shipmentId)),
   );
+  if (!previousBills.length) return order;
+  // Older snapshots kept the references without a match context. A whole-order
+  // bill, or one bill for every shipment, identifies a previous full match.
+  const legacyMatch =
+    old.billMatchContext === undefined &&
+    old.billCheckIncomplete &&
+    !!check?.billingIssue &&
+    old.reason === check.billingIssue &&
+    !bills.length &&
+    (previousBills.some((bill) => !bill.shipmentId) ||
+      (order.shipments?.length &&
+        order.shipments.every((part) =>
+          previousBills.some((bill) => bill.shipmentId === part.shipmentId),
+        )));
+  const keepInBilled =
+    tallyUnavailable &&
+    !current.length &&
+    order.billMatchContext &&
+    !order.canReviewConflict &&
+    !order.verifiedCancellation &&
+    (old.status === 'matched' || old.previouslyMatched || legacyMatch) &&
+    (old.billMatchContext === undefined
+      ? sameLegacySale(old, order)
+      : old.billMatchContext === order.billMatchContext) &&
+    old.manualBillId === order.manualBillId &&
+    previousBills.length === references.length;
+  return { ...order, previousBills, ...(keepInBilled && { previouslyMatched: true }) };
 }
 
 // A failed group normally returns its journalled rows with per-order review reasons.
@@ -113,6 +179,7 @@ function unseenOrder(order: TrackedBillOrder): TrackedBillOrder {
     statusVerifiedAt: order.statusVerifiedAt,
     status: 'review',
     savedOnly: true,
+    billMatchContext: null,
     billCheckIncomplete: true,
     canFindBill: false,
     reason:
@@ -163,8 +230,11 @@ export function saveTrackedBillHistory(
     function save(order: TrackedBillOrder, bills: BilledOrderItem[]) {
       if (sameSetup && !check.complete && order.billCheckIncomplete) {
         const row = previous.get(companyId, accountId, order.orderItemId);
-        const previousBills = previousBillReferences(order, row, bills, priorCheck);
-        if (previousBills?.length) order = { ...order, previousBills };
+        const tallyOnly =
+          !!check.billingIssue &&
+          order.reason === check.billingIssue &&
+          check.groups.every((group) => group.count !== null && !group.error);
+        order = retainBillHistory(order, row, bills, tallyOnly, priorCheck);
       }
       saveItem.run(
         companyId,

@@ -27,6 +27,7 @@ import {
   type TrackedBillHistory,
   type TrackedBillPage,
 } from '../../src/shared/billing-contracts.js';
+import { ConnectorUnavailableError } from '../../src/shared/connector.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
 import { serverFixture } from '../support/server-fixture.js';
 
@@ -1321,6 +1322,46 @@ test('single and split Flipkart invoice numbers are searchable independently of 
   }
 });
 
+test('a fully matched split stays in Billed through a Tally outage until another shipment appears', async (t) => {
+  const f = fixture(t, true, 'tracked', 'invoiceNumber');
+  const sale = f.sale('split-outage');
+  const parts = ['a', 'b'].map((shipmentId) => ({
+    shipmentId,
+    quantity: 1,
+    invoiceNumber: 'INV-' + shipmentId,
+    marketplaceStatus: 'PACKED',
+  }));
+  const report = () =>
+    f.orders.set('standard', [summarizeShipments({ ...sale, quantity: parts.length }, parts)]);
+  const page = (filter: string) =>
+    f.command('tracked-page', { filter, search: 'split-outage' }) as Promise<TrackedBillPage>;
+  report();
+  f.bills.push(...parts.map((part) => f.voucher('BILL-' + part.shipmentId, part.invoiceNumber)));
+  assert.equal((await f.history()).billed.length, 2);
+  const tally = f.sources.tally;
+  f.sources.tally = () => ({
+    ...tally(''),
+    readSalesBills: async () => {
+      throw new ConnectorUnavailableError('PC offline');
+    },
+  });
+  await f.command('tracked-refresh');
+  const billed = await page('billed');
+  assert.equal(billed.orders[0]?.previouslyMatched, true);
+  assert.deepEqual(billed.orders[0].previousBills?.map((bill) => bill.number).sort(), [
+    'BILL-a',
+    'BILL-b',
+  ]);
+  assert.deepEqual(billed.billed, []);
+  parts.push({ shipmentId: 'c', quantity: 1, invoiceNumber: 'INV-c', marketplaceStatus: 'PACKED' });
+  report();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.command('tracked-refresh');
+    assert.equal((await page('billed')).total, 0);
+    assert.equal((await page('waiting')).total, 1);
+  }
+});
+
 for (const split of [false, true]) {
   test(`a failed ${split ? 'split' : 'single'} invoice lookup preserves only earlier unverified bill references`, async (t) => {
     const f = fixture(t, true, 'tracked', 'invoiceNumber');
@@ -1767,6 +1808,142 @@ test('a Tally outage preserves independently verified marketplace counts and sta
   assert.deepEqual(result.billed, []);
 });
 
+test('an offline connector leaves new Flipkart orders visible and prior bills awaiting recheck', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-20T08:00:00Z') });
+  const f = fixture(t);
+  f.orders.set('standard', [f.sale('paid')]);
+  f.bills.push(f.voucher('SALE-12', 'paid'));
+  const first = await f.history();
+  assert.ok(first.check?.lastCompleteAt);
+  assert.equal(first.check.lastOrdersAt, first.check.lastCompleteAt);
+  assert.equal(first.billed[0].bill.number, 'SALE-12');
+
+  const tally = f.sources.tally('');
+  f.sources.tally = () => ({
+    ...tally,
+    readSalesBills: async () => {
+      throw new ConnectorUnavailableError('The designated Tally computer is unavailable.');
+    },
+  });
+  t.mock.timers.tick(60_000);
+  f.orders.set('selfShip', [{ ...f.sale('new'), marketplaceStatus: 'PACKED' }]);
+  await f.command('tracked-refresh');
+  f.reopenLookup();
+  const page = (await f.command('tracked-page', { filter: 'waiting' })) as TrackedBillPage;
+  assert.equal(page.check?.complete, false);
+  assert.equal(page.check.lastCompleteAt, first.check.lastCompleteAt);
+  assert.equal(page.check.lastOrdersAt, new Date().toISOString());
+  assert.equal(page.check.observedOrderCount, 2);
+  assert.ok(page.check.groups.every((group) => group.count !== null && !group.error));
+  assert.deepEqual(page.billed, []);
+  assert.equal(page.total, 1);
+  const priorMatches = (await f.command('tracked-page', {
+    filter: 'billed',
+    search: 'SALE-12',
+  })) as TrackedBillPage;
+  const paid = priorMatches.orders.find((order) => order.orderItemId === 'paid');
+  assert.equal(paid?.previouslyMatched, true);
+  assert.deepEqual(priorMatches.billed, []);
+  assert.equal(paid?.previousBills?.[0].number, 'SALE-12');
+  assert.equal(paid?.previousBills?.[0].verifiedAt, first.check.lastCompleteAt);
+  const added = page.orders.find((order) => order.orderItemId === 'new');
+  assert.equal(added?.marketplaceStatus, 'PACKED');
+  assert.equal(added.savedOnly, undefined);
+  assert.equal(added.billCheckIncomplete, true);
+  assert.equal(added.canFindBill, false);
+  assert.match(page.check.billingIssue!, /connector|Tally computer/i);
+  assert.doesNotMatch(page.check.billingIssue!, /ledger|seller access/i);
+
+  t.mock.timers.tick(60_000);
+  f.sources.tally = () => tally;
+  f.errors.add('express');
+  const partial = await f.history();
+  assert.equal(partial.check?.lastOrdersAt, page.check.lastOrdersAt);
+  assert.equal(partial.check?.lastCompleteAt, first.check.lastCompleteAt);
+  assert.equal(partial.check?.billingIssue, undefined);
+  assert.equal(partial.check?.groups.find((group) => group.group === 'express')?.count, null);
+  f.errors.clear();
+  const recovered = await f.history({ checkId: partial.check!.id, retryGroup: 'express' });
+  assert.equal(recovered.check?.complete, true);
+  assert.equal(recovered.check.lastOrdersAt, new Date().toISOString());
+  assert.equal(recovered.check.lastCompleteAt, new Date().toISOString());
+  assert.equal(recovered.billed[0].bill.number, 'SALE-12');
+});
+
+test('ledger setup and preview distinguish connector failures from a missing Tally ledger', async (t) => {
+  const f = fixture(t);
+  const tally = f.sources.tally('');
+  const billing = new BillingService(f.store, f.sources);
+  const scope = { companyId: f.companyId, accountId: f.accountId };
+  const ledgers = () => billing.command('/api/billing/ledgers', scope, async () => f.accountId);
+  const missingConnector = async () => {
+    throw new ConnectorUnavailableError('The designated Tally computer is unavailable.');
+  };
+  f.sources.tally = () => ({
+    ...tally,
+    listLedgers: missingConnector,
+    readSalesBills: missingConnector,
+  });
+  await assert.rejects(ledgers(), /connector.*Connections/i);
+  await assert.rejects(f.preview(), /connector.*Connections/i);
+  f.sources.tally = () => tally;
+  assert.deepEqual(await ledgers(), { ledgers: [] });
+  await assert.rejects(
+    billing.command(
+      '/api/billing/preview',
+      { ...scope, ledgerId: 'ledger', field: 'manual', reference: 'orderId', days: 7 },
+      async () => f.accountId,
+    ),
+    /ledger is no longer available/,
+  );
+});
+
+test('a seller-confirmed bill survives repeated connector outages and verifies again without another manual match', async (t) => {
+  const f = fixture(t);
+  const order = f.sale('manual-offline');
+  f.orders.set('standard', [order]);
+  f.bills.push(f.voucher('SHOP-56', 'mistyped-reference'));
+  const search = (await f.command('find-bill', {
+    orderItemId: order.orderItemId,
+    billNumber: 'SHOP-56',
+  })) as BillLookup;
+  await f.command('link-bill', {
+    orderItemId: order.orderItemId,
+    billId: search.bills[0].id,
+    reviewId: search.reviewId,
+    acceptReferenceMismatch: true,
+  });
+  const first = await f.history();
+  assert.equal(first.billed[0].method, 'seller-confirmed');
+  const links = f.store.readBilling().links;
+  const tally = f.sources.tally;
+  f.sources.tally = () => ({
+    ...tally(''),
+    readSalesBills: async () => {
+      throw new ConnectorUnavailableError('PC offline');
+    },
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.command('tracked-refresh');
+    f.reopenLookup();
+    const saved = (await f.command('tracked-page', {
+      filter: 'billed',
+      search: 'SHOP-56',
+    })) as TrackedBillPage;
+    assert.equal(saved.orders[0].previouslyMatched, true);
+    assert.equal(saved.orders[0].previousBills?.[0].method, 'seller-confirmed');
+    assert.equal(saved.orders[0].previousBills?.[0].verifiedAt, first.check?.lastCompleteAt);
+    assert.equal(saved.orders[0].canFindBill, false);
+    assert.equal(saved.billed.length, 0);
+    assert.deepEqual(f.store.readBilling().links, links);
+  }
+  f.sources.tally = tally;
+  const recovered = await f.history();
+  assert.equal(recovered.check?.complete, true);
+  assert.deepEqual(recovered.billed, first.billed);
+  assert.deepEqual(f.store.readBilling().links, links);
+});
+
 test('a Tally outage preserves searchable past bill numbers without restoring current deductions or cancellation tasks', async (t) => {
   const f = fixture(t);
   const page = (filter: string, search?: string) =>
@@ -1791,11 +1968,13 @@ test('a Tally outage preserves searchable past bill numbers without restoring cu
   for (let attempt = 0; attempt < 2; attempt++) {
     await f.command('tracked-refresh');
     f.reopenLookup();
-    assert.equal((await page('billed')).total, 0);
+    assert.equal((await page('billed', 'paid')).total, 1);
     assert.equal((await page('actionable')).total, 0);
     const cancelled = (await page('waiting', 'cancel')).orders[0];
     assert.equal(cancelled.verifiedCancellation, true);
-    const saved = await page('waiting', 'sale-10');
+    assert.equal((await page('waiting', 'sale-10')).total, 0);
+    const saved = await page('billed', 'sale-10');
+    assert.equal(saved.orders[0]?.previouslyMatched, true);
     assert.equal(saved.total, 1);
     assert.equal(saved.orders[0].billCheckIncomplete, true);
     assert.equal(saved.orders[0].reserved, undefined);
@@ -1885,6 +2064,20 @@ test('a shipped sale missing only courier-return can create a paused billing map
     undefined,
   );
   assert.throws(() => requireStockSource(state, listing), /Confirm the stock source/);
+  const tally = f.sources.tally;
+  f.sources.tally = () => ({
+    ...tally(''),
+    readSalesBills: async () => {
+      throw new ConnectorUnavailableError('PC offline');
+    },
+  });
+  await f.command('tracked-refresh');
+  const previous = (await f.command('tracked-page', {
+    filter: 'billed',
+    search: 'BILL-22',
+  })) as TrackedBillPage;
+  assert.equal(previous.orders[0]?.previouslyMatched, true);
+  assert.deepEqual(previous.billed, []);
 });
 
 test('a shipped order with an omitted return flag can link a blank-narration bill; a new observation time preserves the review', async (t) => {
@@ -2254,6 +2447,8 @@ test('an inaccessible peer holds shared stock-item bill claims and preserves ind
     ['standard'],
   );
   assert.equal(partial.check?.groups.find((r) => r.group === 'standard')?.count, 2);
+  assert.ok(first.check.lastOrdersAt);
+  assert.equal(partial.check.lastOrdersAt, first.check.lastOrdersAt);
   assert.equal(partial.check.groups.find((r) => r.group === 'standard')?.error, undefined);
   assert.ok(partial.check.groups.find((r) => r.group === 'express')?.error);
   assert.equal(partial.orders.find((r) => r.orderItemId === 'shared-line')?.status, 'review');

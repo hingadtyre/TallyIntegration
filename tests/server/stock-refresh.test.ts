@@ -4,12 +4,13 @@ import { createServer } from 'node:http';
 import { ConnectorUnavailableError } from '../../src/shared/connector.js';
 import type { TallyCompany, TallyStockItem } from '../../src/adapters/tally.js';
 import type { Listing } from '../../src/shared/contracts.js';
-import { InputError } from '../../src/server/service.js';
+import { InputError, InventoryService } from '../../src/server/service.js';
 import { initialState } from '../../src/server/seed.js';
 import { readSnapshot } from '../../src/server/storage/records.js';
 import { requireStockSource } from '../../src/server/proposals.js';
 import { keepBackSource } from '../../src/server/marketplace-keep-back.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
+import { mappedInventory } from '../support/mapped-inventory.js';
 import { queryFile } from '../support/server-fixture.js';
 import { close, listen, serverFixture as fixture } from '../support/server-fixture.js';
 
@@ -325,6 +326,48 @@ test('discovery invalidates unloaded companies and healthy reads are immediately
   assert.equal(after.settings.tallySeconds, 75);
   assert.equal(after.items.find((i) => i.companyId === 'tally:b')?.physical, 4);
   assert.ok(after.companies.every((c) => c.stockIssue === 'not-checked'));
+});
+
+test('a delayed Inventory response cannot restore a stock balance retired during its read', async (t) => {
+  const peer = { externalId: 'other', name: 'Wheel', unit: 'pieces', physical: 8 };
+  const s = await mappedInventory(t, 'manual', {
+    physical: 6,
+    packSize: 1,
+    tyreFloor: false,
+    additionalStock: [peer],
+  });
+  const { companyId, id } = s.item;
+  const available = () => s.f.service.availableStock(companyId, id);
+  assert.equal((await available()).available, 6);
+  const inventory = new InventoryService(s.f.store, {
+    createTallyReader: () => ({
+      listCompanies: async () => [{ externalId: 'a', name: 'Tally company' }],
+      async readStock() {
+        const older = { externalId: 'item', name: 'Tyres', unit: 'pieces', physical: 6 };
+        // A separate order check sees a later balance before this response arrives.
+        s.setPhysical(4);
+        await assert.rejects(available(), /Tally balance changed/);
+        return [older, { ...peer, physical: 7 }];
+      },
+    }),
+  });
+  const late = await inventory.refresh(companyId);
+  const held = late.items.find((row) => row.id === id)!;
+  assert.equal(held.physical, 6);
+  assert.equal(held.observedAt, null);
+  assert.equal(held.version, s.item.version + 1);
+  const wheel = late.items.find((row) => row.externalId === 'other')!;
+  assert.equal(wheel.physical, 7);
+  assert.ok(wheel.observedAt);
+  assert.equal(late.companies[0].stockIssue, undefined);
+
+  s.setTallyOutage('all');
+  await s.service.refresh(companyId);
+  await assert.rejects(available(), /Refresh the current Tally stock item/);
+  s.setTallyOutage(null);
+  await s.service.refresh(companyId);
+  assert.equal((await available()).available, 4);
+  assert.equal(s.f.writes.length, 0);
 });
 
 test('a selected company unloaded in Tally retains its last successful read and quantity', async (t) => {

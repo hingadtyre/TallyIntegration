@@ -132,3 +132,23 @@ test('the company cutoff remains distinct from later item times and missing unma
   assert.ok(screen.getByText('2 verified · 3 unmapped items with unknown stock'));
   assert.equal(screen.queryByText(/mapped items with issues/), null);
 });
+
+test('a successful order scan stays visible when Tally only supplies a saved balance', () => {
+  const attemptedAt = '2026-12-01T08:00:00.000Z';
+  render(
+    <ReservationCheckResult
+      check={{
+        items: {},
+        issues: {},
+        attemptedAt,
+        ordersCheckedThrough: attemptedAt,
+        latestWholeCheckFailed: true,
+        summary: { verified: 0, saved: 7, mappedIssues: 1, unmappedUnknown: 3 },
+      }}
+    />,
+  );
+  assert.ok(screen.getByText(/Flipkart orders checked through/));
+  assert.ok(screen.getByText(/7 using saved inputs/));
+  assert.ok(screen.getByText(/1 mapped item with issues/));
+  assert.equal(screen.queryByText(/0 verified|No complete company check yet/), null);
+});

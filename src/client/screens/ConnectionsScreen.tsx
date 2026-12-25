@@ -2,7 +2,11 @@ import { HostedConnections } from './HostedConnections.js';
 import type { Snapshot } from '../../shared/contracts.js';
 import type { Workspace } from '../useWorkspace.js';
 import { CheckTime, Icon } from '../components.js';
-import { formatCompanyStockIssue, formatDateTime as time } from '../format.js';
+import {
+  formatCompanyStockIssue,
+  formatDateTime as time,
+  tallyConnectionLabel,
+} from '../format.js';
 import { CustomerSetup } from '../CustomerSetup.js';
 
 export function ConnectionsScreen({
@@ -18,6 +22,7 @@ export function ConnectionsScreen({
 }) {
   const { busy, refreshTally } = workspace;
   const checkingTally = busy === 'Refreshing Tally';
+  const tallyLabel = tallyConnectionLabel(state);
   return (
     <>
       <div className="page-heading">
@@ -35,16 +40,8 @@ export function ConnectionsScreen({
         <section className="panel connection-card">
           <div className="connection-card-top">
             <h2>Tally</h2>
-            <span
-              className={`badge ${state.connection.tally === 'online' ? 'badge-green' : 'badge-amber'}`}
-            >
-              {state.mode === 'demo'
-                ? 'Sample data'
-                : state.connection.tally === 'online'
-                  ? 'Connected'
-                  : state.connection.tally === 'offline'
-                    ? 'Offline'
-                    : 'Not checked'}
+            <span className={`badge ${tallyLabel === 'Connected' ? 'badge-green' : 'badge-amber'}`}>
+              {tallyLabel}
             </span>
           </div>
           <p>

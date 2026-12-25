@@ -594,11 +594,11 @@ test('reopening a saved seller restores the current page, order filters and posi
   document.documentElement.scrollTop = 0;
 });
 
-test('an outage has one notice and historical bills in Waiting, and a pending search hides unrelated rows', async (t) => {
+test('an outage keeps previous matches in Billed and new or changed orders in Waiting with one notice', async (t) => {
   const outage = 'Tally is offline. Reconnect to check bills.';
   const search = pendingResponse();
   const filters: string[] = [];
-  const orders = ['A', 'B'].map((orderItemId) => ({
+  const orders = ['A', 'B', 'C', 'D', 'E'].map((orderItemId) => ({
     orderItemId,
     orderId: 'OD-' + orderItemId,
     sku: 'TYRE',
@@ -607,14 +607,20 @@ test('an outage has one notice and historical bills in Waiting, and a pending se
     canFindBill: false,
     billCheckIncomplete: true,
     reason: outage,
-    previousBills: [
-      {
-        number: 'INV-' + orderItemId,
-        date: '2026-11-12',
-        method: 'automatic',
-        verifiedAt: '2026-11-13T09:00:00Z',
-      },
-    ],
+    previouslyMatched: orderItemId === 'A' || orderItemId === 'C' || undefined,
+    ...(orderItemId === 'B' && { verifiedCancellation: true, marketplaceStatus: 'CANCELLED' }),
+    previousBills:
+      orderItemId === 'E'
+        ? undefined
+        : [
+            {
+              number: 'INV-' + orderItemId,
+              date: '2026-11-12',
+              method: orderItemId === 'C' ? 'seller-confirmed' : 'automatic',
+              verifiedAt: '2026-11-13T09:00:00Z',
+              ...(orderItemId === 'C' && { shipmentId: 'SHP-C' }),
+            },
+          ],
   }));
   const page = (rows: typeof orders) =>
     response({
@@ -629,7 +635,10 @@ test('an outage has one notice and historical bills in Waiting, and a pending se
         from,
         to: '2026-11-14T04:00:00Z',
         complete: false,
-        groups: [{ group: 'standard', count: 2 }],
+        lastOrdersAt: '2026-11-14T04:00:12Z',
+        lastCompleteAt: '2026-11-13T09:00:00Z',
+        observedOrderCount: orders.length,
+        groups: [{ group: 'standard', count: orders.length }],
         billingIssue: outage,
       },
     });
@@ -638,6 +647,8 @@ test('an outage has one notice and historical bills in Waiting, and a pending se
     const query = JSON.parse(String(init.body));
     filters.push(query.filter);
     if (query.search) return search.promise;
+    if (query.filter === 'waiting') return page(orders.filter((order) => !order.previouslyMatched));
+    if (query.filter === 'billed') return page(orders.filter((order) => order.previouslyMatched));
     return page(query.filter === 'actionable' ? [] : orders);
   });
   render(
@@ -646,20 +657,125 @@ test('an outage has one notice and historical bills in Waiting, and a pending se
       tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
     />,
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'View waiting orders' }));
-  await screen.findByText(/Previous bill INV-A · 12 Nov 2026 · Verified 13 Nov 2026/);
-  assert.equal(screen.getAllByText(outage).length, 1);
-  assert.equal(screen.getAllByText('Waiting for bill check').length, 2);
+  const waiting = await screen.findByRole('button', { name: 'View waiting orders' });
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Order status').value, 'actionable');
+  assert.ok(screen.getByText(/Flipkart returned 5 order items/));
+  const notice = screen.getByRole('alert').textContent!;
+  assert.match(notice, /Unchanged, fully matched orders stay in Billed/);
+  assert.match(notice, /Waiting for new orders/);
+  assert.match(notice, /retries automatically/);
+  assert.match(notice, /no need to match/i);
+  const ordersTime = screen.getByText(/Last full search/);
+  assert.equal(ordersTime.querySelector('time')?.dateTime, '2026-11-14T04:00:12Z');
+  assert.doesNotMatch(ordersTime.textContent!, /incomplete/);
+  const matchTime = screen.getByText(/Last complete check/);
+  assert.equal(matchTime.querySelector('time')?.dateTime, '2026-11-13T09:00:00Z');
+  assert.match(matchTime.textContent!, /Latest comparison incomplete/);
+  fireEvent.click(waiting);
+  await screen.findByText(/Previous bill INV-D/);
+  assert.equal(screen.getAllByText('Waiting for bill check').length, 3);
+  assert.equal(screen.queryByText('Previously matched'), null);
+  assert.ok(within(screen.getByRole('row', { name: /OD-E/ })).getByText('Waiting for bill check'));
+  const cancelled = within(screen.getByRole('row', { name: /OD-B/ }));
+  assert.ok(cancelled.getByText('Cancelled before dispatch'));
+  assert.ok(cancelled.getByText('Waiting for bill check'));
   assert.equal(screen.queryByText('Needs review'), null);
+  assert.equal(screen.queryByRole('button', { name: 'Find Tally bill' }), null);
+  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
+  const automatic = await screen.findByRole('row', { name: /OD-A/ });
+  assert.equal(screen.getAllByText('Previously matched').length, 2);
+  assert.match(automatic.textContent!, /Bill INV-A · 12 Nov 2026/);
+  assert.match(automatic.textContent!, /Automatic.*Last verified 13 Nov 2026/);
+  const manual = screen.getByRole('row', { name: /OD-C/ });
+  assert.match(manual.textContent!, /Bill INV-C · 12 Nov 2026 · Shipment SHP-C/);
+  assert.match(manual.textContent!, /Seller-confirmed.*Last verified 13 Nov 2026/);
+  assert.equal(screen.getAllByRole('alert').length, 1);
+  assert.equal(screen.queryByText(/Awaiting recheck|Waiting for bill check/), null);
   assert.equal(screen.queryByRole('button', { name: 'Find Tally bill' }), null);
   fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'actionable' } });
   await screen.findByRole('button', { name: 'View waiting orders' });
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'INV-A' } });
   assert.equal(screen.queryByRole('button', { name: 'View waiting orders' }), null);
-  assert.deepEqual(filters, ['actionable', 'waiting', 'actionable', 'all']);
+  assert.deepEqual(filters, ['actionable', 'waiting', 'billed', 'actionable', 'all']);
   await act(async () => search.resolve(page(orders.slice(0, 1))));
-  assert.ok(screen.getByText(/Previous bill INV-A/));
+  assert.ok(screen.getByText('Previously matched'));
   assert.equal(screen.queryByText(/Previous bill INV-B/), null);
+});
+
+test('an incomplete Flipkart search alongside missing Tally bills explains the extra waiting orders', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    response({
+      hasSnapshot: true,
+      page: 1,
+      pageSize: 50,
+      total: 0,
+      orders: [],
+      billed: [],
+      check: {
+        id: 'both-sources',
+        from,
+        to: '2026-11-14T04:00:00Z',
+        complete: false,
+        billingIssue: 'Could not read bills.',
+        groups: [{ group: 'standard', count: null, error: 'Seller unavailable.' }],
+      },
+    }),
+  );
+  render(
+    <BillingResults
+      busy={false}
+      tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
+    />,
+  );
+  const notice = await screen.findByText(/Flipkart checks were also incomplete/);
+  assert.match(notice.textContent!, /Look in Waiting/);
+  assert.doesNotMatch(notice.textContent!, /stay in Billed/);
+});
+
+test('reopening an older bill outage shows neutral advice until the next tracked check', async (t) => {
+  const priorIssue =
+    'Could not read the Tally sales bills for this check. Verify the company and ledger, then refresh.';
+  let refreshed = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/tracked-refresh')) {
+      refreshed = true;
+      return response({ saved: true });
+    }
+    assert.equal(url, '/api/billing/tracked-page');
+    return response({
+      orders: [],
+      billed: [],
+      page: 1,
+      pageSize: 50,
+      total: 0,
+      hasSnapshot: true,
+      check: {
+        id: refreshed ? 'recovered' : 'previous',
+        from,
+        to: '2026-11-14T04:00:00Z',
+        complete: refreshed,
+        groups: [{ group: 'standard', count: 0 }],
+        ...(refreshed
+          ? { lastOrdersAt: '2026-11-14T04:00:12Z', lastCompleteAt: '2026-11-14T04:01:30Z' }
+          : { billingIssue: priorIssue }),
+      },
+    });
+  });
+  render(
+    <BillingResults
+      busy={false}
+      tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
+    />,
+  );
+  assert.match((await screen.findByRole('alert')).textContent!, /Tally bills were unavailable/);
+  assert.equal(screen.queryByText(priorIssue), null);
+  assert.equal(screen.queryByText(/Last full search/), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
+  await screen.findByText('Fulfilment check · Complete');
+  assert.equal(screen.queryByRole('alert'), null);
+  assert.ok(screen.getByText(/Last full search/));
+  assert.equal(screen.queryByText(/Latest comparison incomplete/), null);
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Order status').value, 'actionable');
 });
 
 test('single-shipment search shows the matching public reference without adding unrelated details', async (t) => {

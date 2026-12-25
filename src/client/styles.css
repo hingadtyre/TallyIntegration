@@ -1670,6 +1670,12 @@ small {
   border-color: #eed7cf;
 }
 
+.message.warning {
+  color: #80560e;
+  background: #fffaeb;
+  border-color: #ead9ab;
+}
+
 .message.success {
   color: #48795b;
   background: #eff8ee;

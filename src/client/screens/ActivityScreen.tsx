@@ -1,8 +1,10 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
 import type { Snapshot } from '../../shared/contracts.js';
-import { activityByDay } from './activity.js';
+import { activityByDay, activityPage } from './activity.js';
 import { Icon, ActivityList } from '../components.js';
 import { errorMessage } from '../api.js';
+
+const eventsPerPage = 50;
 
 const levels = {
   info: { label: 'Information', icon: 'check' },
@@ -10,13 +12,13 @@ const levels = {
   error: { label: 'Error', icon: 'error' },
 } as const;
 
-function BusinessActivity({ days }: { days: ReturnType<typeof activityByDay> }) {
-  return Array.from(days, ([day, rows]) => (
+function BusinessActivity({ groups }: { groups: ReturnType<typeof activityPage> }) {
+  return groups.map(({ day, count, rows }) => (
     <section key={day} aria-label={day}>
       <div className="activity-day">
         <h2>{day}</h2>
         <span>
-          {rows.length} {rows.length === 1 ? 'event' : 'events'}
+          {count} {count === 1 ? 'event' : 'events'}
         </span>
       </div>
       {rows.map(({ event, time, title, sku, outcome, context }) => {
@@ -108,14 +110,73 @@ export function ActivityScreen({
   }, [active, diagnostics, logText, followLogs]);
 
   const query = activityQuery.trim().toLocaleLowerCase();
-  const days = useMemo(
+  const history = useMemo(
     () =>
       active && !diagnostics
         ? activityByDay(state.activity, companyId, activityLevel, query)
         : null,
     [state.activity, companyId, activityLevel, query, active, diagnostics],
   );
+  const filterKey = JSON.stringify([companyId, activityLevel, query]);
+  const [position, setPosition] = useState({ filterKey, page: 1 });
+  const total = history?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / eventsPerPage));
+  const page = position.filterKey === filterKey ? Math.min(position.page, pages) : 1;
+  if (history && (position.filterKey !== filterKey || position.page !== page))
+    setPosition({ filterKey, page });
+  const offset = (page - 1) * eventsPerPage;
+  const topPages = useRef<HTMLElement>(null);
   if (!active) return null;
+
+  function pageControls(bottom: boolean) {
+    if (pages <= 1) return null;
+    function goTo(next: number) {
+      setPosition({ filterKey, page: next });
+      if (bottom) topPages.current?.focus();
+    }
+    return (
+      <nav
+        ref={bottom ? undefined : topPages}
+        tabIndex={-1}
+        className="inventory-pages"
+        aria-label={bottom ? 'Activity pages below events' : 'Activity pages'}
+      >
+        <span aria-live={bottom ? undefined : 'polite'}>
+          Events {offset + 1}–{Math.min(offset + eventsPerPage, total)} of {total}
+        </span>
+        <button
+          className="button secondary compact"
+          disabled={page === 1}
+          onClick={() => goTo(page - 1)}
+        >
+          Previous
+        </button>
+        <label>
+          Page{' '}
+          <select
+            aria-label={bottom ? 'Page below events' : 'Activity page'}
+            value={page}
+            onChange={(event) => goTo(Number(event.target.value))}
+          >
+            {Array.from({ length: pages }, (_, index) => (
+              <option key={index} value={index + 1}>
+                {index + 1}
+              </option>
+            ))}
+          </select>{' '}
+          of {pages}
+        </label>
+        <button
+          className="button secondary compact"
+          disabled={page === pages}
+          onClick={() => goTo(page + 1)}
+        >
+          Next
+        </button>
+      </nav>
+    );
+  }
+
   return (
     <>
       <div className="page-heading">
@@ -196,8 +257,12 @@ export function ActivityScreen({
                 : logText || 'No diagnostic entries yet.'}
             </pre>
           </section>
-        ) : days?.size ? (
-          <BusinessActivity days={days} />
+        ) : history?.total ? (
+          <>
+            {pageControls(false)}
+            <BusinessActivity groups={activityPage(history.days, offset, eventsPerPage)} />
+            {pageControls(true)}
+          </>
         ) : query || activityLevel ? (
           <div className="empty-state compact-empty">
             <h3>No matching activity</h3>

@@ -109,38 +109,50 @@ export function describeActivity({ operation, message }: Activity): Summary {
 const dayFormat = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' });
 const timeFormat = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', hour12: true });
 
-type Row = Summary & { event: Activity; time: string };
+function matchesSearch(event: Activity, query: string) {
+  const { title, sku, outcome, context } = describeActivity(event);
+  return [event.operation, event.message, title, sku, outcome, context]
+    .join(' ')
+    .toLocaleLowerCase()
+    .includes(query);
+}
 
 export function activityByDay(events: Activity[], companyId: string, level: string, query: string) {
   // The server returns newest first. Keep its order, including ties within a minute.
-  const days = new Map<string, Row[]>();
+  const days = new Map<string, Activity[]>();
+  let total = 0;
   for (const event of events) {
     if (event.companyId && event.companyId !== companyId) continue;
     if (level && event.level !== level) continue;
-    const summary = describeActivity(event);
-    if (
-      query &&
-      ![
-        event.operation,
-        event.message,
-        summary.title,
-        summary.sku,
-        summary.outcome,
-        summary.context,
-      ]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(query)
-    )
-      continue;
-    const at = new Date(event.at);
-    const day = dayFormat.format(at);
+    if (query && !matchesSearch(event, query)) continue;
+    const day = dayFormat.format(new Date(event.at));
     let rows = days.get(day);
     if (!rows) {
       rows = [];
       days.set(day, rows);
     }
-    rows.push({ ...summary, event, time: timeFormat.format(at) });
+    rows.push(event);
+    total++;
   }
-  return days;
+  return { days, total };
+}
+
+export function activityPage(days: Map<string, Activity[]>, offset: number, limit: number) {
+  const groups = [];
+  for (const [day, events] of days) {
+    if (offset >= events.length) {
+      offset -= events.length;
+      continue;
+    }
+    const rows = events.slice(offset, offset + limit).map((event) => ({
+      ...describeActivity(event),
+      event,
+      time: timeFormat.format(new Date(event.at)),
+    }));
+    groups.push({ day, count: events.length, rows });
+    limit -= rows.length;
+    if (!limit) break;
+    offset = 0;
+  }
+  return groups;
 }

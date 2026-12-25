@@ -79,7 +79,7 @@ export interface ReservationBlocker {
   orderId: string;
   reason: string;
 }
-/** Counts from the same company-wide attempt. Mapped issues can include saved inputs. */
+/** Counts from one attempt. Older snapshots can include saved items in mappedIssues. */
 export interface ReservationCheckSummary {
   verified: number;
   saved: number;
@@ -104,6 +104,8 @@ export interface InventoryReservationCheck {
   usingSaved?: Record<string, true>;
   error?: string;
   attemptedAt?: string;
+  /** Latest successful order search across participating sellers, independent of Tally. */
+  ordersCheckedThrough?: string;
   /** Original order cutoff for the latest full check that verified every company item. */
   lastSuccessfulAt?: string;
   latestWholeCheckFailed?: boolean;
@@ -252,6 +254,8 @@ export interface ConnectionStatus {
 }
 export interface Snapshot {
   inventoryRefreshes?: InventoryRefreshProgress[];
+  /** Current status of the designated PC, independent of the last Tally check. */
+  connectorStatus?: 'online' | 'offline' | 'update-required';
   connectorUnavailable?: boolean;
   hosted?: boolean;
   needsComputer?: boolean;
