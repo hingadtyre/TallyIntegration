@@ -8,7 +8,8 @@ $logs = Join-Path $installDir 'logs'
 $config = Join-Path $installDir 'connection.json'
 $node = Join-Path $installDir 'node.exe'
 $helper = Join-Path $installDir 'connector.mjs'
-$payload = @('node.exe','connector.mjs','LICENSE','Control.ps1')
+$launcher = Join-Path $installDir 'Stockbridge.Connector.exe'
+$payload = @('Stockbridge.Connector.exe','node.exe','connector.mjs','LICENSE','Control.ps1')
 
 function Write-ConnectorEvent($Message) {
   try {
@@ -57,8 +58,17 @@ function Get-RegistrationState {
 
 function Get-ConnectorResponse {
   if (!(Test-Path -LiteralPath $node) -or !(Test-Path -LiteralPath $helper)) { return }
-  $result = & $node $helper probe
-  if (!$LASTEXITCODE) { return $result }
+  # Recovery has no console for a probe to inherit.
+  $start = [Diagnostics.ProcessStartInfo]::new($node, ('"' + $helper + '" probe'))
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardOutput = $true
+  $probe = [Diagnostics.Process]::Start($start)
+  try {
+    $result = $probe.StandardOutput.ReadToEnd()
+    $probe.WaitForExit()
+    if (!$probe.ExitCode) { return $result.Trim() }
+  } finally { $probe.Dispose() }
 }
 
 function Invoke-ConnectorRecovery {
@@ -97,6 +107,17 @@ function Invoke-ConnectorRecovery {
   Write-ConnectorEvent 'Connector responsive for two minutes. Recovery checks ended.'
 }
 
+function Show-TaskResult($Name, $Task, $Label) {
+  $result = (Get-ScheduledTaskInfo -TaskPath '\' -TaskName $Name).LastTaskResult
+  Write-Host ("$Label result  0x{0:X8}" -f $result)
+  if ($Task.State -ne 'Ready') { return }
+  if ($result -eq 3) {
+    Write-Host "$Label failed to set up the Windows process group. Run Restart.cmd or contact support."
+  } elseif ($result -eq 4) {
+    Write-Host "$Label could not launch its background process. Check the extracted package and run Restart.cmd."
+  }
+}
+
 function Show-ConnectorStatus {
   $worker = Get-ConnectorTask $taskName
   $recovery = Get-ConnectorTask $recoveryName
@@ -106,10 +127,12 @@ function Show-ConnectorStatus {
   Write-Host "Registration   $registration"
   if ($worker) {
     Write-Host "Worker task    $($worker.State)"
-    $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName
-    Write-Host ('Task result    0x{0:X8}' -f $info.LastTaskResult)
+    Show-TaskResult $taskName $worker 'Worker'
   }
-  if ($recovery) { Write-Host "Recovery task  $($recovery.State)" }
+  if ($recovery) {
+    Write-Host "Recovery task  $($recovery.State)"
+    Show-TaskResult $recoveryName $recovery 'Recovery'
+  }
   if ($missing.Count -or !$worker -or !$recovery -or $worker.State -eq 'Disabled' -or $recovery.State -eq 'Disabled') {
     Write-Host 'Installation missing or incomplete. Run Restart.cmd from the extracted package.'
   } elseif ($registration -ne 'Saved') {

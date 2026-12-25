@@ -173,7 +173,9 @@ export function HostedConnections({ state }: { state: Snapshot }) {
         status && (
           <p>
             On the PC running Tally, load your companies and extract the connector ZIP. Run{' '}
-            <strong>Install.cmd</strong>, sign in, then confirm the computer here.
+            <strong>Install.cmd</strong>, sign in, then confirm the computer here. After setup,
+            close the installer. The connector runs in the background while you stay signed in to
+            Windows.
           </p>
         )
       )}

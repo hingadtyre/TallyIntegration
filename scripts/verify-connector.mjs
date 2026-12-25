@@ -269,6 +269,7 @@ try {
     'Stop.cmd',
     'Logs.cmd',
     'Uninstall.cmd',
+    'Stockbridge.Connector.exe',
     'node.exe',
     'connector.mjs',
     'LICENSE',
@@ -279,6 +280,45 @@ try {
   assert.ok(
     existsSync(join(workerFolder, 'Install.cmd')) && existsSync(join(workerFolder, 'Install.ps1')),
   );
+  const launcher = join(workerFolder, 'Stockbridge.Connector.exe');
+  const image = readFileSync(launcher);
+  // A Windows GUI executable starts without allocating a console for the task.
+  const portableExecutableHeader = image.readUInt32LE(0x3c);
+  const optionalHeader = portableExecutableHeader + 24;
+  const subsystem = image.readUInt16LE(optionalHeader + 68);
+  const windowsGui = 2;
+  assert.equal(subsystem, windowsGui, 'Launcher must be a Windows application.');
+  // Exercise double-click entry points without running the installer or operating on real tasks.
+  const controls = join(root, 'Test controls');
+  mkdirSync(controls);
+  writeFileSync(join(controls, 'Install.ps1'), 'Write-Host "Setup $args"; exit 19');
+  writeFileSync(
+    join(controls, 'Control.ps1'),
+    'param($Operation) Write-Host "Action $Operation"; exit 19',
+  );
+  for (const action of ['Install', 'Restart', 'Status', 'Stop', 'Logs', 'Uninstall']) {
+    const script = readFileSync(join(workerFolder, action + '.cmd'), 'utf8');
+    assert.ok(script.includes('title Stockbridge Tally Connector - ' + action));
+    writeFileSync(join(controls, action + '.cmd'), script);
+    const command = action + '.cmd' + (action === 'Install' ? ' -Reconnect' : '');
+    const result = spawnSync('cmd.exe', ['/d', '/c', command], {
+      cwd: controls,
+      input: 'x\r\n',
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+    });
+    assert.equal(result.status, 19, action + ' must preserve the failure result. ' + result.stderr);
+    assert.ok(result.stdout.includes('Stockbridge Tally Connector - ' + action));
+    const expected =
+      action === 'Install'
+        ? 'Setup -Reconnect'
+        : action === 'Restart'
+          ? 'Setup'
+          : 'Action ' + action;
+    assert.ok(result.stdout.includes(expected), result.stdout);
+    assert.ok(result.stdout.includes('Press any key to close this window.'));
+  }
   const installer = readFileSync(join(workerFolder, 'Install.ps1'), 'utf8');
   execFileSync(
     'powershell.exe',
@@ -306,7 +346,35 @@ try {
     setup.stdin.end(JSON.stringify({ origin, username: 'shop', password, endpoint }));
     assert.equal((await registered)[0], 0, err);
   }
+  const failedStartup = spawnSync(launcher, ['run'], {
+    env: { ...env, LOCALAPPDATA: pc },
+    windowsHide: true,
+    stdio: 'ignore',
+    timeout: 15000,
+  });
+  assert.equal(failedStartup.status, 1, 'Propagate worker failure before registration.');
   await register(pc);
+  function probeFromControl() {
+    // Use the extracted runtime for the temporary profile. Setup loads functions only.
+    return execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'RemoteSigned',
+        '-Command',
+        '. .\\Control.ps1 -Operation Setup; $node = (Resolve-Path .\\node.exe).Path; $helper = (Resolve-Path .\\connector.mjs).Path; Get-ConnectorResponse',
+      ],
+      {
+        cwd: workerFolder,
+        env: { ...env, LOCALAPPDATA: pc },
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 15000,
+      },
+    ).trim();
+  }
   const probeWorker = (profile) =>
     spawnSync(join(workerFolder, 'node.exe'), [join(workerFolder, 'connector.mjs'), 'probe'], {
       env: { ...env, LOCALAPPDATA: profile },
@@ -316,9 +384,13 @@ try {
     });
   assert.equal(probeWorker(pc).status, 1);
   async function startWorker(profile = pc) {
-    worker = launch('run', profile);
-    worker.stdin.end();
+    worker = spawn(launcher, ['run'], {
+      env: { ...env, LOCALAPPDATA: profile },
+      windowsHide: true,
+      stdio: 'ignore',
+    });
     for (let i = 0; i < 120; i++) {
+      assert.equal(worker.exitCode, null, 'The background launcher exited before check-in.');
       if ((await api('/api/hosted')).online) return;
       await delay(250);
     }
@@ -337,6 +409,7 @@ try {
   const refreshed = await api('/api/refresh', {});
   assert.ok(refreshed.items.some((i) => i.externalId === 'item' && i.physical === 12));
   assert.match(probeWorker(pc).stdout, /Workspace connected/);
+  assert.equal(probeFromControl(), 'Workspace connected');
   const savedTime = refreshed.companies[0].lastSuccess;
   companyOpen = false;
   const unloaded = await api('/api/refresh', {});
@@ -348,7 +421,9 @@ try {
   assert.equal(reopened.companies[0].stockIssue, undefined);
   assert.notEqual(reopened.companies[0].lastSuccess, savedTime);
   await stopWorker();
-  assert.equal(probeWorker(pc).status, 1);
+  for (let i = 0; i < 20 && probeWorker(pc).status === 0; i++) await delay(100);
+  assert.equal(probeWorker(pc).status, 1, 'Stopping the launcher must also stop its worker.');
+  assert.equal(probeFromControl(), '');
   if (composeCheck) compose(['stop', 'stockbridge']);
   else await runtime.stop();
   cookie = '';

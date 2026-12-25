@@ -20,6 +20,9 @@ A staff member with read-only access to the saved information across their **Sto
 **Designated Tally computer**:
 The computer a **Stockbridge customer** selects to supply Tally records to their hosted **Stockbridge workspace**. The customer can open the workspace on other devices while this computer remains the source for its connected companies.
 
+**Tally connector**:
+The read-only link between the **designated Tally computer** and its hosted **Stockbridge workspace**. It supplies Tally records even when the dashboard is closed.
+
 **Last contact**:
 The most recent time the **Stockbridge workspace** heard from the connector on the **designated Tally computer**. The connector can make contact even when Tally is unavailable.
 

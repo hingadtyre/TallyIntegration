@@ -74,7 +74,9 @@ Example: four physical tyres can supply two pairs. The agreed advertising rule p
 
 ## Hosted pilot development
 
-The extracted connector rehearsal builds Windows task definitions and simulates task registration, startup retries, stopping, repair and removal in a temporary profile. It also closes and reopens a simulated Tally company while the worker stays running. Real sign-in and sleep/resume still require [Windows acceptance checks](docs/hosted-pilot.md#check-the-connector-after-a-windows-restart).
+The Windows connector build uses the .NET Framework 4 x64 compiler at `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` to build [the background launcher](deployment/connector/Launcher.cs). The launcher starts the worker or recovery check without a console, waits for its exit code and keeps each process tree together so stopping the task also stops its children. The existing Node runtime handles Tally and workspace requests.
+
+The extracted connector rehearsal runs the packaged launcher, checks recovery window visibility and worker shutdown, builds Windows task definitions and simulates task registration, startup retries, stopping, repair and removal in a temporary profile. It also closes and reopens a simulated Tally company while the worker stays running. Real sign-in and sleep/resume still require [Windows acceptance checks](docs/hosted-pilot.md#check-the-connector-after-a-windows-restart).
 
 For a persistent local test shop with HTTPS, simulated Tally and the packaged connector, follow [hosted development on Windows](docs/hosted-development.md). It covers both Linux containers and the Windows-native fallback.
 
