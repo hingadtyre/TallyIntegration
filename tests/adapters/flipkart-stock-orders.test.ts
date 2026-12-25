@@ -1,0 +1,522 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  FlipkartBillingClient,
+  shipmentEvidence,
+  summarizeShipments,
+  type FlipkartBillingOrder,
+} from '../../src/adapters/flipkart-billing.js';
+
+const orderDate = '2026-12-09T08:00:00.000Z';
+const now = '2026-12-25T04:30:00.000Z';
+const token = 'fixture';
+const original: FlipkartBillingOrder = {
+  orderId: 'order',
+  orderItemId: 'item',
+  orderDate,
+  listingId: 'listing',
+  locationId: 'pickup',
+  sku: ' TYRE',
+  quantity: 1,
+  stockShipmentId: 'box',
+  invoiceNumber: null,
+  marketplaceStatus: 'CANCELLED',
+  marketplaceHold: false,
+  stockDisposition: 'uncertain',
+  eligibilityUnverified: true,
+  stockDispatchObserved: true,
+  stockReturnConflict: true,
+  stockReconciliationRequired: true,
+};
+const held: FlipkartBillingOrder = {
+  ...original,
+  orderItemId: 'other',
+  stockShipmentId: 'second',
+  marketplaceHold: true,
+  marketplaceStatus: 'APPROVED',
+  stockDispatchObserved: undefined,
+  stockReturnConflict: undefined,
+  stockReconciliationRequired: undefined,
+};
+const delivered: FlipkartBillingOrder = {
+  ...original,
+  marketplaceStatus: 'DELIVERED',
+  stockReturnConflict: undefined,
+  stockReconciliationRequired: undefined,
+};
+function exact(row: FlipkartBillingOrder, status: string, replacement = false) {
+  const { orderId, orderItemId, orderDate, sku, listingId, quantity } = row;
+  return {
+    shipmentId: row.stockShipmentId,
+    locationId: row.locationId,
+    shipmentType: 'NORMAL',
+    hold: false,
+    orderItems: [
+      {
+        orderId,
+        orderItemId,
+        orderDate,
+        sku,
+        listingId,
+        quantity,
+        status,
+        is_replacement: replacement,
+        serviceProfile: 'Seller_Fulfilment',
+      },
+    ],
+  };
+}
+const returning = {
+  orderId: 'order',
+  orderItemId: 'item',
+  locationId: 'pickup',
+  quantity: 1,
+  serviceProfile: 'NON_FBF',
+  returnId: 'reverse',
+  shipmentId: 'different-reverse-id',
+  orderDate: '2026-12-10T11:00:00Z',
+  type: 'courier_return',
+  status: 'created',
+  shipmentStatus: 'in_transit',
+  comments: 'private details',
+};
+const cancelled = {
+  ...returning,
+  type: 'customer_return',
+  status: 'cancelled',
+  shipmentStatus: 'start',
+};
+const empty = { returnItems: [], hasMore: false };
+const page = (...returnItems: unknown[]) => ({ returnItems, hasMore: false });
+
+function fixture(shipments: unknown[], customer: unknown = empty, courier: unknown = empty) {
+  const calls: URL[] = [];
+  const client = new FlipkartBillingClient({
+    now: () => Date.parse(now),
+    request: async (input, options) => {
+      const url = new URL(String(input));
+      calls.push(url);
+      if (options?.method !== 'GET' || options.redirect !== 'error')
+        throw Error('unexpected method');
+      if (url.pathname === '/sellers/v3/shipments') return Response.json({ shipments });
+      if (url.pathname.endsWith('/invoices'))
+        return Response.json({
+          invoices: [
+            {
+              shipmentId: 'second',
+              invoiceNumber: 'INV-2',
+              orderItems: [{ orderItemId: 'other' }],
+            },
+          ],
+        });
+      if (url.searchParams.get('next_token') === 'last') return Response.json(page(returning));
+      const body = url.searchParams.get('source') === 'customer_return' ? customer : courier;
+      return body instanceof Response ? body : Response.json(body);
+    },
+  });
+  return { calls, client };
+}
+
+test('ordinary sales need no extra reads and a cancelled return does not cancel the original sale', async () => {
+  const plain = {
+    ...held,
+    marketplaceHold: false,
+    stockDisposition: undefined,
+    eligibilityUnverified: undefined,
+  };
+  const s = fixture(
+    [exact(original, 'DELIVERED'), exact(held, 'CANCELLED', true)],
+    page(cancelled),
+  );
+  assert.deepEqual(await s.client.reconcileStockOrders(token, [plain], []), [plain]);
+  assert.equal(s.calls.length, 0);
+  const [sale, replacement] = await s.client.reconcileStockOrders(token, [delivered], [held]);
+  assert.equal(sale.stockCancelledReturn, true);
+  assert.equal(sale.marketplaceStatus, 'DELIVERED');
+  assert.equal(sale.postDispatchWithoutCourierReturn, true);
+  assert.equal(sale.stockReturnObserved, undefined);
+  assert.equal(replacement.stockReplacement, true);
+  assert.equal(replacement.stockReplacementCancelled, true);
+  assert.equal(replacement.stockDisposition, 'cancelled');
+  assert.equal(replacement.marketplaceHold, false);
+  assert.equal(replacement.statusVerifiedAt, now);
+  assert.equal(s.calls[0].searchParams.get('orderIds'), 'order');
+  assert.deepEqual(
+    s.calls.slice(1).map((url) => url.searchParams.get('source')),
+    ['customer_return', 'courier_return'],
+  );
+  assert.ok(
+    s.calls
+      .slice(1)
+      .every(
+        (url) =>
+          url.searchParams.get('createdAfter')! < orderDate &&
+          url.searchParams.get('createdBefore') === now,
+      ),
+  );
+  const [, repeated] = await s.client.reconcileStockOrders(token, [], [sale, replacement]);
+  assert.equal(repeated.stockReplacementCancelled, true);
+  assert.equal(s.calls.length, 6);
+});
+
+test('a cancelled customer return cannot clear a fresh or earlier contradiction or release its replacement', async () => {
+  const billed: FlipkartBillingOrder = {
+    ...delivered,
+    invoiceNumber: 'INV-1',
+    eligibilityUnverified: undefined,
+    stockDisposition: undefined,
+  };
+  const contradictions: FlipkartBillingOrder[] = [
+    { ...original, stockReturnObserved: true },
+    {
+      ...delivered,
+      marketplaceStatus: 'RETURNED',
+      stockReturnObserved: true,
+      stockReturnVerified: true,
+    },
+    {
+      ...billed,
+      marketplaceStatus: 'CANCELLED',
+      stockDispatchObserved: undefined,
+      stockDisposition: 'cancelled',
+    },
+    { ...delivered, marketplaceHold: true },
+  ];
+  for (const disputed of contradictions) {
+    for (const [current, previous] of [
+      [disputed, billed],
+      [billed, disputed],
+    ]) {
+      const s = fixture(
+        [exact(original, 'DELIVERED'), exact(held, 'CANCELLED', true)],
+        page(cancelled),
+      );
+      const [sale, child] = await s.client.reconcileStockOrders(token, [current], [previous, held]);
+      assert.deepEqual(sale, current);
+      assert.equal(sale.stockCancelledReturn, undefined);
+      assert.equal(child.stockReplacementCancelled, undefined);
+      assert.equal(child.stockDisposition, 'uncertain');
+      assert.equal(child.stockReconciliationRequired, true);
+    }
+  }
+});
+
+test('an unreported replacement discovered beside a return keeps its own identity, quantity, invoice and review', async () => {
+  const s = fixture(
+    [
+      exact(original, 'RETURN_REQUESTED'),
+      exact(
+        { ...held, sku: 'NEW', listingId: 'other-offer', quantity: 2 },
+        'READY_TO_DISPATCH',
+        true,
+      ),
+    ],
+    page({ ...returning, type: 'customer_return' }),
+  );
+  const [sale, replacement] = await s.client.reconcileStockOrders(
+    token,
+    [{ ...original, invoiceNumber: 'INV-1' }],
+    [],
+    true,
+  );
+  assert.equal(sale.stockConfirmedReturn, true);
+  assert.equal(sale.stockReturnVerified, true);
+  assert.equal(sale.stockReconciliationRequired, undefined);
+  assert.equal(sale.stockReturnConflict, undefined);
+  assert.equal(sale.invoiceNumber, 'INV-1');
+  assert.equal(replacement.stockReplacement, true);
+  assert.equal(replacement.marketplaceStatus, 'READY_TO_DISPATCH');
+  assert.equal(replacement.billingPreDispatchWithoutCourierReturn, true);
+  assert.equal(replacement.stockDisposition, 'uncertain');
+  assert.equal(replacement.invoiceNumber, 'INV-2');
+  assert.equal(replacement.sku, 'NEW');
+  assert.equal(replacement.quantity, 2);
+  assert.deepEqual(
+    s.calls.filter((url) => url.pathname.endsWith('/invoices')).map((url) => url.pathname),
+    ['/sellers/v3/shipments/second/invoices'],
+  );
+  assert.doesNotMatch(JSON.stringify([sale, replacement]), /private details|different-reverse-id/);
+});
+
+test('both sources and every page are checked before a disputed courier return is verified', async () => {
+  const s = fixture([exact(original, 'RETURN_REQUESTED')], empty, {
+    returnItems: [{ ...returning, orderItemId: 'unrelated', returnId: 'another' }],
+    hasMore: true,
+    nextUrl: '/sellers/v2/returns?next_token=last',
+  });
+  const [row] = await s.client.reconcileStockOrders(token, [], [original]);
+  assert.equal(s.calls.length, 4);
+  assert.equal(row.marketplaceStatus, 'RETURN_REQUESTED');
+  assert.equal(row.stockConfirmedReturn, true);
+  assert.equal(row.stockReturnVerified, true);
+  assert.equal(row.stockReturnObserved, true);
+  assert.equal(row.stockDispatchObserved, true);
+  assert.equal(row.stockDisposition, 'uncertain');
+  assert.equal(row.stockReturnConflict, undefined);
+  assert.equal(row.stockReconciliationRequired, undefined);
+  assert.equal(row.stockShipmentId, 'box');
+  assert.equal(row.orderDate, orderDate);
+});
+
+test('unavailable or inconsistent reverse evidence never settles an earlier dispute', async () => {
+  for (const body of [
+    new Response(null, { status: 403 }),
+    empty,
+    page(returning, returning),
+    page({ ...returning, quantity: 2 }),
+    page({ ...returning, orderId: 'other' }),
+    page({ ...returning, locationId: 'elsewhere' }),
+    page({ ...returning, serviceProfile: 'FBF' }),
+    page({ ...returning, status: 'cancelled' }),
+    page({ ...returning, type: 'customer_return' }),
+    page({ ...returning, shipmentStatus: 'unknown' }),
+    { returnItems: [returning] },
+    ...[
+      'https://other.example/sellers/v2/returns?next_token=x',
+      '/sellers/v3/shipments?next_token=x',
+      '?source=customer_return&next_token=last',
+      '?next_token=repeat',
+      '?locationId=other&next_token=x',
+      '?status=cancelled&next_token=last',
+      '?next_token=first&next_token=last',
+    ].map((nextUrl) => ({ ...page(returning), hasMore: true, nextUrl })),
+  ]) {
+    const s = fixture([exact(original, 'RETURN_REQUESTED')], empty, body);
+    const results = await s.client.reconcileStockOrders(token, [original], []);
+    assert.deepEqual(results, [original]);
+    assert.ok(s.calls.every((url) => url.origin === 'https://api.flipkart.net'));
+    assert.ok(s.calls.length <= 4);
+  }
+});
+
+test('partial, duplicate, conflicting or out-of-scope exact lines retain their prior protection', async () => {
+  const row = exact(original, 'RETURN_REQUESTED');
+  for (const shipments of [
+    [],
+    [row, row],
+    [{ ...row, shipmentType: 'EXPRESS' }],
+    [{ ...row, hold: true }],
+    [exact({ ...original, orderId: 'other' }, 'RETURN_REQUESTED')],
+    [exact({ ...original, stockShipmentId: 'other' }, 'RETURN_REQUESTED')],
+    [exact({ ...original, sku: 'TYRE' }, 'RETURN_REQUESTED')],
+    [exact({ ...original, orderDate: now }, 'RETURN_REQUESTED')],
+    [{ ...row, orderItems: [{ ...row.orderItems[0], is_replacement: undefined }] }],
+    [{ ...row, orderItems: [{ ...row.orderItems[0], serviceProfile: 'FBF' }] }],
+  ]) {
+    const s = fixture(shipments, empty, page(returning));
+    assert.deepEqual(await s.client.reconcileStockOrders(token, [original], []), [original]);
+  }
+  const s = fixture([row], empty, page(returning));
+  assert.deepEqual(await s.client.reconcileStockOrders(token, [original], [held]), [original]);
+});
+
+test('a cancelled replacement needs an explicit replacement flag, earlier pre-pickup evidence and no reverse movement', async () => {
+  for (const [prior, second, source] of [
+    [{ ...held, stockDispatchObserved: true }, exact(held, 'CANCELLED', true), empty],
+    [held, exact(held, 'CANCELLED'), empty],
+    [held, { ...exact(held, 'CANCELLED', true), hold: true }, empty],
+    [held, exact(held, 'CANCELLED', true), page({ ...returning, orderItemId: 'other' })],
+    [held, exact(held, 'CANCELLED', true), new Response(null, { status: 429 })],
+  ] as const) {
+    const s = fixture([exact(original, 'DELIVERED'), second], page(cancelled), source);
+    const rows = await s.client.reconcileStockOrders(token, [delivered], [prior]);
+    assert.equal(
+      rows.some((row) => row.stockReplacementCancelled),
+      false,
+    );
+  }
+});
+
+test('a supplemental outage still captures an additional outstanding replacement without releasing a disputed original', async () => {
+  const s = fixture(
+    [exact(original, 'RETURN_REQUESTED'), exact(held, 'READY_TO_DISPATCH', true)],
+    new Response(null, { status: 429 }),
+  );
+  const [first, second] = await s.client.reconcileStockOrders(token, [original], []);
+  assert.deepEqual(first, original);
+  assert.equal(second.stockReplacement, true);
+  assert.equal(second.stockDisposition, 'uncertain');
+  assert.equal(second.billingPreDispatchWithoutCourierReturn, undefined);
+});
+
+test('a completed replacement return retains shipment-scoped flags without confirming physical receipt', async () => {
+  const child: FlipkartBillingOrder = {
+    ...held,
+    stockReplacement: true,
+    marketplaceHold: false,
+    marketplaceStatus: 'RETURNED',
+    stockDispatchObserved: true,
+  };
+  const s = fixture(
+    [exact(child, 'RETURNED', true)],
+    empty,
+    page({ ...returning, orderItemId: 'other', status: 'completed', shipmentStatus: 'delivered' }),
+  );
+  const [row] = await s.client.reconcileStockOrders(token, [child], []);
+  assert.equal(row.stockConfirmedReturn, true);
+  assert.equal(row.stockReplacement, true);
+  assert.equal(row.stockReturnVerified, true);
+  assert.equal('sellableReturnToken' in row, false);
+  const parts = [shipmentEvidence(row, 'child-a'), shipmentEvidence(row, 'child-b')];
+  const summary = summarizeShipments({ ...row, quantity: 2 }, parts);
+  assert.equal(summary.stockConfirmedReturn, true);
+  assert.equal(summary.stockReplacement, true);
+  assert.equal(summary.shipments?.[0].stockConfirmedReturn, true);
+});
+
+test('a batch reads both return sources once and keeps a shipped replacement separate from the original', async () => {
+  const other: FlipkartBillingOrder = {
+    ...delivered,
+    stockReturnObserved: true,
+    orderId: 'another',
+    orderItemId: 'third',
+    stockShipmentId: 'third-box',
+  };
+  const child = exact(held, 'SHIPPED', true);
+  const s = fixture(
+    [
+      exact(original, 'RETURN_REQUESTED'),
+      { ...child, orderItems: [{ ...child.orderItems[0], courierReturn: false }] },
+      exact(other, 'DELIVERED'),
+    ],
+    page({ ...cancelled, orderId: 'another', orderItemId: 'third', returnId: 'cancelled' }),
+    page(returning),
+  );
+  const [first, second, replacement] = await s.client.reconcileStockOrders(
+    token,
+    [original, other],
+    [],
+  );
+  assert.equal(s.calls.length, 3);
+  assert.equal(s.calls[0].searchParams.get('orderIds'), 'order,another');
+  assert.equal(first.stockConfirmedReturn, true);
+  assert.equal(second.stockCancelledReturn, true);
+  assert.equal(replacement.stockReplacementVerified, true);
+  assert.equal(replacement.stockDispatchObserved, true);
+  assert.equal(replacement.stockDisposition, 'uncertain');
+  assert.equal(replacement.postDispatchWithoutCourierReturn, undefined);
+});
+
+test('a newly found replacement with a return stays protected until its own return is verified', async () => {
+  for (const complete of [true, false]) {
+    const s = fixture(
+      [exact(original, 'RETURN_REQUESTED'), exact(held, 'RETURN_REQUESTED', true)],
+      page({ ...returning, type: 'customer_return' }),
+      complete ? page({ ...returning, orderItemId: 'other', returnId: 'separate' }) : empty,
+    );
+    const [first, second] = await s.client.reconcileStockOrders(token, [original], []);
+    assert.equal(first.stockConfirmedReturn, true);
+    assert.equal(second.stockReplacement, true);
+    assert.equal(second.stockReturnObserved, true);
+    assert.equal(second.stockConfirmedReturn, complete ? true : undefined);
+    assert.equal(second.stockReconciliationRequired, complete ? undefined : true);
+    assert.equal(second.stockDisposition, 'uncertain');
+  }
+});
+
+test('unproven exact cancellations and unknown replacement states remain visible through later forward observations', async () => {
+  const child = exact(held, 'CANCELLED', true);
+  const customer = page({ ...returning, type: 'customer_return' });
+  const reverse = page({ ...returning, orderItemId: 'other', returnId: 'separate' });
+  const parent = exact(original, 'RETURN_REQUESTED');
+  for (const [detail, courier] of [
+    [child, empty],
+    [child, reverse],
+    [child, new Response(null, { status: 503 })],
+    [{ ...child, hold: true }, empty],
+    [exact(held, 'IN_REVIEW', true), empty],
+  ] as const) {
+    const s = fixture([parent, detail], customer, courier);
+    const [, disputed] = await s.client.reconcileStockOrders(token, [original], []);
+    assert.equal(disputed.stockReplacement, true);
+    assert.equal(disputed.stockReplacementCancelled, undefined);
+    assert.equal(disputed.stockReplacementVerified, undefined);
+    assert.equal(disputed.stockDisposition, 'uncertain');
+    assert.equal(disputed.stockReconciliationRequired, true);
+    assert.equal(disputed.marketplaceHold, detail.hold);
+    if (courier === reverse) assert.equal(disputed.stockReturnObserved, true);
+    const retry = fixture([parent, exact(held, 'READY_TO_DISPATCH', true)], customer);
+    const [, later] = await retry.client.reconcileStockOrders(token, [original], [disputed]);
+    assert.equal(later.stockReplacementVerified, undefined);
+    assert.equal(later.stockReconciliationRequired, true);
+  }
+});
+
+test('an exact replacement with an unproven cancellation supersedes a search cancellation or earlier active evidence', async () => {
+  const ordinary: FlipkartBillingOrder = {
+    ...held,
+    marketplaceHold: false,
+    marketplaceStatus: 'CANCELLED',
+    eligibilityUnverified: undefined,
+    stockDisposition: 'cancelled',
+  };
+  const active: FlipkartBillingOrder = {
+    ...held,
+    marketplaceHold: false,
+    marketplaceStatus: 'READY_TO_DISPATCH',
+    stockReplacement: true,
+    stockReplacementVerified: true,
+    billingPreDispatchWithoutCourierReturn: true,
+  };
+  for (const observed of [[], [ordinary]]) {
+    const s = fixture(
+      [exact(original, 'DELIVERED'), exact(held, 'CANCELLED', true)],
+      page(cancelled),
+      new Response(null, { status: 429 }),
+    );
+    const [, child] = await s.client.reconcileStockOrders(
+      token,
+      [delivered, ...observed],
+      [active],
+    );
+    assert.equal(child.stockReplacement, true);
+    assert.equal(child.stockReplacementCancelled, undefined);
+    assert.equal(child.stockReplacementVerified, undefined);
+    assert.equal(child.billingPreDispatchWithoutCourierReturn, undefined);
+    assert.equal(child.stockDisposition, 'uncertain');
+    assert.equal(child.stockReconciliationRequired, true);
+  }
+});
+
+test('exact lookups route each seller shipment to its own fulfilment and exclude out-of-window siblings before billing', async () => {
+  const s = fixture(
+    [
+      exact(original, 'RETURN_REQUESTED'),
+      { ...exact(held, 'READY_TO_DISPATCH', true), shipmentType: 'SELF' },
+      exact(
+        {
+          ...held,
+          orderItemId: 'old',
+          stockShipmentId: 'old-box',
+          orderDate: '2026-12-01T00:00:00Z',
+        },
+        'READY_TO_DISPATCH',
+        true,
+      ),
+      exact(
+        {
+          ...held,
+          orderItemId: 'later',
+          stockShipmentId: 'future-box',
+          orderDate: '2026-12-26T00:00:00Z',
+        },
+        'READY_TO_DISPATCH',
+        true,
+      ),
+    ],
+    empty,
+    page(returning),
+  );
+  const result = await s.client.reconcileStockOrders(
+    token,
+    [{ ...original, invoiceNumber: 'INV' }],
+    [],
+    true,
+    { from: orderDate, to: now },
+  );
+  assert.deepEqual(
+    result.map((order) => order.stockFulfilment),
+    ['standard', 'selfShip'],
+  );
+  assert.equal(s.calls.filter((url) => url.pathname.endsWith('/invoices')).length, 1);
+});

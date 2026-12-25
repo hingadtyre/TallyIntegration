@@ -172,6 +172,8 @@ export function ResumeSyncButton({
 }
 type CheckResultProps = {
   failureLabel?: string;
+  emptyLabel?: string;
+  details?: ReactNode;
   indicator?: string;
   action: string;
   at?: string | null;
@@ -186,17 +188,26 @@ export function CheckResult({
   indicator,
   format = time,
   failureLabel = 'Latest check failed',
+  emptyLabel = 'No successful check yet.',
+  details,
 }: CheckResultProps) {
   const receipt = at ? (
     <>
       {action} <time dateTime={at}>{format(at)}</time>
     </>
   ) : (
-    'No successful check yet.'
+    emptyLabel
   );
   return (
     <>
-      {indicator ? <span className="check-receipt">{receipt}</span> : receipt}
+      {indicator ? (
+        <span className="check-receipt">
+          {receipt}
+          {details}
+        </span>
+      ) : (
+        receipt
+      )}
       {indicator ? (
         <span className={'check-indicator ' + (failed ? 'is-warning' : at ? 'is-ok' : '')}>
           {failed ? failureLabel : at ? indicator : 'Not checked'}

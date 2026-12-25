@@ -1,6 +1,8 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type {
   InventoryReservationCheck,
+  ReservationBlocker,
+  ReservationCheckSummary,
   ReservationInputs,
   SavedReservationInput,
   VerifiedItemReservations,
@@ -50,6 +52,35 @@ function validSources(value: VerifiedItemReservations): boolean {
   );
 }
 
+function validReference(row: { accountId: string; orderId: string }) {
+  return (
+    row &&
+    typeof row.accountId === 'string' &&
+    row.accountId.trim() &&
+    typeof row.orderId === 'string' &&
+    row.orderId.trim()
+  );
+}
+
+function validReservedOrders({ bySeller, reservedOrders }: VerifiedItemReservations) {
+  if (reservedOrders === undefined) return true;
+  if (!Array.isArray(reservedOrders)) return false;
+  // Older saved inputs may have a remainder we cannot attribute to an order.
+  const remaining = new Map(bySeller.map(({ accountId, units }) => [accountId, units]));
+  const seen = new Set<string>();
+  for (const order of reservedOrders) {
+    if (!validReference(order) || Object.keys(order).length !== 3) return false;
+    const { accountId, orderId, units } = order;
+    const key = JSON.stringify([accountId, orderId]);
+    const available = remaining.get(accountId) ?? 0;
+    if (seen.has(key) || !Number.isSafeInteger(units) || units <= 0 || units > available)
+      return false;
+    remaining.set(accountId, available - units);
+    seen.add(key);
+  }
+  return true;
+}
+
 function checkedObservation(value: VerifiedItemReservations): VerifiedItemReservations {
   const validUnits = (n: number) => Number.isSafeInteger(n) && n >= 0;
   if (
@@ -69,6 +100,7 @@ function checkedObservation(value: VerifiedItemReservations): VerifiedItemReserv
     ) ||
     new Set(value.bySeller.map((row) => row.accountId)).size !== value.bySeller.length ||
     value.bySeller.reduce((total, row) => total + row.units, 0) !== value.units ||
+    !validReservedOrders(value) ||
     !validSources(value)
   )
     throw new InvalidStoredState('inventory reservation', 'invalid verified item balance');
@@ -251,6 +283,54 @@ export function writeReservationInputs(
   }
 }
 
+// The issue belongs to the latest attempt, while the observation can be much older.
+// Keep its optional details in the same field so both follow the same update rules.
+interface ReservationIssue {
+  message?: string;
+  blockers?: ReservationBlocker[];
+  summary?: ReservationCheckSummary;
+}
+
+function checkedIssue(issue: ReservationIssue, company: boolean) {
+  const { message, blockers, summary } = issue;
+  if (
+    (message !== undefined && typeof message !== 'string') ||
+    (blockers !== undefined &&
+      (company ||
+        !message ||
+        !Array.isArray(blockers) ||
+        !blockers.every(
+          (row) =>
+            validReference(row) &&
+            Object.keys(row).length === 3 &&
+            typeof row.reason === 'string' &&
+            row.reason.trim(),
+        ))) ||
+    (summary !== undefined &&
+      (!company ||
+        !summary ||
+        Object.keys(summary).length !== 4 ||
+        ![summary.verified, summary.saved, summary.mappedIssues, summary.unmappedUnknown].every(
+          (n) => Number.isSafeInteger(n) && n >= 0,
+        )))
+  )
+    throw new InvalidStoredState('inventory reservation', 'invalid reservation check details');
+  return issue;
+}
+
+function storedIssue(issue: ReservationIssue, company: boolean) {
+  if (!issue.summary && !issue.blockers?.length) return issue.message ?? null;
+  return JSON.stringify({ reservationIssue: 1, ...checkedIssue(issue, company) });
+}
+
+function readIssue(value: SQLOutputValue, company: boolean): ReservationIssue {
+  if (value === null) return {};
+  const text = String(value);
+  // Previous checks store just their human-readable message.
+  if (!text.startsWith('{"reservationIssue":1,')) return { message: text };
+  return checkedIssue(JSON.parse(text), company);
+}
+
 /** Dashboard reads may be scoped to just the listings on a marketplace page. */
 export function readInventoryReservations(
   database: DatabaseSync,
@@ -270,7 +350,9 @@ export function readInventoryReservations(
     check.attemptedAt = String(row.attempted_at);
     if (typeof row.last_successful_at === 'string') check.lastSuccessfulAt = row.last_successful_at;
     if (row.latest_failed === 1) check.latestWholeCheckFailed = true;
-    if (row.issue !== null) check.error = String(row.issue);
+    const { message, summary } = readIssue(row.issue, true);
+    if (message !== undefined) check.error = message;
+    if (summary) check.summary = summary;
   }
   const rows = itemIds
     ? database
@@ -288,7 +370,11 @@ export function readInventoryReservations(
       check.error && check.attemptedAt && check.attemptedAt > String(row.attempted_at);
     if (row.issue !== null && !newerCompanyIssue) {
       const id = String(row.item_id);
-      check.issues[id] = String(row.issue);
+      const { message, blockers } = readIssue(row.issue, false);
+      if (message === undefined)
+        throw new InvalidStoredState('inventory reservation', 'missing item issue');
+      check.issues[id] = message;
+      if (blockers) (check.blockers ??= {})[id] = blockers;
       const observation = check.items[id];
       // A newer failure can retain an older mixed observation. Only flag
       // fallback when that calculation belongs to this particular attempt.
@@ -304,6 +390,8 @@ export interface InventoryReservationSaveOptions {
   complete?: boolean;
   incomplete?: boolean;
   companyIssue?: string;
+  blockers?: Record<string, ReservationBlocker[]>;
+  summary?: ReservationCheckSummary;
 }
 
 /** The caller owns the transaction. An older check can supply missing history,
@@ -332,7 +420,12 @@ export function writeInventoryReservationCheck(
           (latest_failed IS NULL OR (latest_failed = 1 AND excluded.latest_failed = 0)))
     `,
       )
-      .run(companyId, checkedAt, options.companyIssue ?? null, Number(failed));
+      .run(
+        companyId,
+        checkedAt,
+        storedIssue({ message: options.companyIssue, summary: options.summary }, true),
+        Number(failed),
+      );
     // A slower, successful pass can arrive after a newer failure. Keep both facts.
     if (!failed)
       database
@@ -364,7 +457,7 @@ export function writeInventoryReservationCheck(
     const observation = items[id];
     save.run(
       checkedAt,
-      issues[id] ?? null,
+      storedIssue({ message: issues[id], blockers: options.blockers?.[id] }, false),
       observation?.checkedAt ?? null,
       observation ? JSON.stringify(checkedObservation(observation)) : null,
       companyId,

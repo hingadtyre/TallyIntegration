@@ -8,6 +8,8 @@ This is the readiness checklist for the first customer delivery. The [approved a
 
 ## Hosted 0.2.0 customer acceptance
 
+The local reconciliation change has [read-only Flipkart evidence](integration/flipkart-validation.md#return-and-replacement-checks-on-25-december-2026). Before relying on it for unattended sync, compare each disputed order with its actual posted Tally deduction, verify the replacement separately, check the Reserved breakdown and confirm the next automatic pickup readback. Measure refresh completion alongside scheduled polls. The hosted pilot still needs this acceptance on the updated build.
+
 The local repair replaced the unsigned custom launcher with a direct Node worker and Windows PowerShell recovery task after Application Control blocked the launcher. The operator reports the repaired connector is working. The repository package needs its own extracted-package checks and Windows sign-in and wake acceptance. A worker console may appear and should remain open.
 
 The 25 December 2026 [background connector](hosted-pilot.md#recover-or-remove-the-windows-connector) rehearsal used an extracted Windows ZIP, a temporary profile and simulated Tally. It checked launcher shutdown, restart, registration retention and recovery without a console. Scheduled tasks were simulated. On the designated PC, install the updated ZIP under the existing Windows account and verify sign-in, lock, wake, **Status.cmd** and a fresh stock read with no terminal left open. The hosted download and customer installation still require rollout.

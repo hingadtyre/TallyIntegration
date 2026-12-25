@@ -37,6 +37,7 @@ export type StockCoverageOrder = FlipkartBillingOrder & {
 
 export function isVerifiedSale(order: StockCoverageOrder): boolean {
   return !(
+    order.stockReplacement ||
     order.marketplaceHold ||
     order.stockDisposition ||
     order.stockReturnObserved ||
@@ -50,6 +51,7 @@ export function isVerifiedSale(order: StockCoverageOrder): boolean {
 export function isVerifiedCancellation(order: StockCoverageOrder): boolean {
   return (
     order.stockDisposition === 'cancelled' &&
+    (!order.stockReplacement || !!order.stockReplacementCancelled) &&
     !order.marketplaceHold &&
     !order.stockDispatchObserved &&
     !order.eligibilityUnverified &&
@@ -79,6 +81,7 @@ export function isVerifiedReturn(order: StockCoverageOrder): boolean {
 /** The reader verified the forward shipment except for its omitted courier-return flag. */
 export function hasUnverifiedCourierReturn(order: StockCoverageOrder): boolean {
   if (
+    (order.stockReplacement && !order.stockReplacementVerified) ||
     order.marketplaceHold ||
     order.stockReturnObserved ||
     order.stockReturnConflict ||
@@ -104,8 +107,24 @@ export function hasUnverifiedCourierReturn(order: StockCoverageOrder): boolean {
   );
 }
 
+/** A replacement is a distinct stock commitment, even when the seller order ID is shared. */
+export function isActiveReplacement(order: StockCoverageOrder) {
+  return !!(
+    order.stockReplacement &&
+    order.stockReplacementVerified &&
+    order.stockShipmentId &&
+    !order.marketplaceHold &&
+    !order.stockReturnObserved &&
+    !order.stockReturnConflict &&
+    !order.stockIdentityConflict &&
+    !order.stockReconciliationRequired &&
+    order.stockDisposition === 'uncertain'
+  );
+}
+
 export function isBillEligible(order: StockCoverageOrder): boolean {
   return (
+    isActiveReplacement(order) ||
     isVerifiedSale(order) ||
     hasUnverifiedCourierReturn(order) ||
     isVerifiedCancellation(order) ||

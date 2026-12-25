@@ -1095,9 +1095,13 @@ export class MarketplaceService {
     return { current, verify };
   }
 
-  checkStockOrders(companyId: string, batch: object): Promise<string | void> {
+  checkStockOrders(
+    companyId: string,
+    batch: object,
+    blockedItems?: Map<string, string>,
+  ): Promise<string | void> {
     return this.serial('stock-evidence:' + companyId, () =>
-      this.availability.checkOrders(companyId, batch),
+      this.availability.checkOrders(companyId, batch, blockedItems),
     );
   }
 
@@ -1197,6 +1201,21 @@ export class MarketplaceService {
     const identity = { listingId: intent.listingId, sku: row?.sku ?? '' };
     try {
       if (!row) throw new InputError('The listing is no longer mapped.', 409);
+      // A different pass can finish this job while earlier listings are being checked.
+      // Reject obsolete work before scanning orders. Dispatch still verifies the full target.
+      if (
+        !intent.draft &&
+        !intent.trial &&
+        (row.paused ||
+          row.version !== intent.listingVersion ||
+          (row.syncPendingItemVersion == null &&
+            !row.orderSyncPending &&
+            row.fallbackSyncQuantity === undefined) ||
+          !state.items.some(
+            (item) => item.id === row.itemId && item.version === intent.itemVersion,
+          ))
+      )
+        throw new InputError('This automatic update is no longer current.', 409);
       const destinations = this.store
         .readMarketplace()
         .listings.filter((entry) => entry.accountId === row.accountId && entry.sku === row.sku);

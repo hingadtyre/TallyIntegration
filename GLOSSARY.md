@@ -104,6 +104,12 @@ Goods sent back to the seller because delivery to the marketplace buyer was unsu
 **Customer return**:
 Goods sent back after the marketplace buyer received them and requested a return.
 
+**Cancelled return**:
+A withdrawn return request. The original sale remains in place and the seller expects no goods back from that request.
+
+**Replacement order item**:
+A separate commitment to supply goods in exchange for an original order item. It can reserve stock independently of the original sale without using another unit of the **sales allowance**.
+
 **Physical receipt**:
 The seller's confirmation that an individual returned package has arrived and has been checked. The seller assesses whether the goods inside are fit to sell again.
 _Avoid_: Delivered when only a tracking status is known

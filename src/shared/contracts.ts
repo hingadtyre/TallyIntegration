@@ -67,8 +67,29 @@ export interface SavedReservationInput {
   orders?: Record<string, number>;
 }
 export type ReservationInputs = Record<string, Record<string, SavedReservationInput>>;
+/** One seller's net contribution for a marketplace order, across its order items. */
+export interface ReservedOrder {
+  accountId: string;
+  orderId: string;
+  units: number;
+}
+/** Identified orders preventing a new balance, separate from the last verified result. */
+export interface ReservationBlocker {
+  accountId: string;
+  orderId: string;
+  reason: string;
+}
+/** Counts from the same company-wide attempt. Mapped issues can include saved inputs. */
+export interface ReservationCheckSummary {
+  verified: number;
+  saved: number;
+  mappedIssues: number;
+  unmappedUnknown: number;
+}
 /** Display history keeps the Tally unit and keep-back from the same verification. */
 export interface VerifiedItemReservations extends ItemReservations {
+  /** Older seller totals can include units with no attributable order ID. */
+  reservedOrders?: ReservedOrder[];
   /** Orders and manual bill assignments reconciled in this calculation. */
   evidenceVersion?: string;
   unit: string;
@@ -77,6 +98,8 @@ export interface VerifiedItemReservations extends ItemReservations {
 export interface InventoryReservationCheck {
   items: Record<string, VerifiedItemReservations>;
   issues: Record<string, string>;
+  blockers?: Record<string, ReservationBlocker[]>;
+  summary?: ReservationCheckSummary;
   /** The latest attempt calculated this item successfully using older inputs. */
   usingSaved?: Record<string, true>;
   error?: string;

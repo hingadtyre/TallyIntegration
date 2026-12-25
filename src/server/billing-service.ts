@@ -59,7 +59,11 @@ export interface BillingSources {
     Partial<
       Pick<
         FlipkartBillingClient,
-        'readStockOrders' | 'readFulfilmentOrders' | 'readExactOrder' | 'readHandoverCount'
+        | 'readStockOrders'
+        | 'reconcileStockOrders'
+        | 'readFulfilmentOrders'
+        | 'readExactOrder'
+        | 'readHandoverCount'
       >
     >;
 }

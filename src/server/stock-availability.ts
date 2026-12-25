@@ -19,6 +19,8 @@ import type {
 } from '../shared/billing-contracts.js';
 import type {
   ItemReservations,
+  ReservationBlocker,
+  ReservedOrder,
   Listing,
   SavedReservationInput,
   StockItem,
@@ -32,6 +34,7 @@ import {
 import {
   hasUnverifiedCourierReturn,
   isBillEligible,
+  isActiveReplacement,
   isVerifiedCancellation,
   isVerifiedReturn,
   isVerifiedSale,
@@ -156,6 +159,7 @@ type CompanyCheck = {
   canReuseForInventory: () => boolean;
   inventoryBalances: (
     saveForInventory: boolean,
+    hardBlocks?: Map<string, string>,
   ) => Promise<{ items: Record<string, ItemReservations>; issue?: string }>;
   reservationItems: () => Set<string>;
   forItem: (id: string, saveForInventory?: boolean) => Promise<CheckedStock>;
@@ -370,6 +374,20 @@ function orderEvidence(o: StockCoverageOrder) {
     o.verifiedShipmentDeductions,
     o.billingShipmentDeductions,
     o.firstSeenUnmapped ?? false,
+    // Do not invalidate earlier saved versions for orders with no new evidence.
+    ...(o.stockReplacement ||
+    o.stockCancelledReturn ||
+    o.stockReplacementCancelled ||
+    o.stockConfirmedReturn
+      ? [
+          o.stockReplacement,
+          o.stockReplacementVerified,
+          o.stockCancelledReturn,
+          o.stockReplacementCancelled,
+          o.stockConfirmedReturn,
+          o.stockFulfilment,
+        ]
+      : []),
   ]);
 }
 
@@ -550,10 +568,43 @@ function mergeShipmentHistory(
       prior.stockShipmentId === order.stockShipmentId &&
       ((isVerifiedCancellation(order) && !prior.stockDispatchObserved) ||
         (isVerifiedReturn(order) && prior.stockDispatchObserved));
+    // Exact forward and reverse evidence can settle the lifecycle of this one
+    // shipment. A cancelled return still requires its original Tally deduction.
+    const sameShipment =
+      !!prior?.stockShipmentId &&
+      sameShipmentCoverage(prior, order) &&
+      (!priorStatus ||
+        (order.stockCancelledReturn &&
+          prior.stockCancelledReturn &&
+          prior.statusVerifiedAt === order.statusVerifiedAt)) &&
+      !prior.shipments &&
+      !order.shipments &&
+      !order.stockIdentityConflict &&
+      !order.marketplaceHold &&
+      !!order.statusVerifiedAt;
+    const confirmedReturn = sameShipment && order.stockConfirmedReturn && isVerifiedReturn(order);
+    const cancelledReturn =
+      sameShipment &&
+      order.stockCancelledReturn &&
+      order.marketplaceStatus === 'DELIVERED' &&
+      order.stockDispatchObserved &&
+      !order.stockReplacement &&
+      !prior?.stockReplacement &&
+      !prior?.stockReturnConflict &&
+      !prior?.sellableReturnToken &&
+      prior?.marketplaceStatus !== 'RETURNED' &&
+      !order.stockReturnObserved &&
+      !order.stockReconciliationRequired &&
+      !order.stockReturnConflict;
     const needsReview =
-      (prior?.stockReconciliationRequired && !resolvedLegacy) ||
+      (prior?.stockReconciliationRequired &&
+        !resolvedLegacy &&
+        !confirmedReturn &&
+        !cancelledReturn) ||
+      (prior?.stockCancelledReturn && !confirmedReturn && !cancelledReturn) ||
       order.stockReconciliationRequired ||
       (!preserveForwardEvidence &&
+        !cancelledReturn &&
         prior?.stockReturnObserved &&
         !isVerifiedReturn(order) &&
         (!isVerifiedReturn(prior) || !isVerifiedSale(order))) ||
@@ -564,15 +615,17 @@ function mergeShipmentHistory(
       ...(preserveForwardEvidence ? prior : order),
       ...status,
       locationId: order.locationId,
-      ...(prior?.stockReturnObserved && { stockReturnObserved: true }),
-      ...(isVerifiedReturn(prior ?? order) && {
-        stockReturnVerified: true,
-        stockDisposition: 'uncertain',
-        eligibilityUnverified: true,
-      }),
+      ...(prior?.stockReplacement && { stockReplacement: true }),
+      ...(prior?.stockReturnObserved && !cancelledReturn && { stockReturnObserved: true }),
+      ...(isVerifiedReturn(prior ?? order) &&
+        !cancelledReturn && {
+          stockReturnVerified: true,
+          stockDisposition: 'uncertain',
+          eligibilityUnverified: true,
+        }),
       invoiceNumber: order.invoiceNumber ?? prior?.invoiceNumber ?? null,
       ...(!order.shipments && prior?.stockShipmentId && { stockShipmentId: prior.stockShipmentId }),
-      ...(scopedReturnConflict && { stockReturnConflict: true }),
+      ...(scopedReturnConflict && !confirmedReturn && { stockReturnConflict: true }),
       ...(prior?.stockDispatchObserved && { stockDispatchObserved: true }),
       ...(needsReview && {
         stockReconciliationRequired: true,
@@ -580,6 +633,7 @@ function mergeShipmentHistory(
         eligibilityUnverified: true,
       }),
     };
+    if (needsReview && prior?.stockCancelledReturn) current.stockReturnObserved = true;
     // An invoice response can be newer than the shipment status it accompanied.
     const invoiceLookup = invoiceNeedsRetry ? 'failed' : order.invoiceLookup;
     if (invoiceLookup) current.invoiceLookup = invoiceLookup;
@@ -797,6 +851,46 @@ export function mergeBillingObservations(
   return merged;
 }
 
+// A past search result is not a second, simultaneous observation when a
+// later exact lookup reconciles the same shipment. Preserve any voucher claim.
+function supersedesArchivedStatus(current: StockCoverageOrder, old: StockCoverageOrder) {
+  if (
+    !current.stockShipmentId ||
+    !sameShipmentCoverage(current, old) ||
+    current.stockIdentityConflict ||
+    old.stockIdentityConflict ||
+    current.shipments ||
+    !current.statusVerifiedAt ||
+    !old.statusVerifiedAt ||
+    Date.parse(current.statusVerifiedAt) < Date.parse(old.statusVerifiedAt) ||
+    (old.invoiceNumber && old.invoiceNumber !== current.invoiceNumber) ||
+    (old.stockReplacement && !current.stockReplacement) ||
+    old.billingShipmentDeductions?.length ||
+    old.sellableReturnToken
+  )
+    return false;
+  if (current.stockConfirmedReturn && isVerifiedReturn(current))
+    return (
+      !isVerifiedCancellation(old) &&
+      !(old.marketplaceStatus === 'RETURNED' && current.marketplaceStatus !== 'RETURNED')
+    );
+  if (current.stockCancelledReturn && current.marketplaceStatus === 'DELIVERED')
+    return (
+      !old.stockReturnConflict &&
+      !isVerifiedCancellation(old) &&
+      old.marketplaceStatus !== 'RETURNED'
+    );
+  return !!(
+    current.stockReplacement &&
+    (current.stockReplacementCancelled || current.stockReplacementVerified) &&
+    !old.stockDispatchObserved &&
+    !old.stockReturnObserved &&
+    !old.stockReturnConflict &&
+    !old.stockReconciliationRequired &&
+    !isVerifiedCancellation(old)
+  );
+}
+
 export function mergeRetainedBillOrders(
   coverage: StockSyncCoverage,
   accountId: string,
@@ -815,6 +909,11 @@ export function mergeRetainedBillOrders(
       ...archived.map((row: StockCoverageOrder) => {
         // Carry the older shipment's dispatch and return history into the verified split.
         const current = byItem.get(row.orderItemId);
+        if (current && supersedesArchivedStatus(current, row))
+          return {
+            ...current,
+            ...(row.billingDeduction && { billingDeduction: row.billingDeduction }),
+          };
         if (current && includesPreviousShipment(current, row))
           return mergedStockObservation(row, current);
         // Only the stock journal owns confirmations for its current tracking period.
@@ -1519,9 +1618,36 @@ export function reconcileOrders(
       const maximumUnits = lifecycleUnits(ctx, rule.accountId, order);
       const bound =
         lifecycleHolds.get(order.orderItemId) ??
-        (!order.shipments && row?.status === 'unmatched' && hasUnverifiedCourierReturn(order)
+        (!order.shipments &&
+        row?.status === 'unmatched' &&
+        (hasUnverifiedCourierReturn(order) || isActiveReplacement(order))
           ? row.baseUnits
           : null);
+      if (order.stockCancelledReturn) {
+        const proof = order.verifiedDeduction;
+        const token =
+          row?.baseUnits &&
+          stockIdentityToken(ctx, rule.accountId, order, item, row.baseUnits, purpose);
+        if (
+          !proof ||
+          proof.stockToken !== token ||
+          row?.status !== 'matched' ||
+          row.bill?.id !== proof.billId ||
+          entry.changedBillAssignment ||
+          order.stockReconciliationRequired ||
+          order.stockReturnConflict ||
+          order.stockReturnObserved ||
+          order.marketplaceStatus !== 'DELIVERED' ||
+          order.invoiceLookup === 'failed' ||
+          (priorBill.billingDeduction && priorBill.billingDeduction.billId !== proof.billId)
+        ) {
+          markClaimConflict(
+            entry,
+            'The return was cancelled. Verify the original Tally stock deduction before increasing stock.',
+          );
+          continue;
+        }
+      }
       if (
         bound != null &&
         maximumUnits !== null &&
@@ -1549,7 +1675,10 @@ export function reconcileOrders(
         !isVerifiedSale(order) &&
         !returned &&
         !isVerifiedCancellation(order) &&
-        !(hasUnverifiedCourierReturn(order) && row?.status === 'matched') &&
+        !(
+          (hasUnverifiedCourierReturn(order) || isActiveReplacement(order)) &&
+          row?.status === 'matched'
+        ) &&
         !(
           order.shipments &&
           row?.remainingBaseUnits !== undefined &&
@@ -1721,6 +1850,44 @@ function markClaimConflict(
   entry.result.reason = reason;
 }
 
+class BlockedReservations extends InputError {
+  constructor(
+    message: string,
+    readonly orders: ReservationBlocker[],
+  ) {
+    super(message, 409);
+  }
+}
+
+function withBlockingOrders(error: unknown, rows: ReconciledOrder[], itemId: string) {
+  if (!(error instanceof InputError)) throw error;
+  const orders = new Map<string, ReservationBlocker>();
+  for (const { accountId, order, result, affectedItems } of rows) {
+    if (
+      !affectedItems?.includes(itemId) ||
+      result.status !== 'review' ||
+      result.reviewHoldUnits !== undefined
+    )
+      continue;
+    const row = { accountId, orderId: order.orderId, reason: result.reason };
+    orders.set(JSON.stringify(row), row);
+  }
+  if (![...orders.values()].some((row) => row.reason === error.message)) return error;
+  return new BlockedReservations(error.message, [...orders.values()]);
+}
+
+// Saved input keys are order-item IDs. Group only after netting each individual
+// order item's verified deductions, split shipments and outstanding holds.
+function addOrderUnits(totals: Map<string, ReservedOrder>, entry: ReconciledOrder, units: number) {
+  if (!units) return;
+  const {
+    accountId,
+    order: { orderId },
+  } = entry;
+  const key = JSON.stringify([accountId, orderId]);
+  totals.set(key, { accountId, orderId, units: (totals.get(key)?.units ?? 0) + units });
+}
+
 function reservedOrderUnits(entry: ReconciledOrder): number {
   const { result } = entry;
   if (result.status === 'review') {
@@ -1734,6 +1901,7 @@ function reservedOrderUnits(entry: ReconciledOrder): number {
 function reservationTotals(orders: ReconciledOrder[], itemId: string) {
   let heldUnits = 0;
   const bySeller = new Map<string, number>();
+  const breakdown = new Map<string, ReservedOrder>();
   let billingIssue: string | undefined;
   for (const entry of orders) {
     if (entry.affectedItems && !entry.affectedItems.includes(itemId)) continue;
@@ -1749,6 +1917,7 @@ function reservationTotals(orders: ReconciledOrder[], itemId: string) {
     const units = reservedOrderUnits(entry);
     if (units) {
       heldUnits += units;
+      addOrderUnits(breakdown, entry, units);
       bySeller.set(entry.accountId, (bySeller.get(entry.accountId) ?? 0) + units);
     }
   }
@@ -1757,6 +1926,7 @@ function reservationTotals(orders: ReconciledOrder[], itemId: string) {
     throw hold('The unbilled order quantity could not be verified.');
   return {
     units: heldUnits,
+    ...(breakdown.size && { reservedOrders: [...breakdown.values()] }),
     bySeller: Array.from(bySeller, ([accountId, units]) => ({ accountId, units })),
   };
 }
@@ -2034,13 +2204,24 @@ export class StockAvailabilityService {
           attemptedAt,
           {},
           itemId ? { [itemId]: error.message } : {},
-          itemId ? { scope } : { scope, complete: true, companyIssue: error.message },
+          itemId
+            ? {
+                scope,
+                ...(error instanceof BlockedReservations && {
+                  blockers: { [itemId]: error.orders },
+                }),
+              }
+            : { scope, complete: true, companyIssue: error.message },
         );
       return error;
     };
   }
 
-  async checkOrders(companyId: string, batch: object): Promise<string | void> {
+  async checkOrders(
+    companyId: string,
+    batch: object,
+    hardBlocks?: Map<string, string>,
+  ): Promise<string | void> {
     this.recentScans.delete(companyId);
     const recordIssue = this.reservationIssueRecorder(companyId);
     let check: CompanyCheck | InputError;
@@ -2087,7 +2268,7 @@ export class StockAvailabilityService {
     if (check instanceof InputError) throw check;
     try {
       // Reuse the order scan and any bills already read for its calculated proposals.
-      const { issue } = await check.inventoryBalances(true);
+      const { issue } = await check.inventoryBalances(true, hardBlocks);
       this.recentScans.set(companyId, { until: Date.now() + 20_000, check: new WeakRef(check) });
       return issue;
     } catch (error) {
@@ -2341,12 +2522,22 @@ export class StockAvailabilityService {
     // Each reader merges an entire company journal. Serialize local readers so
     // overlapping destination updates never replace each other's observations.
     const previous = this.pending.get(companyId);
-    const result = (previous ?? Promise.resolve())
-      .catch(() => {})
-      .then(() => this.capture(companyId, batch, mode, scope, previewFrom, scheduled));
+    const entry = {
+      until: Infinity,
+      read: (previous ?? Promise.resolve())
+        .catch(() => {})
+        .then(() =>
+          this.capture(companyId, batch, mode, scope, previewFrom, scheduled, (cutoff) => {
+            entry.until = Math.min(
+              Date.now() + 20_000,
+              Date.parse(cutoff) + reservationCheckMaxAgeMs,
+            );
+          }),
+        ),
+    };
+    const result = entry.read;
     this.pending.set(companyId, result);
     if (checks) {
-      const entry = { until: Infinity, read: result };
       checks.set(cacheKey, entry);
       // The result is shared only with destinations in this Inventory operation.
       // A new operation always starts new reads, including after a failed batch.
@@ -2370,6 +2561,7 @@ export class StockAvailabilityService {
     scope?: ReviewScope,
     previewFrom?: string,
     scheduled?: ScheduledOrderReadBatch,
+    booksChecked?: (cutoff: string) => void,
   ): Promise<CompanyCheck> {
     const ctx = configuration(this.store, companyId);
     const saved = this.store.readStockCoverage(companyId);
@@ -2551,6 +2743,18 @@ export class StockAvailabilityService {
               requireInvoices || checkCompetingInvoices,
               !requireInvoices && checkCompetingInvoices,
             );
+            if (reader.reconcileStockOrders) {
+              const previous = [...coverage.orders, ...archived]
+                .filter((entry) => entry.accountId === rule.accountId)
+                .map((entry) => entry.order);
+              orders = await reader.reconcileStockOrders(
+                auth.token,
+                orders,
+                previous,
+                requireInvoices || checkCompetingInvoices,
+                { from: coverage.from, to },
+              );
+            }
           } catch (error) {
             if (!allowSaved && !archived.length) throw error;
             orderIssues.set(rule.accountId, 'The Flipkart order read failed.');
@@ -2563,6 +2767,27 @@ export class StockAvailabilityService {
         for (const entry of archived) {
           entry.order.firstStockObservedAt ??= to;
           coverage.orders.push(entry);
+        }
+        // A successful but shortened search cannot silently renew a cancelled
+        // return. Without its current exact evidence, keep the original dispute.
+        const observed = new Set(orders.map((order) => order.orderItemId));
+        for (const { accountId, order } of coverage.orders) {
+          if (
+            accountId !== rule.accountId ||
+            !order.stockCancelledReturn ||
+            observed.has(order.orderItemId)
+          )
+            continue;
+          orders = [
+            ...orders,
+            {
+              ...order,
+              stockReconciliationRequired: true,
+              stockReturnObserved: true,
+              stockDisposition: 'uncertain',
+              eligibilityUnverified: true,
+            },
+          ];
         }
         const merged = mergeOrders(coverage, rule.accountId, orders, ctx, to, savedInputs);
         coverage.orders = merged.orders;
@@ -2834,6 +3059,10 @@ export class StockAvailabilityService {
               expected = journalVersion(coverage);
             }
           }
+          // The first destination also waits for both balances and the bill read.
+          // Share this completed check only inside its batch. verifyStockCheck
+          // still enforces the original order cutoff and business date on use.
+          if (!orderIssues.size && !ledgerIssues.size && !tallyIssue) booksChecked?.(to);
           return { before, after, orders };
         } catch (error) {
           if (error instanceof InputError) throw error;
@@ -2918,6 +3147,7 @@ export class StockAvailabilityService {
           return verifiedReservations(item, physical, to, reservationTotals(relevant, item.id));
         const sellers: NonNullable<VerifiedItemReservations['sources']>['sellers'] = [];
         const bySeller: ItemReservations['bySeller'] = [];
+        const breakdown = new Map<string, ReservedOrder>();
         let firstError: InputError | undefined;
         for (const rule of rules) {
           const { accountId } = rule;
@@ -2948,6 +3178,10 @@ export class StockAvailabilityService {
             let units: number;
             let checkedAt: string;
             if (issue) {
+              if (entries.some((entry) => entry.order.stockCancelledReturn))
+                throw hold(
+                  'The return was cancelled. Verify the original Tally stock deduction before increasing stock.',
+                );
               if (!saved || saved.unit !== item.unit)
                 throw hold(
                   `Could not verify reservations for ${ctx.state.accounts.find((a) => a.id === accountId)?.name ?? accountId}. ${issue} This item has no successful reservation check for that seller.`,
@@ -2956,9 +3190,13 @@ export class StockAvailabilityService {
               checkedAt = saved.checkedAt;
               for (const entry of entries) {
                 const { order, result } = entry;
+                // A saved deduction can bridge a missing bill read only while the
+                // order itself is settled. A later delivery can lose return proof.
                 const awaitingBill =
                   !!billIssue &&
                   entry.missingVerifiedBill &&
+                  !order.stockReconciliationRequired &&
+                  !order.stockReturnConflict &&
                   order.invoiceLookup !== 'failed' &&
                   !order.shipments?.some((part) => part.invoiceLookup === 'failed');
                 if (
@@ -2970,6 +3208,12 @@ export class StockAvailabilityService {
                 )
                   throw hold(result.reason);
                 const id = order.orderItemId;
+                const previousUnits =
+                  saved.orders && Object.hasOwn(saved.orders, id) ? saved.orders[id] : 0;
+                const change = (delta: number) => {
+                  units += delta;
+                  addOrderUnits(breakdown, entry, previousUnits + delta);
+                };
                 if (
                   entry.changedBillAssignment &&
                   (!saved.orders || saved.orders[id] !== result.baseUnits)
@@ -3013,13 +3257,16 @@ export class StockAvailabilityService {
                   }
                   // A proof survives a voucher reversal for return reconciliation.
                   // Never use it to undo a more recent hold while bills are offline.
-                  const previous = Object.hasOwn(saved.orders, id) ? saved.orders[id] : 0;
-                  units += billed.size ? Math.max(0, remaining - previous) : remaining - previous;
+                  change(
+                    billed.size
+                      ? Math.max(0, remaining - previousUnits)
+                      : remaining - previousUnits,
+                  );
                   continue;
                 }
                 if (saved.orders && Object.hasOwn(saved.orders, id)) {
                   if (result.status === 'cancelled' && isVerifiedCancellation(order)) {
-                    units -= saved.orders[id];
+                    change(-previousUnits);
                     continue;
                   }
                   // A verified sale can supersede an earlier cancellation. Its
@@ -3030,13 +3277,12 @@ export class StockAvailabilityService {
                     isVerifiedSale(order) &&
                     result.status === 'reserved'
                   ) {
-                    units += reservedOrderUnits(entry);
+                    change(reservedOrderUnits(entry));
                     continue;
                   }
                   // The seller can report a new uncertainty about a previously cancelled
                   // order before the bill source recovers. Hold the newly exposed units.
-                  if (result.reviewHoldUnits !== undefined)
-                    units += Math.max(0, result.reviewHoldUnits - saved.orders[id]);
+                  change(Math.max(0, (result.reviewHoldUnits ?? 0) - previousUnits));
                   continue;
                 }
                 if (
@@ -3045,7 +3291,7 @@ export class StockAvailabilityService {
                 ) {
                   // Older installs recorded seller totals without order identities. Do not
                   // add the same units twice or assume a new uncertain hold was covered.
-                  if (result.reviewHoldUnits && saved.units === 0) units += result.reviewHoldUnits;
+                  if (result.reviewHoldUnits && saved.units === 0) change(result.reviewHoldUnits);
                   else if (result.reviewHoldUnits)
                     throw hold(
                       'Recheck this seller’s orders to verify a changed reservation against the earlier total.',
@@ -3065,13 +3311,15 @@ export class StockAvailabilityService {
                   throw hold(
                     'Verify the order quantity and Set of before using saved reservations.',
                   );
-                units += quantity;
+                change(quantity);
               }
             } else {
               const orders = Object.fromEntries(
                 entries.map((entry) => [entry.order.orderItemId, reservedOrderUnits(entry)]),
               );
               units = Object.values(orders).reduce((sum, value) => sum + value, 0);
+              for (const entry of entries)
+                addOrderUnits(breakdown, entry, orders[entry.order.orderItemId]);
               checkedAt = to;
               (updates.values[item.id] ??= {})[accountId] = {
                 unit: item.unit,
@@ -3106,7 +3354,11 @@ export class StockAvailabilityService {
         if (!Number.isSafeInteger(units))
           throw hold('The unbilled order quantity could not be verified.');
         const oldest = sellers.reduce((at, row) => (row.checkedAt < at ? row.checkedAt : at), to);
-        const result = verifiedReservations(item, physical, oldest, { units, bySeller });
+        const result = verifiedReservations(item, physical, oldest, {
+          units,
+          bySeller,
+          ...(breakdown.size && { reservedOrders: [...breakdown.values()] }),
+        });
         if (persistOrders) {
           versions ??= reservationVersions(ctx, coverage!);
           const version = versions.get(item.id);
@@ -3275,13 +3527,14 @@ export class StockAvailabilityService {
             return false;
           }
         },
-        inventoryBalances: async (saveForInventory) => {
+        inventoryBalances: async (saveForInventory, hardBlocks) => {
           const { before, after, orders } = await (books ??= readBooks());
           const current = verifyStockCheck();
           const items: Record<string, VerifiedItemReservations> = {};
           const issues: Record<string, string> = {};
           const updates: InputChanges = { values: {}, invalid: {} };
           const byItem = new Map<string, ReconciledOrder[]>();
+          const blockers: Record<string, ReservationBlocker[]> = {};
           for (const row of orders) {
             if (!row.affectedItems) {
               if (row.result.status !== 'review') continue;
@@ -3324,6 +3577,8 @@ export class StockAvailabilityService {
             } catch (error) {
               if (!(error instanceof InputError)) throw error;
               issues[item.id] = error.message;
+              const cause = withBlockingOrders(error, byItem.get(item.id) ?? [], item.id);
+              if (cause instanceof BlockedReservations) blockers[item.id] = cause.orders;
             }
           }
           // A concurrent Tally refresh can add an item after this scan selected its stock.
@@ -3342,12 +3597,26 @@ export class StockAvailabilityService {
                 ([id, value]) => !issues[id] || (value.sources && issues[id] !== keepBackUnitIssue),
               ),
             );
+            const mapped = new Set(current.state.listings.map((row) => row.itemId));
+            const affected = Object.keys(issues);
+            const saved = Object.values(verified).filter((row) => row.sources).length;
             this.store.saveInventoryReservationCheck(companyId, to, verified, issues, {
               scope: displayScope,
+              blockers,
+              summary: {
+                verified: Object.keys(verified).length - saved,
+                saved,
+                mappedIssues: affected.filter((id) => mapped.has(id)).length,
+                unmappedUnknown: affected.filter(
+                  (id) => !mapped.has(id) && current.items.get(id)?.physical === null,
+                ).length,
+              },
               complete: true,
               incomplete: Boolean(orderIssues.size || ledgerIssues.size || tallyIssue),
             });
           }
+          if (hardBlocks && !orderIssues.size && !ledgerIssues.size && !tallyIssue)
+            for (const id of Object.keys(blockers)) hardBlocks.set(id, issues[id]);
           const affected = Object.keys(issues);
           if (!affected.length) {
             const incomplete = orderIssues.size || ledgerIssues.size || tallyIssue;
@@ -3406,6 +3675,8 @@ export class StockAvailabilityService {
           let result: VerifiedItemReservations;
           try {
             result = observation(evidence.item, evidence.physical, evidence.orders, updates);
+          } catch (error) {
+            throw withBlockingOrders(error, evidence.orders, itemId);
           } finally {
             if (saveForInventory) {
               evidence.verify();

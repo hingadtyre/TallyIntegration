@@ -1003,8 +1003,8 @@ small {
   z-index: 10;
   padding: 12px 16px;
   width: max-content;
-  max-width: min(22rem, calc(100vw - 16px));
-  max-height: min(18rem, 45vh);
+  max-width: min(26rem, calc(100vw - 16px));
+  max-height: min(25rem, 60vh, var(--reservation-room, 60vh));
   overflow: auto;
   overflow-wrap: anywhere;
   background: var(--white);
@@ -1019,10 +1019,29 @@ small {
   list-style: none;
 }
 .reservation-popover li {
+  padding-block: 4px;
+}
+.reservation-line {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  padding-block: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.reservation-order {
+  margin-top: 4px;
+}
+.reservation-order span:last-child {
+  flex-shrink: 0;
+}
+.reservation-blockers {
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--amber);
+}
+.reservation-summary {
+  display: block;
+  margin-top: 4px;
 }
 .reservation-popover small {
   display: block;

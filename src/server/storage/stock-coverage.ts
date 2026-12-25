@@ -151,6 +151,18 @@ export function checkedOrder(
       (!order.marketplaceStatus ||
         typeof order.statusVerifiedAt !== 'string' ||
         !Number.isFinite(Date.parse(order.statusVerifiedAt)))) ||
+    [
+      order.stockReplacement,
+      order.stockReplacementVerified,
+      order.stockReplacementCancelled,
+      order.stockConfirmedReturn,
+      order.stockCancelledReturn,
+    ].some((flag) => flag !== undefined && flag !== true) ||
+    ((order.stockReplacementVerified || order.stockReplacementCancelled) &&
+      !order.stockReplacement) ||
+    (order.stockFulfilment !== undefined &&
+      order.stockFulfilment !== 'standard' &&
+      order.stockFulfilment !== 'selfShip') ||
     (order.stockReturnObserved !== undefined && order.stockReturnObserved !== true) ||
     (order.stockReturnVerified !== undefined &&
       (order.stockReturnVerified !== true ||

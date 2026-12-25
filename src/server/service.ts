@@ -67,7 +67,14 @@ interface StockPass {
   ordersChecked: number;
   orderFailures: number;
   reservationIssues: string[];
+  blockedItems: Map<string, string>;
   updates: Map<string, InventoryPublishRow>;
+}
+
+interface ReservationScan {
+  companyId: string;
+  pending: Promise<string | void>;
+  blockedItems: Map<string, string>;
 }
 
 function verifyPauseVersion(listings: Listing[], version: unknown) {
@@ -195,7 +202,8 @@ export class InventoryService {
   private tallySyncRequested = false;
   private readonly instanceId = randomUUID();
   private readonly inventoryVisits = new Map<string, { scope: string; pending?: Promise<void> }>();
-  private readonly reservationScans = new Map<string, Promise<string | void>>();
+  private readonly reservationScans = new Map<string, ReservationScan>();
+  private readonly automaticUpdates = new Map<string, Promise<InventoryPublishRow>>();
   private intervals: ReturnType<Store['readPollingIntervals']>;
   private readonly polling: PollingLoop;
   private readonly catalogPolling: PollingLoop;
@@ -622,7 +630,7 @@ export class InventoryService {
       // A first visit may share a scheduled verification. Opening Inventory on its own
       // uses the display check and leaves ordinary sale-triggered dispatch to the stock scheduler.
       const scheduled = this.reservationScans.get(scope);
-      if (scheduled) await scheduled;
+      if (scheduled) await scheduled.pending;
       else await this.inventoryReservations(company.id);
     };
     visit.pending = check();
@@ -637,11 +645,13 @@ export class InventoryService {
   private checkCompanyReservations(companyId: string, scope: string, batch: object) {
     const running = this.reservationScans.get(scope);
     if (running) return running;
-    const check = this.marketplaces!.checkStockOrders(companyId, batch).finally(() =>
-      this.reservationScans.delete(scope),
+    const blockedItems = new Map<string, string>();
+    const pending = this.marketplaces!.checkStockOrders(companyId, batch, blockedItems).finally(
+      () => this.reservationScans.delete(scope),
     );
-    this.reservationScans.set(scope, check);
-    return check;
+    const scan = { companyId, pending, blockedItems };
+    this.reservationScans.set(scope, scan);
+    return scan;
   }
 
   async previewKeepBack(companyId: unknown, itemId: unknown) {
@@ -1630,6 +1640,7 @@ export class InventoryService {
       ordersChecked: 0,
       orderFailures: 0,
       reservationIssues: [],
+      blockedItems: new Map(),
       updates: new Map(),
     };
     if (!this.marketplaces) return pass;
@@ -1664,7 +1675,7 @@ export class InventoryService {
     if (!this.marketplaces) return;
     if (checkOrders) {
       // Known zero quantities can proceed before reading order history.
-      await this.publishPending(companyId, batch, pass.updates, true);
+      await this.publishPending(companyId, batch, pass, true);
       pass.phase = 'reservations';
       const state = this.store.readStockWithoutActivity();
       for (const company of state.companies) {
@@ -1673,11 +1684,13 @@ export class InventoryService {
         if (!coverage) continue;
         const key = 'orders:' + company.id;
         try {
-          const issue = await this.checkCompanyReservations(
+          const scan = this.checkCompanyReservations(
             company.id,
             reservationScopeKey(company.id, coverage),
             batch,
           );
+          const issue = await scan.pending;
+          for (const [id, reason] of scan.blockedItems) pass.blockedItems.set(id, reason);
           if (issue) pass.reservationIssues.push(issue);
           pass.ordersChecked++;
           this.marketplaces.blockedSyncReasons.delete(key);
@@ -1700,20 +1713,24 @@ export class InventoryService {
       }
     }
     pass.phase = 'pending stock';
-    await this.publishPending(companyId, batch, pass.updates, false);
+    await this.publishPending(companyId, batch, pass, false);
     // A calculated Tally publication can itself discover orders for another
     // item. Pick up those destinations in this pass, without retrying failures.
-    if (pass.updates.size) await this.publishPending(companyId, batch, pass.updates, false);
+    if (pass.updates.size) await this.publishPending(companyId, batch, pass, false);
   }
 
   private async publishPending(
     companyId: string | undefined,
     batch: object,
-    attempted: Map<string, InventoryPublishRow>,
+    pass: StockPass,
     zeroOnly: boolean,
   ): Promise<void> {
     if (!this.marketplaces) return;
     const state = this.store.readMappedStock();
+    const attempted = pass.updates;
+    // Every active order scan drains its company's latest pending work when it finishes.
+    // Leave positive jobs for that scan without delaying a newly provable zero.
+    const scanning = new Set([...this.reservationScans.values()].map((scan) => scan.companyId));
     const work = [];
     for (const listing of state.listings) {
       if (
@@ -1738,14 +1755,19 @@ export class InventoryService {
         (listing.packSize !== null &&
           item.physical !== null &&
           availableForMarketplaces(item.physical, 0, item.keepBackUnits) < listing.packSize);
-      if (!zeroOnly || zero) work.push({ listing, item, zero });
+      if (zero || (!zeroOnly && !scanning.has(item.companyId))) work.push({ listing, item, zero });
     }
     work.sort((a, b) => Number(b.zero) - Number(a.zero));
-    for (const { listing, item } of work) {
+    for (const { listing, item, zero } of work) {
       const started = Date.now();
-      const orderOnly = listing.syncPendingItemVersion == null ? listing.orderSyncPending : null;
-      const result = await this.marketplaces.publishInventory(
-        {
+      const block = !zero && pass.blockedItems.get(item.id);
+      let result: InventoryPublishRow;
+      if (block) {
+        // Share only this pass's refusal. Leave every pending marker for the next check.
+        result = { listingId: listing.id, sku: listing.sku, status: 'blocked', message: block };
+      } else {
+        const orderOnly = listing.syncPendingItemVersion == null ? listing.orderSyncPending : null;
+        const intent = {
           companyId: item.companyId,
           listingId: listing.id,
           itemVersion: listing.syncPendingItemVersion ?? item.version,
@@ -1753,9 +1775,18 @@ export class InventoryService {
           ...(orderOnly && { orderOnly }),
           ...(listing.syncPendingItemVersion == null &&
             !orderOnly && { fallbackRetry: listing.fallbackSyncQuantity }),
-        },
-        batch,
-      );
+        };
+        // A new sale can queue another check without changing the Tally version.
+        const key = JSON.stringify([intent, item.id, listing.orderSyncPending]);
+        let pending = this.automaticUpdates.get(key);
+        if (!pending) {
+          pending = this.marketplaces
+            .publishInventory(intent, batch)
+            .finally(() => this.automaticUpdates.delete(key));
+          this.automaticUpdates.set(key, pending);
+        }
+        result = await pending;
+      }
       attempted.set(listing.id, result);
       this.logSlowPhase('stock-listing-sync', started, attempted.size);
       if (result.status !== 'blocked') {
@@ -1826,7 +1857,7 @@ export class InventoryService {
   async idle(): Promise<void> {
     while (this.inventoryRefreshes.size) await Promise.allSettled(this.inventoryRefreshes);
     await Promise.allSettled([...this.inventoryVisits.values()].map((visit) => visit.pending));
-    await Promise.allSettled(this.reservationScans.values());
+    await Promise.allSettled([...this.reservationScans.values()].map((scan) => scan.pending));
     await Promise.all([
       this.polling.idle(),
       this.catalogPolling.idle(),

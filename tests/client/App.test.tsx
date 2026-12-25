@@ -407,7 +407,7 @@ test('the seller filter changes listing identities while preserving the shared i
       within(popup)
         .getAllByRole('listitem')
         .map((row) => row.textContent?.trim()),
-      ['Main Store3', 'Outlet Store1'],
+      ['Flipkart · Main Store3', 'Flipkart · Outlet Store1'],
     );
     fireEvent.keyDown(trigger, { key: 'Escape' });
     assert.equal(screen.queryByRole('region', { name: 'Reserved for orders' }), null);

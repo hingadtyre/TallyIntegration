@@ -464,6 +464,7 @@ for (const missing of ['pickup', 'listing'] as const) {
     s.setPhysical(10);
     s.otherStock.physical = 9;
     const writesBefore = s.f.writes.length;
+    const publish = t.mock.method(s.f.service, 'publishInventory');
     const state = await s.service.refresh();
     const status = await s.coverage();
     assert.equal(status.current, true, status.issue);
@@ -471,6 +472,12 @@ for (const missing of ['pickup', 'listing'] as const) {
     const sibling = state.listings.find((row) => row.id === s.siblingId)!;
     assert.match(sibling.automationStatus!, /SAME-SKU/);
     assert.match(sibling.automationStatus!, /warehouse-a/);
+    assert.ok(sibling.syncPendingItemVersion != null);
+    assert.equal(
+      publish.mock.calls.some((call) => call.arguments[0].listingId === sibling.id),
+      false,
+      'the company scan already blocked this shared stock for the current pass',
+    );
     assert.deepEqual(s.quantities().slice(1), [8, 9]);
     assert.deepEqual(
       s.f.writes.slice(writesBefore).map((write) => write.quantity),
@@ -3274,6 +3281,27 @@ test('losing seller verification during a protected stock no-op leaves it pendin
   await s.service.refresh();
   assert.equal(pending(), null);
   assert.equal(s.f.writes.length, 0);
+});
+
+test('an automatic job already completed by another pass skips another full stock read', async (t) => {
+  const s = await mappedInventory(t);
+  const { companyId } = s.item;
+  const queued = s.service.automation(companyId, true);
+  const listing = queued.listings.find((row) => row.id === s.listing.id)!;
+  const intent = {
+    companyId,
+    listingId: listing.id,
+    listingVersion: listing.version,
+    itemVersion: listing.syncPendingItemVersion!,
+  };
+  await s.service.refresh();
+  assert.equal(s.f.writes.length, 1);
+  const stock = t.mock.method(s.f.service, 'availableStock');
+  const result = await s.f.service.publishInventory(intent);
+  assert.equal(result.status, 'blocked');
+  assert.match(result.message, /no longer current/);
+  assert.equal(stock.mock.callCount(), 0);
+  assert.equal(s.f.writes.length, 1);
 });
 
 test('an explicit stock correction during an order read runs immediately and supersedes the earlier calculated review', async (t) => {

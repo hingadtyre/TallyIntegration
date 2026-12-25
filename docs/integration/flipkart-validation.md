@@ -1,6 +1,12 @@
 # Flipkart connection and listing validation
 
-**Updated 2026-12-03.** Local fixtures cover all five tracked billing checks. The authenticated reads on 23 and 28 November found orders with no courier-return value before and after dispatch. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
+**Updated 2026-12-25.** Local fixtures cover all five tracked billing checks. The authenticated reads on 23 and 28 November found orders with no courier-return value before and after dispatch. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
+
+## Return and replacement checks on 25 December 2026
+
+On one production seller account, a v3 pre-dispatch search returned no ready orders even without the optional date and profile filters. Exact order lookup returned an unheld replacement ready for dispatch. Another held replacement was cancelled. The customer return for the delivered original was cancelled. Two marketplace cancellation results carried a courier-return flag while exact details reported a requested or completed return. The v2 return records identified the corresponding reverse journeys. The forward and reverse shipment IDs differed. [Shipment search states](https://seller.flipkart.com/api-docs/order-api-docs/v3/PostShipmentSearch.html) · [Exact shipments](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/get-shipment-details-by-internal-id) · [Return lifecycle](https://flipkart.github.io/fk-api-platform-docs/docs/order-management-intro) · [Return records](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/2.0.0/get-returns)
+
+A local read-only replay with prior observations modelled on those cases found 25 order items in the standard seller stock scan and 28 after exact checks. The adapter checks both return sources and retains uncertain commitments when evidence is incomplete. This sample establishes the observed responses for four order IDs. It cannot establish completeness for unknown orders or all seller programmes. Verifying the current Tally vouchers, pickup quantities and end-to-end automatic publication on the revised build remains customer acceptance work.
 
 ## Shipment modification time on 3 December 2026
 

@@ -26,6 +26,7 @@ import { HistoryDialog, RemoveMappingDialog, ReviewDialog } from './InventoryDia
 import { MappingDialog } from './MappingDialog.js';
 import { AutomationDialog } from './AutomationDialog.js';
 import { CalculationFeedback } from './CalculationFeedback.js';
+import { ReservationCheckResult } from './InventoryReservations.js';
 
 interface InventoryScreenProps {
   initialReview?: Review | null;
@@ -520,12 +521,7 @@ export function InventoryScreen({
                   Stock reservations
                 </dt>
                 <dd>
-                  <CheckResult
-                    indicator="Checked"
-                    action="Orders checked through"
-                    at={reservations?.lastSuccessfulAt}
-                    failed={reservations?.latestWholeCheckFailed}
-                  />
+                  <ReservationCheckResult check={reservations} />
                 </dd>
               </div>
             </dl>
@@ -949,6 +945,11 @@ export function InventoryScreen({
                     accounts={sellerAccounts}
                     reservations={
                       active && visibleItems.has(item.id) ? reservations?.items[item.id] : undefined
+                    }
+                    blockers={
+                      active && visibleItems.has(item.id)
+                        ? reservations?.blockers?.[item.id]
+                        : undefined
                     }
                     reservationStatus={reservationStatus(item.id)}
                     allListings={state.listings}

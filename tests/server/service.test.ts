@@ -916,3 +916,125 @@ test('Tally zero during an in-flight update is published once after confirmation
     await running.idle();
   }
 });
+
+test('a Tally poll leaves positive work to the active order scan but can still send a new zero', async (t) => {
+  const { s, running, tick } = await scheduledInventory(t);
+  const entered = deferred();
+  const release = deferred();
+  s.onNextOrders(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const publish = t.mock.method(s.f.service, 'publishInventory');
+  const refreshing = running.refreshInventory(s.item.companyId);
+  try {
+    await entered.promise;
+    await tick();
+    assert.equal(publish.mock.callCount(), 0);
+    s.setPhysical(0);
+    await tick();
+    assert.deepEqual(
+      s.f.writes.map((row) => row.quantity),
+      [0],
+    );
+  } finally {
+    release.resolve();
+    await refreshing;
+    running.stop();
+    await running.idle();
+  }
+  assert.equal(publish.mock.callCount(), 1);
+});
+
+test('overlapping automatic passes share the same pending listing check', async (t) => {
+  const { s, running, tick } = await scheduledInventory(t);
+  const entered = deferred();
+  const release = deferred();
+  const getListing = s.f.client.getListing.bind(s.f.client);
+  t.mock.method(s.f.client, 'getListing', async (...args: Parameters<typeof getListing>) => {
+    entered.resolve();
+    await release.promise;
+    return getListing(...args);
+  });
+  const publish = t.mock.method(s.f.service, 'publishInventory');
+  try {
+    await tick();
+    await entered.promise;
+    const refresh = running.refresh(s.item.companyId);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    release.resolve();
+    await refresh;
+    await running.idle();
+    assert.equal(publish.mock.callCount(), 1);
+    assert.deepEqual(
+      s.f.writes.map((row) => row.quantity),
+      [7],
+    );
+  } finally {
+    release.resolve();
+    running.stop();
+    await running.idle();
+  }
+});
+
+test('a reservation block applies to all positive siblings for one pass and leaves other items eligible', async (t) => {
+  const s = await mappedInventory(t, 'manual', {
+    coverage: false,
+    additionalStock: [{ externalId: 'other', name: 'Other', unit: 'pieces', physical: 16 }],
+  });
+  const { companyId } = s.item;
+  s.f.remote.get('seller-a')!.push({
+    ...s.remote,
+    id: 'other-offer',
+    sku: 'OTHER',
+    locations: [{ ...s.remote.locations[0] }],
+  });
+  await s.f.service.refresh(s.account.id);
+  const state = s.service.snapshot();
+  const other = state.items.find((row) => row.externalId === 'other')!;
+  for (const listing of state.listings.filter((row) => row.id !== s.listing.id)) {
+    s.service.mapping({
+      listingId: listing.id,
+      itemId: listing.sku === 'OTHER' ? other.id : s.item.id,
+      listingVersion: listing.version,
+      confirmPackEvidence: true,
+      packSize: 2,
+      packSource: 'manual',
+      sourceScope: 'company',
+      tyreFloor: false,
+    });
+  }
+  await s.enableCoverage();
+  s.service.automation(companyId, true);
+  const issue = 'An unresolved sale needs review.';
+  const scan = t.mock.method(
+    s.f.service,
+    'checkStockOrders',
+    async (_company: string, _batch: object, blocks?: Map<string, string>) => {
+      blocks?.set(s.item.id, issue);
+      return issue;
+    },
+  );
+  const publish = t.mock.method(s.f.service, 'publishInventory');
+  const first = await s.service.refreshInventory(companyId);
+  assert.equal(first.refresh.partial, true);
+  assert.match(first.refresh.message, /2 stock updates need attention/);
+  const siblings = first.listings.filter((row) => row.itemId === s.item.id);
+  assert.equal(siblings.length, 2);
+  for (const row of siblings) {
+    assert.equal(row.automationStatus, issue);
+    assert.equal(row.syncPendingItemVersion, s.item.version);
+  }
+  assert.equal(publish.mock.callCount(), 1);
+  assert.deepEqual(
+    s.f.writes.map((row) => row.quantity),
+    [8],
+  );
+  scan.mock.restore();
+  const next = await s.service.refreshInventory(companyId);
+  assert.equal(next.refresh.partial, false, next.refresh.message);
+  assert.deepEqual(
+    s.f.writes.map((row) => row.quantity),
+    [8, 7, 7],
+  );
+});

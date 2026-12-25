@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from 'react';
 import { availableForMarketplaces, calculateStock } from '../../domain/stock-policy.js';
 import type {
   VerifiedItemReservations,
+  ReservationBlocker,
   Listing,
   SellerAccount,
   StockItem,
@@ -21,6 +22,7 @@ interface OrderCheck {
 export function KeepBackEditor({
   item,
   reservations,
+  blockers,
   reservationStatus,
   accounts,
   busy,
@@ -32,6 +34,7 @@ export function KeepBackEditor({
 }: {
   item: StockItem;
   reservations?: VerifiedItemReservations;
+  blockers?: ReservationBlocker[];
   reservationStatus?: string;
   accounts: Map<string, SellerAccount>;
   busy: boolean;
@@ -223,13 +226,21 @@ export function KeepBackEditor({
               </strong>
             </div>
             <div>
-              <ReservationDetails balance={reservations} accounts={accounts} />
+              <ReservationDetails balance={reservations} blockers={blockers} accounts={accounts} />
               {reservations.sources && reservations.calculatedAt ? (
                 <small>Calculated {formatDateTime(reservations.calculatedAt)}</small>
               ) : (
                 <small>Orders checked through {formatDateTime(reservations.checkedAt)}</small>
               )}
               {inputsChanged && <small>Stock item or keep-back changed since this check.</small>}
+              {reservationStatus && <small>{reservationStatus}</small>}
+            </div>
+          </>
+        ) : !editing && blockers?.length ? (
+          <>
+            <div>Available stock unverified</div>
+            <div>
+              <ReservationDetails blockers={blockers} accounts={accounts} />
               {reservationStatus && <small>{reservationStatus}</small>}
             </div>
           </>

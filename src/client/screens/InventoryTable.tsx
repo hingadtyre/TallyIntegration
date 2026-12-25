@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { billingOnlyMapping } from '../../shared/contracts.js';
 import type {
   DraftEditBaseline,
+  ReservationBlocker,
   VerifiedItemReservations,
   Listing,
   Proposal,
@@ -40,6 +41,7 @@ export function ItemRows({
   busy,
   accounts,
   reservations,
+  blockers,
   reservationStatus,
   allListings,
   demo,
@@ -68,6 +70,7 @@ export function ItemRows({
   busy: boolean;
   accounts: Map<string, SellerAccount>;
   reservations?: VerifiedItemReservations;
+  blockers?: ReservationBlocker[];
   reservationStatus?: string;
   allListings: Listing[];
   demo: boolean;
@@ -140,6 +143,7 @@ export function ItemRows({
               item={item}
               accounts={accounts}
               reservations={reservations}
+              blockers={blockers}
               reservationStatus={reservationStatus}
               busy={busy}
               syncOn={syncOn}

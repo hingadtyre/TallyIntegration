@@ -11,6 +11,7 @@ import { saleDay } from '../../src/server/billing-matcher.js';
 import { BillingService, type BillingSources } from '../../src/server/billing-service.js';
 import { requireStockSource } from '../../src/server/proposals.js';
 import { updateInventoryObservations } from '../../src/server/marketplace-catalog.js';
+import { ScheduledOrderReadBatch } from '../../src/server/scheduled-order-reads.js';
 import { StockAvailabilityService } from '../../src/server/stock-availability.js';
 import { TrackedBillingService } from '../../src/server/tracked-billing.js';
 import {
@@ -792,6 +793,67 @@ test('a shipment survives Flipkart invoice access denial and only a verified inv
   assert.equal(retained.orders[0].orderItemId, sale.orderItemId);
   assert.deepEqual(retained.billed, []);
 });
+
+for (const change of ['none', 'token', 'revision', 'stock history'] as const) {
+  test(`scheduled peers preserve a failed programme retry only for the same seller evidence (change: ${change})`, async (t) => {
+    const f = fixture(t);
+    const peer = marketplaceData('peer', 'other-seller');
+    f.store.updateMarketplace((market, state) => {
+      market.accounts.push(...peer.accounts);
+      market.listings.push({ ...peer.listings[0], id: 'peer-listing' });
+      state.accounts.push({ ...state.accounts[0], id: 'peer' });
+      state.listings.push({ ...state.listings[0], accountId: 'peer', id: 'peer-mapping' });
+    });
+    f.store.updateBilling((billing) =>
+      billing.rules.push({ ...billing.rules[0], accountId: 'peer', ledgerId: 'peer-ledger' }),
+    );
+    const scope = { companyId: f.companyId, accountId: f.accountId };
+    let token = f.accountId;
+    let revision = 1;
+    const tracked = new TrackedBillingService(f.store, f.sources, async (id) => ({
+      token: id === f.accountId ? token : id,
+      revision: id === f.accountId ? revision : 1,
+      verify: () => {},
+    }));
+    const reads: string[] = [];
+    f.sources.orders.reconcileStockOrders = async (seller, orders, previous) => {
+      reads.push(seller);
+      return orders.map((order) => ({
+        ...order,
+        stockFulfilment: 'standard',
+        marketplaceHold: previous.length > 0,
+      }));
+    };
+    f.orders.set('standard', [f.sale('sale')]);
+    f.errors.add('express');
+    const batch = new ScheduledOrderReadBatch();
+    const first = await tracked.check(scope, {}, undefined, batch);
+    assert.equal(first.check.complete, false);
+    if (change === 'revision') revision++;
+    if (change === 'token') token = 'renewed';
+    if (change === 'stock history') {
+      const coverage = f.store.readStockCoverage(f.companyId)!;
+      coverage.orders.push({ accountId: f.accountId, order: f.sale('another') });
+      f.store.saveStockCoverage(coverage);
+    }
+    await tracked.check({ ...scope, accountId: 'peer' }, {}, undefined, batch);
+    f.errors.clear();
+    f.calls.length = 0;
+    const retry = tracked.check(scope, { checkId: first.check.id, retryGroup: 'express' });
+    if (change === 'none') {
+      assert.equal((await retry).check.complete, true);
+      assert.deepEqual(
+        f.calls.map(({ group }) => group),
+        ['express'],
+      );
+      assert.deepEqual(reads.sort(), ['peer', 'seller']);
+    } else {
+      await assert.rejects(retry, /changed or expired/);
+      assert.equal(reads.filter((seller) => seller !== 'peer').length, 2);
+      assert.deepEqual(f.calls, []);
+    }
+  });
+}
 
 test('partial fulfilment results retain verified bills, retry just the failed group and reconcile competing claims', async (t) => {
   const f = fixture(t);

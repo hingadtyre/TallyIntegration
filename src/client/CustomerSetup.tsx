@@ -96,19 +96,27 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           accounts. You can browse the saved inventory during the refresh. The result tells you
           which checks succeeded and which need attention. At the top of Inventory, Tally stock
           shows the last stock read for this company. Look for the marketplace logo and seller name
-          to see when that seller’s listings were last refreshed. Stock reservations shows how far
-          the company-wide order check reached. Each item also shows the orders covered by its own
-          last successful check.
+          to see when that seller’s listings were last refreshed. Stock reservations shows the
+          cutoff for the last complete company check. A partial check can verify some items while
+          others still need attention. The summary lists problems with mapped items separately from
+          unmapped items with unknown stock. Check each item’s own time before using its balance.
         </p>
         <p>
           Inventory shows the marketplace logo and seller name beside each listing’s pickup
           location. On the Tally item, hover over, focus or tap the reserved quantity to see each
-          seller’s share in Tally units. Changing the seller shows its listings and keeps the
-          company-wide reservation total for that item. If a check fails, Calculate, Publish and
-          automatic sync can use the last successful Tally stock or seller reservation input. Open
-          the reserved quantity to see which inputs were used and when they were checked. New orders
-          from responding sellers still count. Listings that depend on a seller’s first reservation
-          check wait until it succeeds. Use Refresh inventory to check again.
+          seller’s share and the Tally units still reserved for each Order ID. Press Down Arrow to
+          scroll the details with the keyboard and Escape to close them. Older checks may have only
+          seller totals. Orders blocking a new check appear separately from the last verified
+          balance. If there is no earlier balance, open Reserved unavailable to see the blocking
+          orders. Changing the seller shows its listings and keeps the company-wide reservation
+          total for that item.
+        </p>
+        <p>
+          If a check fails, Calculate, Publish and automatic sync can use the last successful Tally
+          stock or seller reservation input. Open the reserved quantity to see which inputs were
+          used and when they were checked. New orders from responding sellers still count. Listings
+          that depend on a seller’s first reservation check wait until it succeeds. Use Refresh
+          inventory to check again.
         </p>
         <p>
           New workspaces check Tally stock every minute, Marketplace orders every five minutes and

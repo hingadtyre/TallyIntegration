@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   FlipkartBillingClient,
   FlipkartBillingError,
@@ -54,7 +55,10 @@ type GroupResult = {
   invoiceError?: string;
   observed?: string[];
 };
-type GroupRead = GroupResult & { orders: FlipkartBillingOrder[] };
+type GroupRead = GroupResult & {
+  orders: FlipkartBillingOrder[];
+  search?: { reader: object; orders: FlipkartBillingOrder[]; history: FlipkartBillingOrder[] };
+};
 type Session = {
   id: string;
   from: string;
@@ -336,7 +340,8 @@ export class TrackedBillingService {
               .map((row) => row.group)
           : billingFulfilments;
       let token: string | null = null;
-      let reader: Pick<BillingSources['orders'], 'readFulfilmentOrders'> = this.sources.orders;
+      let reader: Pick<BillingSources['orders'], 'readFulfilmentOrders' | 'reconcileStockOrders'> =
+        this.sources.orders;
       if (!demo && groups.length) {
         try {
           const auth = await this.access(rule.accountId);
@@ -384,6 +389,77 @@ export class TrackedBillingService {
           });
         }
         verifyAccess();
+      }
+      // Exact seller-fulfilled evidence must also reach the tracked-order
+      // review. Receipt confirmation requires a currently observed return.
+      if (token && reader.reconcileStockOrders && initialStock && !retry) {
+        const sellerGroups = reads.filter(
+          (row) =>
+            row.accountId === rule.accountId &&
+            !row.error &&
+            (row.group === 'standard' || row.group === 'selfShip'),
+        );
+        if (sellerGroups.length === 2) {
+          const previous = coverage.orders
+            .filter((row) => row.accountId === rule.accountId)
+            .map((row) => row.order);
+          // The batch reader is scoped to company, seller, token and access revision.
+          // Its group arrays identify the period and invoice options. Reuse both
+          // reconciled arrays together only when the stock journal also agrees.
+          const id = JSON.stringify([companyId, rule.accountId]);
+          const prior = batch && this.scheduledReads.get(batch)?.get(id);
+          const cached = prior?.reads.filter((row) => row.search);
+          const reuse =
+            prior?.revision === revisions.get(id) &&
+            cached?.length === sellerGroups.length &&
+            cached.every(
+              (row, i) =>
+                row.group === sellerGroups[i].group &&
+                row.search?.reader === reader &&
+                row.search.orders === sellerGroups[i].orders,
+            ) &&
+            isDeepStrictEqual(cached[0].search?.history, previous);
+          if (batch)
+            for (const row of sellerGroups)
+              row.search = { reader, orders: row.orders, history: previous };
+          if (reuse) {
+            for (const [i, row] of sellerGroups.entries()) row.orders = cached[i].orders;
+          } else {
+            const original = sellerGroups.flatMap((row) => row.orders);
+            const exact = await reader.reconcileStockOrders(
+              token,
+              original,
+              previous,
+              checkCompetingInvoices,
+              { from, to },
+            );
+            verifyAccess();
+            if (exact !== original) {
+              // Keep untouched programme reads and their group counts. A supplementary
+              // result cannot move a search row to another fulfilment programme.
+              const seen = new Map(
+                sellerGroups.flatMap((row) =>
+                  row.orders.map((order) => [order.orderItemId, row.group] as const),
+                ),
+              );
+              for (const row of sellerGroups) {
+                const updates = exact.filter(
+                  (order) =>
+                    order.stockFulfilment === row.group &&
+                    (!seen.has(order.orderItemId) || seen.get(order.orderItemId) === row.group) &&
+                    order.orderDate >= from &&
+                    order.orderDate <= to,
+                );
+                if (!updates.length) continue;
+                const changed = new Set(updates.map((order) => order.orderItemId));
+                row.orders = [
+                  ...row.orders.filter((order) => !changed.has(order.orderItemId)),
+                  ...updates,
+                ];
+              }
+            }
+          }
+        }
       }
       let bills = byLedger.get(rule.ledgerId);
       if (!bills) {

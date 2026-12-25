@@ -9,6 +9,7 @@ import {
   billingMarketplaceStatus,
   hasUnverifiedCourierReturn,
   isBillEligible,
+  isActiveReplacement,
   isVerifiedCancellation,
   isVerifiedReturn,
   isVerifiedSale,
@@ -704,7 +705,7 @@ export function matchBills(
       isVerifiedCancellation(order) ||
       isVerifiedReturn(order) ||
       shipmentOrders.some((part) => isVerifiedCancellation(part) || isVerifiedReturn(part));
-    const inspectMatchingBill = missingReturn || terminal;
+    const inspectMatchingBill = missingReturn || terminal || isActiveReplacement(order);
     if (
       lookup?.orderItemId === order.orderItemId ||
       order.shipments?.length ||
@@ -823,11 +824,14 @@ export function matchBills(
       // These orders use the full voucher inspection for seller confirmation.
       // An earlier ordinary manual decision must still pass its original fingerprint.
       if (inspectMatchingBill && prior?.billId !== bill.externalId) {
+        // A replacement often shares the parent order ID with the original sale.
+        // Only a distinct order-item number or invoice can select its own voucher.
         const eligibleAutomatic =
-          evidence.previouslyMatchedBills?.get(order.orderItemId) === bill.externalId ||
+          (!order.stockReplacement &&
+            evidence.previouslyMatchedBills?.get(order.orderItemId) === bill.externalId) ||
           (!terminal && canMatchWithoutCourierReturn(rule));
         if (!refMatches || !eligibleAutomatic) {
-          if (refMatches) {
+          if (refMatches && !(order.stockReplacement && rule.reference === 'orderId')) {
             row.status = 'review';
             row.reason = 'Find the original Tally bill and confirm it for this order item.';
           }

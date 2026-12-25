@@ -39,6 +39,8 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
   let physical = 6;
   const dates: (string | undefined)[] = [];
   const source = {
+    orderReads: 0,
+    reconcile: undefined as FlipkartBillingClient['reconcileStockOrders'] | undefined,
     unavailable: '',
     unavailableLedger: '',
     revoked: '',
@@ -132,7 +134,11 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
       async readOrders() {
         throw new Error('Preview is not a stock source');
       },
+      async reconcileStockOrders(...args) {
+        return source.reconcile ? source.reconcile(...args) : args[1];
+      },
       async readStockOrders(token, from, to, includeInvoices) {
+        source.orderReads++;
         if (source.unavailable === token) throw new Error('Offline');
         return structuredClone(
           orders
@@ -221,7 +227,7 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
         recheck,
       ),
     refreshHistory: (accountId?: string) => service.refreshPendingOrders(companyId, accountId),
-    scan: () => service.checkOrders(companyId, {}),
+    scan: (blocks?: Map<string, string>) => service.checkOrders(companyId, {}, blocks),
     inventoryBalance: async () => (await service.inventoryReservations(companyId))[itemId],
     restoreService() {
       f.reopen();
@@ -260,6 +266,219 @@ function returned(order: FlipkartBillingOrder): FlipkartBillingOrder {
     statusVerifiedAt: new Date().toISOString(),
   };
 }
+
+test('a slow bill read does not consume the next listing’s order reuse period', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const s = setup(t);
+  s.confirm();
+  s.source.beforeBills = async () => t.mock.timers.tick(21_000);
+  const batch = {};
+  for (let listing = 0; listing < 3; listing++)
+    assert.equal((await s.available(batch)).reservedUnits, 1);
+  assert.equal(s.source.orderReads, 1);
+  t.mock.timers.tick(20_001);
+  await s.available(batch);
+  assert.equal(s.source.orderReads, 2);
+});
+
+function billedDelivery(t: TestContext) {
+  const s = setup(t);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].field = 'narration';
+    data.rules[0].reference = 'invoiceNumber';
+  });
+  s.confirm();
+  const seller = 'seller-0';
+  const sale: FlipkartBillingOrder = {
+    ...s.orders.get(seller)![0],
+    invoiceNumber: 'INV-001',
+    stockShipmentId: 'shipment',
+    stockDisposition: 'uncertain',
+    stockDispatchObserved: true,
+    eligibilityUnverified: true,
+    postDispatchWithoutCourierReturn: true,
+    marketplaceStatus: 'DELIVERED',
+    marketplaceHold: false,
+    statusVerifiedAt: new Date(Date.now() - 2000).toISOString(),
+  };
+  const voucher = { ...s.bill(), reference: '', narration: 'INV-001' };
+  s.bills.set(seller, [voucher]);
+  s.orders.set(seller, [sale]);
+  const disputed: FlipkartBillingOrder = {
+    ...returned(sale),
+    marketplaceStatus: 'RETURN_REQUESTED',
+    statusVerifiedAt: new Date(Date.now() - 1000).toISOString(),
+    stockReturnVerified: undefined,
+    stockReconciliationRequired: true,
+  };
+  return { s, sale, seller, voucher, disputed };
+}
+
+test('a cancelled return requires the exact delivered sale and its original current deduction', async (t) => {
+  const { s, sale, seller, voucher, disputed } = billedDelivery(t);
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.orders.set(seller, [disputed]);
+  await s.track();
+  const blocks = new Map<string, string>();
+  await s.scan(blocks);
+  assert.match(blocks.get(s.itemId)!, /unresolved sale/);
+  const attempt = s.f.store.readInventoryReservations()[s.companyId];
+  assert.equal(attempt.blockers?.[s.itemId][0].orderId, sale.orderId);
+  assert.equal(attempt.summary?.mappedIssues, 1);
+  s.restoreService();
+  const delivery = { ...sale, statusVerifiedAt: new Date().toISOString() };
+  s.orders.set(seller, [delivery]);
+  await assert.rejects(s.available(), /unresolved sale/);
+  const confirmed = {
+    ...delivery,
+    statusVerifiedAt: new Date().toISOString(),
+    stockCancelledReturn: true as const,
+  };
+  s.orders.set(seller, [confirmed]);
+  s.bills.clear();
+  await assert.rejects(s.available(), /original Tally/);
+  s.bills.set(seller, [{ ...voucher, externalId: 'different' }]);
+  await assert.rejects(s.available(), /original Tally/);
+  s.bills.set(seller, [voucher]);
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.source.unavailableLedger = seller;
+  await assert.rejects(s.available(), /original Tally/);
+  s.source.unavailableLedger = '';
+  s.restoreService();
+  s.orders.set(seller, [{ ...delivery, statusVerifiedAt: new Date().toISOString() }]);
+  await assert.rejects(s.available(), /unresolved sale|original Tally/);
+});
+
+for (const conflict of [false, true]) {
+  test(`a ledger outage cannot reuse a saved zero when ${conflict ? 'the return conflicts with delivery' : 'the next delivery omits cancelled-return proof'}`, async (t) => {
+    const { s, sale, seller, disputed } = billedDelivery(t);
+    assert.equal((await s.available()).reservedUnits, 0);
+    if (!conflict) {
+      s.orders.set(seller, [disputed]);
+      await assert.rejects(s.available(), /unresolved sale/);
+      s.orders.set(seller, [
+        { ...sale, stockCancelledReturn: true, statusVerifiedAt: new Date().toISOString() },
+      ]);
+      assert.equal((await s.available()).reservedUnits, 0);
+    }
+    s.restoreService();
+    // The first outage and the changed order must coincide while the saved zero is still valid.
+    const saved = () => s.f.store.readReservationInputs(s.companyId)[s.itemId]?.[seller];
+    assert.equal(saved()?.units, 0);
+    s.source.unavailableLedger = seller;
+    s.orders.set(seller, [
+      {
+        ...(conflict ? disputed : sale),
+        statusVerifiedAt: new Date().toISOString(),
+        ...(conflict && { marketplaceStatus: 'CANCELLED', stockReturnConflict: true }),
+      },
+    ]);
+    await assert.rejects(s.available(), /unresolved sale/);
+    const order = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
+    assert.equal(order.stockCancelledReturn, undefined);
+    assert.equal(order.stockReturnConflict, conflict ? true : undefined);
+    assert.equal(order.stockReconciliationRequired, true);
+    assert.equal(order.stockReturnObserved, true);
+    assert.equal(saved(), undefined);
+  });
+}
+
+test('a confirmed courier return resolves the cancellation search conflict without adding stock', async (t) => {
+  const { s, sale, seller, disputed } = billedDelivery(t);
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.orders.set(seller, [
+    { ...disputed, marketplaceStatus: 'CANCELLED', stockReturnConflict: true },
+  ]);
+  await s.track();
+  await assert.rejects(s.available(), /unresolved sale/);
+  s.orders.set(seller, [
+    { ...returned(sale), marketplaceStatus: 'RETURN_REQUESTED', stockConfirmedReturn: true },
+  ]);
+  assert.equal((await s.available()).available, 6);
+  assert.equal(
+    s.f.store.readStockCoverage(s.companyId)!.orders[0].order.sellableReturnToken,
+    undefined,
+  );
+});
+
+test('a replacement shares an order ID but reserves its own pack until its verified cancellation', async (t) => {
+  const { s, sale, seller } = billedDelivery(t);
+  assert.equal((await s.available()).reservedUnits, 0);
+  const replacement: FlipkartBillingOrder = {
+    ...sale,
+    orderItemId: 'replacement',
+    stockShipmentId: 'replacement-shipment',
+    invoiceNumber: null,
+    postDispatchWithoutCourierReturn: undefined,
+    marketplaceStatus: 'READY_TO_DISPATCH',
+    stockReplacement: true,
+    stockReplacementVerified: true,
+    billingPreDispatchWithoutCourierReturn: true,
+  };
+  delete replacement.stockDispatchObserved;
+  s.orders.set(seller, [sale, replacement]);
+  await s.track();
+  assert.equal((await s.available()).reservedUnits, 1);
+  await s.scan();
+  const check = s.f.store.readInventoryReservations()[s.companyId];
+  assert.deepEqual(check.items[s.itemId].reservedOrders, [
+    { accountId: seller, orderId: sale.orderId, units: 1 },
+  ]);
+  s.restoreService();
+  s.orders.set(seller, [sale]);
+  assert.equal((await s.available()).reservedUnits, 1);
+  s.orders.set(seller, [
+    sale,
+    {
+      ...replacement,
+      marketplaceStatus: 'CANCELLED',
+      stockReplacementCancelled: true,
+      stockReplacementVerified: undefined,
+      billingPreDispatchWithoutCourierReturn: undefined,
+      stockDisposition: 'cancelled',
+      eligibilityUnverified: undefined,
+      statusVerifiedAt: new Date().toISOString(),
+    },
+  ]);
+  assert.equal((await s.available()).reservedUnits, 0);
+});
+
+test('an omitted replacement is observed by the stock scan and tracked review and needs a separate deduction', async (t) => {
+  const { s, sale, seller, voucher } = billedDelivery(t);
+  assert.equal((await s.available()).reservedUnits, 0);
+  const replacement: FlipkartBillingOrder = {
+    ...sale,
+    orderItemId: 'child',
+    stockShipmentId: 'parcel',
+    stockFulfilment: 'standard',
+    stockReplacement: true,
+    stockReplacementVerified: true,
+    invoiceNumber: 'INV-002',
+    marketplaceStatus: 'SHIPPED',
+  };
+  s.source.reconcile = async (token, orders, previous, includeInvoices, period) => {
+    assert.equal(token, seller);
+    assert.equal(includeInvoices, true);
+    assert.ok(period && period.from <= sale.orderDate && period.to >= sale.orderDate);
+    assert.ok(previous.some((o) => o.orderItemId === sale.orderItemId));
+    return [...orders, replacement];
+  };
+  await s.scan();
+  const tracked = await s.track();
+  assert.ok(tracked.observed.has('child'));
+  assert.equal((await s.available()).reservedUnits, 1);
+  s.bills.set(seller, [
+    voucher,
+    { ...voucher, externalId: 'own-bill', number: 'B2', narration: 'INV-002' },
+  ]);
+  assert.equal((await s.available()).reservedUnits, 0);
+  const proofs = Object.fromEntries(
+    s.f.store
+      .readStockCoverage(s.companyId)!
+      .orders.map(({ order }) => [order.orderItemId, order.verifiedDeduction?.billId]),
+  );
+  assert.deepEqual(proofs, { line: 'voucher', child: 'own-bill' });
+});
 
 test('reservation verification rereads stock without history and rejects a changed balance', async (t) => {
   const s = setup(t);
@@ -1591,6 +1810,10 @@ test('a scheduled check saves each verified balance and keeps prior figures for 
     unit: 'ea',
     keepBackUnits: 1,
     units: 4,
+    reservedOrders: [
+      { accountId: 'seller-0', orderId: 'purchase-0', units: 3 },
+      { accountId: 'seller-1', orderId: 'purchase-1', units: 1 },
+    ],
     bySeller: [
       { accountId: 'seller-0', units: 3 },
       { accountId: 'seller-1', units: 1 },

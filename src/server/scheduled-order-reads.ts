@@ -2,7 +2,10 @@ import { FlipkartBillingClient, type FlipkartBillingOrder } from '../adapters/fl
 import type { TallyCompany, TallySalesBill } from '../adapters/tally.js';
 import type { BillingSources } from './billing-service.js';
 
-type OrderReader = Pick<BillingSources['orders'], 'readStockOrders' | 'readFulfilmentOrders'>;
+type OrderReader = Pick<
+  BillingSources['orders'],
+  'readStockOrders' | 'reconcileStockOrders' | 'readFulfilmentOrders'
+>;
 
 /** Fresh for each order timer tick. Only equal, read-only requests share observations. */
 export class ScheduledOrderReadBatch {
@@ -37,6 +40,7 @@ export class ScheduledOrderReadBatch {
     const groups = new Map<string, Promise<FlipkartBillingOrder[]>>();
     const reader: OrderReader = {
       readStockOrders: sourceReader.readStockOrders?.bind(sourceReader),
+      reconcileStockOrders: sourceReader.reconcileStockOrders?.bind(sourceReader),
       readFulfilmentOrders:
         readGroup &&
         ((access, from, to, group, invoices = false) => {

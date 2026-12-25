@@ -3,6 +3,7 @@ import {
   type BillingFulfilment,
   type MarketplaceOrderLookup,
 } from '../shared/billing-contracts.js';
+import { reconcileStockEvidence, type ExactStockLine } from './flipkart-stock-orders.js';
 
 interface BillingShipmentEvidence {
   invoiceNumber: string | null;
@@ -34,6 +35,16 @@ interface BillingShipmentEvidence {
   stockReturnVerified?: true;
   /** Search and detail agreed on stock identity but disagreed about a cancellation and return. */
   stockReturnConflict?: true;
+  /** Explicitly identified by Flipkart, independent of order item numbering. */
+  stockReplacement?: true;
+  /** Exact active replacement without a hold, return or conflicting status. */
+  stockReplacementVerified?: true;
+  /** The delivered original's return was cancelled, not the original sale. */
+  stockCancelledReturn?: true;
+  /** Exact shipment details verified cancellation of a replacement before pickup. */
+  stockReplacementCancelled?: true;
+  /** Exact shipment and reverse shipment evidence agree on this return. */
+  stockConfirmedReturn?: true;
 }
 
 export interface FlipkartBillingShipment extends BillingShipmentEvidence {
@@ -50,6 +61,8 @@ export interface FlipkartBillingOrder extends BillingShipmentEvidence {
   orderDate: string;
   /** Exact shipment on an individual stock search observation. */
   stockShipmentId?: string;
+  /** Seller fulfilment confirmed by the supplemental exact shipment lookup. */
+  stockFulfilment?: 'standard' | 'selfShip';
   /** Verified quantities and evidence by shipment for a multi-shipment item. */
   shipments?: FlipkartBillingShipment[];
 }
@@ -111,6 +124,11 @@ export function shipmentEvidence(
     'stockReturnObserved',
     'stockReturnVerified',
     'stockReturnConflict',
+    'stockReplacement',
+    'stockReplacementVerified',
+    'stockCancelledReturn',
+    'stockReplacementCancelled',
+    'stockConfirmedReturn',
   ] as const) {
     if (order[key] !== undefined) Object.assign(part, { [key]: order[key] });
   }
@@ -183,7 +201,18 @@ export function summarizeShipments(
     ...(shipments.some((part) => part.stockDispatchObserved) && { stockDispatchObserved: true }),
     ...(shipments.some((part) => part.stockReturnObserved) && { stockReturnObserved: true }),
     ...(allReturned && { stockReturnVerified: true }),
+    ...(allReturned &&
+      shipments.every((part) => part.stockConfirmedReturn) && { stockConfirmedReturn: true }),
     ...(shipments.some((part) => part.stockReturnConflict) && { stockReturnConflict: true }),
+    ...(shipments.some((part) => part.stockReplacement) && { stockReplacement: true }),
+    ...(shipments.every((part) => part.stockReplacementVerified) && {
+      stockReplacementVerified: true,
+    }),
+    ...(shipments.every((part) => part.stockCancelledReturn) && { stockCancelledReturn: true }),
+    ...(allCancelled &&
+      shipments.every((part) => part.stockReplacementCancelled) && {
+        stockReplacementCancelled: true,
+      }),
     ...(shipments.some((part) => part.stockReconciliationRequired) && {
       stockReconciliationRequired: true,
     }),
@@ -643,6 +672,10 @@ function collectShipment(
         verifiedShipment && { billingPreDispatchWithoutCourierReturn: true }),
       ...(postDispatchWithoutCourierReturn && { postDispatchWithoutCourierReturn: true }),
       ...(includeExceptions && { stockShipmentId: shipmentId }),
+      ...(includeExceptions &&
+        (item.is_replacement === true || item.isReplacement === true) && {
+          stockReplacement: true,
+        }),
       ...(includeExceptions && returnConflicts?.has(id) && { stockReturnConflict: true }),
       ...(eligibilityUnverified && { eligibilityUnverified: true }),
       ...(disposition && { stockDisposition: disposition }),
@@ -725,6 +758,7 @@ function rememberLine(
   if (previous?.order.stockDispatchObserved) order.stockDispatchObserved = true;
   if (previous?.order.stockReconciliationRequired) order.stockReconciliationRequired = true;
   if (previous?.order.stockReturnConflict) order.stockReturnConflict = true;
+  if (previous?.order.stockReplacement) order.stockReplacement = true;
   if (includeExceptions && previous) {
     if (
       (previous.order.stockDisposition === 'cancelled' && line.dispatchObserved) ||
@@ -1020,6 +1054,116 @@ export class FlipkartBillingClient {
       'stock',
       optionalInvoices,
     );
+  }
+
+  /** Supplement a completed seller stock search without weakening its evidence on lookup failure. */
+  async reconcileStockOrders(
+    token: string,
+    orders: FlipkartBillingOrder[],
+    previous: FlipkartBillingOrder[],
+    includeInvoices = false,
+    coverage?: { from: string; to: string },
+  ): Promise<FlipkartBillingOrder[]> {
+    verifyToken(token);
+    const reconciled = await reconcileStockEvidence(
+      orders,
+      previous,
+      this.options.now ?? Date.now,
+      async (url) => (await this.observedRequest(token, url)).data,
+      (ids) => this.exactStockLines(token, ids),
+      coverage,
+    );
+    if (!includeInvoices || reconciled === orders) return reconciled;
+    const unchanged = new Set(orders);
+    const invoices = new Map<string, ShipmentLine>();
+    for (const order of reconciled) {
+      const shipmentId = order.stockShipmentId;
+      if (
+        unchanged.has(order) ||
+        !shipmentId ||
+        order.invoiceNumber ||
+        order.marketplaceHold ||
+        (order.stockReplacement &&
+          !order.stockReplacementVerified &&
+          !order.stockConfirmedReturn) ||
+        !(order.stockConfirmedReturn || invoiceStatuses.has(order.marketplaceStatus ?? ''))
+      )
+        continue;
+      invoices.set(shipmentLineKey(shipmentId, order.orderItemId), {
+        order,
+        shipmentId,
+        invoiceEligible: true,
+        dispatchObserved: !!order.stockDispatchObserved,
+      });
+    }
+    await this.addInvoiceNumbers(token, invoices, true);
+    return reconciled;
+  }
+
+  private async exactStockLines(token: string, ids: string[]): Promise<ExactStockLine[]> {
+    const url = new URL('https://api.flipkart.net/sellers/v3/shipments');
+    url.searchParams.set('orderIds', ids.join(','));
+    const { data, observedAt } = await this.observedRequest(token, url.href, url.href);
+    const result = record(data);
+    if (
+      !Array.isArray(result.shipments) ||
+      result.shipments.length > 100 ||
+      result.hasMore ||
+      result.nextPageUrl
+    )
+      incomplete();
+    const lines: ExactStockLine[] = [];
+    for (const value of result.shipments) {
+      const shipment = record(value);
+      if (!Array.isArray(shipment.orderItems) || !shipment.orderItems.length) incomplete();
+      for (const raw of shipment.orderItems) {
+        const item = record(raw);
+        const orderId = identifier(item.orderId);
+        if (!ids.includes(orderId) || lines.length >= 1000) incomplete();
+        const replacement = item.is_replacement ?? item.isReplacement;
+        const rto = hasReturnAddOn(item);
+        if (
+          !sellerStockScope.shipmentTypes.includes(identifier(shipment.shipmentType)) ||
+          !profileNames.NON_FBF.has(identifier(item.serviceProfile)) ||
+          typeof shipment.hold !== 'boolean' ||
+          typeof replacement !== 'boolean' ||
+          (item.isReplacement != null && item.isReplacement !== replacement) ||
+          (item.courierReturn != null && typeof item.courierReturn !== 'boolean') ||
+          rto === undefined
+        )
+          incomplete();
+        const date = sellerTimestamp(item.orderDate);
+        const status = identifier(item.status);
+        if (
+          item.cancellationDate != null &&
+          (status !== 'CANCELLED' || sellerTimestamp(item.cancellationDate) < date)
+        )
+          incomplete();
+        lines.push({
+          order: {
+            orderId,
+            orderItemId: identifier(item.orderItemId),
+            orderDate: new Date(date).toISOString(),
+            stockShipmentId: identifier(shipment.shipmentId),
+            stockFulfilment: shipment.shipmentType === 'SELF' ? 'selfShip' : 'standard',
+            locationId: identifier(shipment.locationId),
+            listingId: identifier(item.listingId),
+            sku: identifier(item.sku),
+            quantity: orderQuantity(item.quantity),
+            invoiceNumber: null,
+            marketplaceStatus: status,
+            marketplaceHold: shipment.hold,
+            statusVerifiedAt: observedAt,
+            ...(replacement && { stockReplacement: true }),
+          },
+          courierReturn: rto || item.courierReturn === true,
+          omitted: !rto && item.courierReturn == null,
+          beforePickup: preDispatch.includes(status),
+          dispatched: postDispatch.includes(status),
+        });
+      }
+    }
+    return lines;
   }
 
   async readFulfilmentOrders(
