@@ -9,7 +9,7 @@ import { requireCompany } from './validation.js';
 
 export function stockConfiguration(
   state: ListingStock,
-  market: MarketplaceData,
+  market: Pick<MarketplaceData, 'accounts' | 'listings'>,
   billing: BillingData,
   companyId: string,
   signatureScope: 'company' | 'legacy-company' | 'legacy-shared-seller' = 'company',

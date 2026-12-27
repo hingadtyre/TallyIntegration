@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
-import { readMarketplace } from '../../../src/server/storage/marketplace-records.js';
+import { DatabaseSync } from 'node:sqlite';
+import { automaticRetryAt, blocksListing } from '../../../src/server/marketplace-publication.js';
+import {
+  readMarketplace,
+  writeMarketplace,
+} from '../../../src/server/storage/marketplace-records.js';
 import { marketplaceData } from '../../support/marketplace-fixture.js';
 import { queryFile, storageFixture as fixture } from '../../support/server-fixture.js';
 
@@ -17,6 +22,98 @@ test('a legacy account placeholder is not a marketplace account until explicitly
   });
   assert.equal(store.read().accounts[0].id, 'flipkart-primary');
   assert.deepEqual(store.readMarketplace(), { accounts: [], listings: [], changes: [] });
+});
+
+test('stock configuration reads the current catalogue without loading or replacing change history', (t) => {
+  const f = fixture(t);
+  const store = f.open();
+  const expected = marketplaceData(store.read().accounts[0].id);
+  store.updateMarketplace((market) => Object.assign(market, expected));
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const catalogue = store.readMarketplaceCatalogue();
+  const queries = prepare.mock.calls.map(({ arguments: [sql] }) => sql).join('\n');
+  prepare.mock.restore();
+  assert.doesNotMatch(queries, /\bmarketplace_changes\b/i);
+  assert.deepEqual(catalogue, { accounts: expected.accounts, listings: expected.listings });
+  queryFile(f.file, (db) => {
+    // @ts-expect-error A partial read cannot replace the marketplace's durable attempts.
+    assert.throws(() => writeMarketplace(db, catalogue), /Invalid stored state/);
+  });
+  assert.deepEqual(store.readMarketplace(), expected);
+  store.updateMarketplace((market) => {
+    market.listings[0].locations[0].quantity = 3;
+  });
+  assert.equal(store.readMarketplaceCatalogue().listings[0].locations[0].quantity, 3);
+  assert.equal(catalogue.listings[0].locations[0].quantity, 5);
+});
+
+test('listing checks keep old unresolved attempts, pickup scope and retry order across sellers', (t) => {
+  const f = fixture(t);
+  const store = f.open();
+  const first = marketplaceData(store.read().accounts[0].id);
+  const second = marketplaceData('second-account', 'seller-b');
+  const [listing] = first.listings;
+  const [attempt] = first.changes;
+  const edit = attempt.edit;
+  assert.equal(edit.kind, 'stock');
+  const history = [
+    { ...attempt, id: 'latest', state: 'failed' as const },
+    {
+      ...attempt,
+      id: 'other-pickup',
+      state: 'confirmed' as const,
+      edit: { ...edit, locationId: 'warehouse-2' },
+    },
+    { ...attempt, id: 'prior', state: 'failed' as const },
+    ...Array.from({ length: 120 }, (_, i) => ({
+      ...attempt,
+      id: 'success-' + i,
+      state: 'confirmed' as const,
+    })),
+    { ...attempt, id: 'old-failure', state: 'failed' as const },
+    { ...attempt, id: 'unresolved', state: 'uncertain' as const },
+  ];
+  store.updateMarketplace((market, state) => {
+    state.accounts.push({
+      id: 'second-account',
+      marketplace: 'flipkart',
+      name: 'Second seller',
+      status: 'demo',
+    });
+    market.accounts.push(...first.accounts, ...second.accounts);
+    market.listings.push(listing, ...second.listings);
+    market.changes.push(
+      second.changes[0],
+      { ...attempt, id: 'other-listing', listingId: 'other' },
+      ...history,
+    );
+  });
+  const before = store.readMarketplace();
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const selected = store.readMarketplaceForListing(listing.accountId, listing.id);
+  const queries = prepare.mock.calls.map(({ arguments: [sql] }) => sql).join('\n');
+  prepare.mock.restore();
+  assert.match(queries, /FROM marketplace_changes\s+WHERE account_id = \? AND listing_id = \?/i);
+  assert.doesNotMatch(queries, /FROM marketplace_changes\s+ORDER BY/i);
+  assert.deepEqual(selected.listings, before.listings);
+  assert.deepEqual(selected.changes, history);
+  assert.equal(
+    selected.changes.find((change) => blocksListing(change, listing.accountId, listing.id))?.id,
+    'unresolved',
+  );
+  assert.equal(
+    automaticRetryAt(selected.changes, listing, edit),
+    Date.parse(attempt.updatedAt) + 60_000,
+  );
+  assert.deepEqual(
+    store.readMarketplaceForListing('second-account', listing.id).changes,
+    second.changes,
+  );
+  queryFile(f.file, (db) => {
+    // @ts-expect-error The scoped history cannot overwrite attempts for other sellers or listings.
+    assert.throws(() => writeMarketplace(db, selected), /Invalid stored state/);
+  });
+  assert.deepEqual(store.readMarketplace(), before);
 });
 
 test('marketplace observations and changes survive restart and Inventory updates without shared mutable reads', (t) => {

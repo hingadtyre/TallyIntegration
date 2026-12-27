@@ -122,8 +122,8 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
                 {formatInterval(settings.marketplaceSeconds)}
               </span>
               <small>
-                Checks Tally bills and updates unbilled reservations once starting stock is
-                confirmed.
+                Refreshes Order matching independently of stock updates. Once you confirm starting
+                stock, this interval also controls reservation checks.
               </small>
             </label>
             <label className="field">

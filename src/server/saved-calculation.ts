@@ -8,6 +8,8 @@ import {
   type VerifiedItemReservations,
 } from '../shared/contracts.js';
 import { startTrackingMessage } from '../shared/stock-coverage.js';
+import { availableForMarketplaces } from '../domain/stock-policy.js';
+import { desiredStock } from './proposals.js';
 import { saleDay } from '../domain/sale-day.js';
 import { coverageIssue, readBillingClaims, reservationVersions } from './stock-availability.js';
 import { stockConfiguration } from './stock-configuration.js';
@@ -45,7 +47,12 @@ export function savedReservations(
   resumeSellerVerified?: (id: string) => boolean,
 ) {
   const coverage = store.readStockCoverage(companyId);
-  const ctx = stockConfiguration(state, store.readMarketplace(), store.readBilling(), companyId);
+  const ctx = stockConfiguration(
+    state,
+    store.readMarketplaceCatalogue(),
+    store.readBilling(),
+    companyId,
+  );
   const now = Date.now();
   const problem = coverage ? coverageIssue(coverage, ctx.signature, now) : startTrackingMessage;
   const cutoff = coverage?.checkedThrough;
@@ -113,6 +120,43 @@ export function savedReservations(
       checkedAt: observation.checkedAt,
       fallback: !!observation.sources,
     };
+  };
+}
+
+/** A failed poll supplied no new balance. This only defers a confirmed retry,
+ * never clears the receipt or supplies evidence for a marketplace write. */
+export function offlineRetryCheck(
+  store: Store,
+  state: ListingStock,
+  sellerVerified: (id: string) => boolean,
+) {
+  const checks = new Map<string, ReturnType<typeof savedReservations>>();
+  return (listing: Listing, item: StockItem) => {
+    if (listing.observed == null || listing.orderProposalPending || item.physical == null)
+      return false;
+    try {
+      const { companyId } = item;
+      let reservations = checks.get(companyId);
+      if (!reservations) {
+        const ids = new Set(
+          state.items.filter((row) => row.companyId === companyId).map((row) => row.id),
+        );
+        const selected = state.listings.filter((row) => row.itemId && ids.has(row.itemId));
+        reservations = savedReservations(store, state, companyId, selected, sellerVerified);
+        checks.set(companyId, reservations);
+      }
+      const saved = reservations(item);
+      const available = availableForMarketplaces(item.physical, saved.units, item.keepBackUnits);
+      const desired = desiredStock(state, listing, 'current', available, item);
+      return (
+        saved.fallback &&
+        listing.observed <= desired &&
+        (!!listing.orderSyncPending || listing.fallbackSyncQuantity === desired)
+      );
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      return false;
+    }
   };
 }
 

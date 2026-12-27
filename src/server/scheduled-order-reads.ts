@@ -7,7 +7,7 @@ type OrderReader = Pick<
   'readStockOrders' | 'reconcileStockOrders' | 'readFulfilmentOrders'
 >;
 
-/** Fresh for each order timer tick. Only equal, read-only requests share observations. */
+/** Fresh for each independent order check. Only equal, read-only requests share observations. */
 export class ScheduledOrderReadBatch {
   private readonly cutoffs = new Map<string, string>();
   private readonly sellers = new Map<

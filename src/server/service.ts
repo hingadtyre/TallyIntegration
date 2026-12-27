@@ -24,7 +24,7 @@ import type {
 import type { InventoryPublication, MarketplaceService } from './marketplace-service.js';
 import { isVerifiedSale, trackedSince } from '../shared/stock-coverage.js';
 import { canMapOrderForBilling } from './billing-matcher.js';
-import { savedReservations } from './saved-calculation.js';
+import { offlineRetryCheck, savedReservations } from './saved-calculation.js';
 import { coverageIssue } from './stock-availability.js';
 import { checkManualKeepBack } from './marketplace-keep-back.js';
 import { pickupChoices, verifyOrderMapping } from './marketplace-catalog.js';
@@ -67,6 +67,7 @@ interface InventoryDependencies {
 }
 
 interface StockPass {
+  tallyPoll: boolean;
   phase: 'zero stock' | 'reservations' | 'pending stock';
   ordersChecked: number;
   orderFailures: number;
@@ -229,11 +230,13 @@ export class InventoryService {
   private readonly inventoryVisits = new Map<string, { scope: string; pending?: Promise<void> }>();
   private readonly reservationScans = new Map<string, ReservationScan>();
   private readonly automaticUpdates = new Map<string, Promise<InventoryPublication>>();
+  private readonly plannedUpdates = new Map<string, StockPass>();
+  private readonly confirmedRetries = new Map<string, string | number>();
   private intervals: ReturnType<Store['readPollingIntervals']>;
   private readonly polling: PollingLoop;
   private readonly catalogPolling: PollingLoop;
   private readonly orderPolling: PollingLoop;
-  private scheduledBilling?: Promise<void>;
+  private readonly billingPolling: PollingLoop;
   private readonly confirmationPolling: PollingLoop;
   private readonly draftPolling: PollingLoop;
   private readonly draftClock: () => number;
@@ -293,11 +296,23 @@ export class InventoryService {
       timers: dependencies.timers,
     });
     this.orderPolling = new PollingLoop({
-      task: () => this.checkScheduledOrders(),
+      task: async () => {
+        const pass = await this.syncPending(undefined, 'order-poll', new ScheduledOrderReadBatch());
+        return pass.orderFailures === 0;
+      },
       intervalMilliseconds: () => this.intervals.marketplaceSeconds * 1000,
       enabled: liveMarketplace,
       nextRunChanged: () => {},
       unexpectedError: (error) => this.diagnostics.error('order-sync', error),
+      timers: dependencies.timers,
+    });
+    // A stock pass can span several intervals, including while a manual refresh owns its queue.
+    this.billingPolling = new PollingLoop({
+      task: () => this.checkScheduledBills(),
+      intervalMilliseconds: () => this.intervals.marketplaceSeconds * 1000,
+      enabled: liveMarketplace,
+      nextRunChanged: () => {},
+      unexpectedError: (error) => this.diagnostics.error('tracked-billing', error),
       timers: dependencies.timers,
     });
     this.confirmationPolling = new PollingLoop({
@@ -1434,6 +1449,7 @@ export class InventoryService {
     this.polling.settingsChanged();
     this.catalogPolling.settingsChanged();
     this.orderPolling.settingsChanged();
+    this.billingPolling.settingsChanged();
     return this.snapshot();
   }
 
@@ -1647,21 +1663,10 @@ export class InventoryService {
       this.diagnostics.write(operation, `Elapsed ${elapsed} ms, count ${count}`, 'warning');
   }
 
-  private async checkScheduledOrders(): Promise<boolean> {
-    const batch = this.scheduledBilling ? undefined : new ScheduledOrderReadBatch();
-    const pass = await this.syncPending(undefined, 'order-poll', batch);
-    // A slow history check must not delay the next reservation poll or start another sweep.
-    if (batch) {
-      this.scheduledBilling = this.checkScheduledBills(batch)
-        .catch((error) => this.diagnostics.error('tracked-billing', error))
-        .finally(() => {
-          this.scheduledBilling = undefined;
-        });
-    }
-    return pass.orderFailures === 0;
-  }
-
-  private async checkScheduledBills(batch: ScheduledOrderReadBatch): Promise<void> {
+  private async checkScheduledBills(): Promise<boolean> {
+    // Share reads among billing peers only. Stock needs its own cutoff and a voucher
+    // read between its two balance checks before it can release a reservation.
+    const batch = new ScheduledOrderReadBatch();
     // A billing-only seller can have a confirmed rule and tracking date without stock coverage.
     for (const { companyId, accountId } of this.store.readBilling().rules) {
       if (!this.store.readBillingTrackingStart(companyId)) continue;
@@ -1675,6 +1680,7 @@ export class InventoryService {
         this.diagnostics.error('tracked-billing', error);
       }
     }
+    return true;
   }
 
   private async syncPending(
@@ -1684,6 +1690,7 @@ export class InventoryService {
   ): Promise<StockPass> {
     const checkOrders = trigger !== 'tally-poll' && trigger !== 'sale';
     const pass: StockPass = {
+      tallyPoll: trigger === 'tally-poll',
       phase: checkOrders ? 'zero stock' : 'pending stock',
       ordersChecked: 0,
       orderFailures: 0,
@@ -1710,6 +1717,8 @@ export class InventoryService {
     } finally {
       clearTimeout(slow);
       this.publishingBatches.delete(batch);
+      for (const [key, owner] of this.plannedUpdates)
+        if (owner === pass) this.plannedUpdates.delete(key);
       if (Date.now() - started >= 10_000) report('ended');
     }
   }
@@ -1776,6 +1785,11 @@ export class InventoryService {
     if (!this.marketplaces) return;
     const state = this.store.readMappedStock();
     const attempted = pass.updates;
+    const companies = new Map(state.companies.map((company) => [company.id, company]));
+    const items = new Map(state.items.map((item) => [item.id, item]));
+    const offlineRetry = offlineRetryCheck(this.store, state, (id) =>
+      this.marketplaces!.catalogVerified(id),
+    );
     // Every active order scan drains its company's latest pending work when it finishes.
     // Leave positive jobs for that scan without delaying a newly provable zero.
     const scanning = new Set([...this.reservationScans.values()].map((scan) => scan.companyId));
@@ -1790,11 +1804,11 @@ export class InventoryService {
           listing.fallbackSyncQuantity === undefined)
       )
         continue;
-      const item = state.items.find((row) => row.id === listing.itemId);
+      const item = listing.itemId && items.get(listing.itemId);
       if (
         !item ||
         (companyId && item.companyId !== companyId) ||
-        !state.companies.some((row) => row.id === item.companyId && row.automation)
+        !companies.get(item.companyId)?.automation
       )
         continue;
       // An exhausted allowance or a balance below one pack already targets zero.
@@ -1803,10 +1817,33 @@ export class InventoryService {
         (listing.packSize !== null &&
           item.physical !== null &&
           availableForMarketplaces(item.physical, 0, item.keepBackUnits) < listing.packSize);
-      if (zero || (!zeroOnly && !scanning.has(item.companyId))) work.push({ listing, item, zero });
+      if (!zero && (zeroOnly || scanning.has(item.companyId))) continue;
+      const orderOnly = listing.syncPendingItemVersion == null ? listing.orderSyncPending : null;
+      const intent = {
+        companyId: item.companyId,
+        listingId: listing.id,
+        itemVersion: listing.syncPendingItemVersion ?? item.version,
+        listingVersion: listing.version,
+        ...(orderOnly && { orderOnly }),
+        ...(listing.syncPendingItemVersion == null &&
+          !orderOnly && { fallbackRetry: listing.fallbackSyncQuantity }),
+      };
+      // A new sale can queue another check without changing the Tally version.
+      const key = JSON.stringify([intent, item.id, listing.orderSyncPending]);
+      const marker = orderOnly ?? intent.fallbackRetry;
+      const retry = marker !== undefined && this.confirmedRetries.get(listing.id) === marker;
+      const failedPoll =
+        pass.tallyPoll && !zero && companies.get(item.companyId)?.stockIssue === 'read-failed';
+      if (failedPoll && retry && offlineRetry(listing, item)) continue;
+      // An order pass owns its remaining queue as well as the current request.
+      // A failed Tally tick can yield only the exact same job, never a newer version or zero.
+      if (failedPoll && this.plannedUpdates.has(key)) continue;
+      this.plannedUpdates.set(key, pass);
+      work.push({ listing, item, zero, retry, intent, key, failedPoll });
     }
-    work.sort((a, b) => Number(b.zero) - Number(a.zero));
-    for (const { listing, item, zero } of work) {
+    work.sort((a, b) => Number(b.zero) - Number(a.zero) || Number(a.retry) - Number(b.retry));
+    for (const { listing, item, zero, intent, key, failedPoll } of work) {
+      if (failedPoll && this.plannedUpdates.get(key) !== pass) continue;
       const started = Date.now();
       const block = !zero && pass.blockedItems.get(item.id);
       let result: InventoryPublication;
@@ -1814,18 +1851,6 @@ export class InventoryService {
         // Share only this pass's refusal. Leave every pending marker for the next check.
         result = { listingId: listing.id, sku: listing.sku, status: 'blocked', message: block };
       } else {
-        const orderOnly = listing.syncPendingItemVersion == null ? listing.orderSyncPending : null;
-        const intent = {
-          companyId: item.companyId,
-          listingId: listing.id,
-          itemVersion: listing.syncPendingItemVersion ?? item.version,
-          listingVersion: listing.version,
-          ...(orderOnly && { orderOnly }),
-          ...(listing.syncPendingItemVersion == null &&
-            !orderOnly && { fallbackRetry: listing.fallbackSyncQuantity }),
-        };
-        // A new sale can queue another check without changing the Tally version.
-        const key = JSON.stringify([intent, item.id, listing.orderSyncPending]);
         let pending = this.automaticUpdates.get(key);
         if (!pending) {
           pending = this.marketplaces
@@ -1835,7 +1860,11 @@ export class InventoryService {
         }
         result = await pending;
       }
+      if (this.plannedUpdates.get(key) === pass) this.plannedUpdates.delete(key);
       attempted.set(listing.id, result);
+      if (result.confirmedRetry !== undefined)
+        this.confirmedRetries.set(listing.id, result.confirmedRetry);
+      else this.confirmedRetries.delete(listing.id);
       this.logSlowPhase('stock-listing-sync', started, attempted.size);
       if (result.status !== 'blocked') {
         this.marketplaces.blockedSyncReasons.delete(listing.id);
@@ -1883,6 +1912,7 @@ export class InventoryService {
     this.catalogPolling.start();
     this.confirmationPolling.start();
     this.orderPolling.start();
+    this.billingPolling.start();
     if (this.marketplaces && this.store.mode === 'live')
       void this.catalogPolling
         .runNow()
@@ -1895,11 +1925,13 @@ export class InventoryService {
     this.unsubscribeOrders?.();
     this.unsubscribeOrders = undefined;
     this.pendingOrderWakes.clear();
+    this.confirmedRetries.clear();
     this.tallySyncRequested = false;
     this.polling.stop();
     this.catalogPolling.stop();
     this.confirmationPolling.stop();
     this.orderPolling.stop();
+    this.billingPolling.stop();
     this.draftPolling.stop();
   }
   async idle(): Promise<void> {
@@ -1912,9 +1944,9 @@ export class InventoryService {
       this.catalogPolling.idle(),
       this.confirmationPolling.idle(),
       this.orderPolling.idle(),
+      this.billingPolling.idle(),
       this.draftPolling.idle(),
     ]);
-    await this.scheduledBilling;
     while (this.tallySync) await this.tallySync;
     while (this.orderWake) await this.orderWake;
   }

@@ -30,7 +30,7 @@ import {
 } from './marketplace-catalog.js';
 import type { Store } from './store.js';
 import { isStaleProposal, prepareProposal, stockMappingIssue } from './proposals.js';
-import { InputError, requireText, requireWholeNumber } from './validation.js';
+import { InputError, isRecentObservation, requireText, requireWholeNumber } from './validation.js';
 import {
   activateInventoryIntent,
   inventoryTarget,
@@ -54,7 +54,7 @@ export type ListingTransport = Pick<
   FlipkartListingsClient,
   'listListings' | 'getListing' | 'updatePrice' | 'updateStock'
 > &
-  Partial<Pick<FlipkartListingsClient, 'resetSearch'>>;
+  Partial<Pick<FlipkartListingsClient, 'resetSearch' | 'getStockListings'>>;
 
 type PendingStockSync = {
   listingId: string;
@@ -66,6 +66,7 @@ type PendingStockSync = {
 };
 type PublicationEvidence = {
   available?: number;
+  orderScan?: object;
   fallbackTarget?: number;
   verify: () => void;
   keepBack?: Awaited<ReturnType<typeof checkManualKeepBack>>;
@@ -273,6 +274,17 @@ export function automaticRetryAt(
 /** Durable attempts never replay an uncertain absolute stock write after a restart. */
 export class MarketplacePublication {
   private readonly observationRevisions = new Map<string, number>();
+  private readonly stockReads = new WeakMap<
+    object,
+    Map<
+      string,
+      {
+        token: string;
+        version: number;
+        current: MarketplaceListing;
+      } | null
+    >
+  >();
 
   /** Quantity-only observations can change without invalidating the seller's stock setup. */
   recordQuantityChanges(ids: string[]) {
@@ -289,6 +301,82 @@ export class MarketplacePublication {
     private readonly client: ListingTransport,
     private readonly availableStock?: CheckedAvailability,
   ) {}
+
+  /** One seller, one company scan. Only unchanged destinations may use a grouped
+   * observation. A different quantity or a failed group falls back to a fresh single read. */
+  private async matchingOrderStock(
+    scan: object,
+    token: string,
+    intent: InventoryIntent,
+    listing: MarketplaceListing,
+    catalogue: MarketplaceListing[],
+  ) {
+    if (!this.client.getStockListings) return;
+    let reads = this.stockReads.get(scan);
+    if (!reads) this.stockReads.set(scan, (reads = new Map()));
+    const key = (row: MarketplaceListing) => JSON.stringify([row.accountId, row.id]);
+    if (!reads.has(key(listing))) {
+      const state = readPublicationStock(this.store, intent);
+      const items = new Set(
+        state.items.filter((item) => item.companyId === intent.companyId).map((item) => item.id),
+      );
+      const skus = new Set(
+        state.listings
+          .filter(
+            (row) =>
+              row.accountId === listing.accountId &&
+              row.itemId &&
+              items.has(row.itemId) &&
+              row.verified &&
+              !row.paused &&
+              row.syncPendingItemVersion == null &&
+              row.orderSyncPending &&
+              row.observed != null,
+          )
+          .map((row) => row.sku),
+      );
+      const group = [listing];
+      skus.delete(listing.sku);
+      for (const other of catalogue) {
+        if (
+          other.accountId !== listing.accountId ||
+          reads.has(key(other)) ||
+          !skus.delete(other.sku)
+        )
+          continue;
+        group.push(other);
+        if (group.length === 10) break;
+      }
+      // Do not retry a malformed group for each of its members.
+      for (const row of group) reads.set(key(row), null);
+      if (group.length > 1) {
+        const details = await this.client.getStockListings(token, group).catch(() => []);
+        for (const [index, row] of group.entries()) {
+          const current = details[index];
+          if (
+            current &&
+            sameListingIdentity(row, current) &&
+            current.status === row.status &&
+            current.packageCount === row.packageCount &&
+            isDeepStrictEqual(current.locations, row.locations)
+          )
+            reads.set(key(row), { token, version: row.version, current });
+        }
+      }
+    }
+    const found = reads.get(key(listing));
+    reads.set(key(listing), null);
+    if (
+      found?.token === token &&
+      found.version === listing.version &&
+      found.current.observedAt &&
+      listing.observedAt &&
+      found.current.observedAt >= listing.observedAt &&
+      isRecentObservation(found.current.observedAt, 20_000) &&
+      sameListingIdentity(listing, found.current)
+    )
+      return found.current;
+  }
 
   checkKeepBack(accountId: string, input: Record<string, unknown>) {
     const listing = findMarketplaceListing(
@@ -454,12 +542,9 @@ export class MarketplacePublication {
     intent?: InventoryIntent,
     evidence?: PublicationEvidence,
   ): Promise<MarketplaceApplyResult | RecheckedQuantity | StockRecheck | null> {
-    const data = this.store.readMarketplace();
-    const listing = findMarketplaceListing(
-      data,
-      accountId,
-      requireText(input.listingId, 'Listing'),
-    );
+    const listingId = requireText(input.listingId, 'Listing');
+    const data = this.store.readMarketplaceForListing(accountId, listingId);
+    const listing = findMarketplaceListing(data, accountId, listingId);
     const version = requireWholeNumber(input.version, 'Listing version');
     if (listing.version !== version || !listing.observedAt)
       throw new InputError('This listing has changed. Refresh and review the current value.', 409);
@@ -513,7 +598,11 @@ export class MarketplacePublication {
         );
       return current;
     };
-    let before = evidence?.stockRecheck?.destination ?? (await readListing());
+    const grouped =
+      token && intent?.orderOnly && evidence?.orderScan && matchesEdit(listing, edit)
+        ? await this.matchingOrderStock(evidence.orderScan, token, intent, listing, data.listings)
+        : undefined;
+    let before = evidence?.stockRecheck?.destination ?? grouped ?? (await readListing());
     let firstPickupWrite = false;
     let quantityRetried = false;
     let missingBaseline = false;
@@ -811,6 +900,8 @@ export class MarketplacePublication {
           return { latestQuantity: target.quantity, alreadyCurrent: alreadyCurrent && !resume };
         }
         const matched = matchesEdit(before, edit);
+        if (grouped && !matched)
+          throw new InputError('Stock changed during the group check. Retry this listing.', 409);
         // A resumable draft and its pause stay in place across the remote write,
         // including timeouts and restarts. A fresh confirmation consumes both.
         if (!resume || matched)
@@ -895,7 +986,7 @@ export class MarketplacePublication {
       return {
         change,
         listing: listingView(
-          findMarketplaceListing(this.store.readMarketplace(), accountId, listing.id),
+          findMarketplaceListing(this.store.readMarketplaceCatalogue(), accountId, listing.id),
           this.store.readStockWithoutActivity(),
         ),
       };
@@ -933,7 +1024,7 @@ export class MarketplacePublication {
         return {
           change: failed,
           listing: listingView(
-            findMarketplaceListing(this.store.readMarketplace(), accountId, before.id),
+            findMarketplaceListing(this.store.readMarketplaceCatalogue(), accountId, before.id),
             this.store.readStockWithoutActivity(),
           ),
         };
@@ -994,7 +1085,7 @@ export class MarketplacePublication {
             : 'The listing could not be verified. Check the seller account and listing.';
     }
     verifySeller?.();
-    const data = this.store.readMarketplace();
+    const data = this.store.readMarketplaceForListing(change.accountId, change.listingId);
     const saved = data.changes.find((row) => row.id === change.id)!;
     const current = findMarketplaceListing(data, change.accountId, change.listingId);
     // Background reads run outside the seller's command queue. A newer read,
@@ -1094,7 +1185,11 @@ export class MarketplacePublication {
       change: result,
       ...(waitingForStockReadback && { waitingForStockReadback: true }),
       listing: listingView(
-        findMarketplaceListing(this.store.readMarketplace(), change.accountId, change.listingId),
+        findMarketplaceListing(
+          this.store.readMarketplaceCatalogue(),
+          change.accountId,
+          change.listingId,
+        ),
         this.store.readStockWithoutActivity(),
       ),
     };

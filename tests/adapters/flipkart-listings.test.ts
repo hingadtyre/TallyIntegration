@@ -409,6 +409,74 @@ test('fresh details preserve display identity and version while replacing prices
   assert.equal(listing.locations[0].quantity, 10);
 });
 
+function stockListings(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...listing,
+    id: `listing-${i + 1}`,
+    productId: `product-${i + 1}`,
+    sku: `sku-${i + 1}`,
+  }));
+}
+
+test('stock checks read up to ten SKUs in one request and match each result by SKU', async () => {
+  for (const count of [1, 10]) {
+    const listings = stockListings(count);
+    const calls: unknown[] = [];
+    const client = new FlipkartListingsClient({
+      request: async (url, options) => {
+        assert.equal(url, 'https://api.flipkart.net/sellers/listings/v3/details');
+        calls.push(JSON.parse(String(options?.body)));
+        const rows = listings.map(({ sku }, i) => {
+          const value = detail(i + 1);
+          value.locations[0].inventory = i;
+          return [sku, value];
+        });
+        return Response.json({ available: Object.fromEntries(rows.reverse()) });
+      },
+    });
+    const result = await client.getStockListings(token, listings);
+    assert.deepEqual(calls, [{ sku_ids: listings.map((row) => row.sku) }]);
+    assert.deepEqual(
+      result.map((row) => [row.sku, row.locations[0].quantity]),
+      listings.map((row, i) => [row.sku, i]),
+    );
+  }
+});
+
+test('stock checks reject an invalid batch before contacting Flipkart', async () => {
+  let calls = 0;
+  const client = new FlipkartListingsClient({
+    request: async () => {
+      calls++;
+      return detailsResponse(detail());
+    },
+  });
+  const [first, second] = stockListings(2);
+  for (const batch of [
+    [],
+    stockListings(11),
+    [first, { ...second, sku: first.sku }],
+    [first, { ...second, accountId: 'account-b' }],
+    [first, { ...second, productId: '' }],
+  ])
+    await assert.rejects(client.getStockListings(token, batch), safeError(false));
+  assert.equal(calls, 0);
+});
+
+test('one missing or invalid stock observation rejects the entire batch', async () => {
+  for (const second of [
+    undefined,
+    { ...detail(2), seller_id: 'another-seller' },
+    { ...detail(2), listing_status: undefined },
+    { ...detail(2), locations: [{ id: 'warehouse-1', inventory: -1, status: 'ENABLED' }] },
+  ]) {
+    const client = new FlipkartListingsClient({
+      request: async () => Response.json({ available: { 'sku-1': detail(), 'sku-2': second } }),
+    });
+    await assert.rejects(client.getStockListings(token, stockListings(2)), safeError(false));
+  }
+});
+
 test('Inventory publication requires a fresh recognized listing status even when its cached status is active', async () => {
   const options = { requireCurrentStatus: true };
   for (const fields of [

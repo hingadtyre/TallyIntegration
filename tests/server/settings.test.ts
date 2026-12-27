@@ -26,17 +26,17 @@ test('live timers keep saved intervals and confirm submissions without reading i
   try {
     service.start();
     await service.idle();
-    assert.deepEqual(delays(), [15_000, 30_000, 300_000, 500_000, 18_000_000]);
+    assert.deepEqual(delays(), [15_000, 30_000, 300_000, 500_000, 500_000, 18_000_000]);
     service.settings({
       ...f.store.read().settings,
       tallySeconds: 45,
       marketplaceSeconds: 120,
       catalogSeconds: 7200,
     });
-    assert.deepEqual(delays(), [15_000, 30_000, 45_000, 120_000, 7_200_000]);
+    assert.deepEqual(delays(), [15_000, 30_000, 45_000, 120_000, 120_000, 7_200_000]);
     service.changeSettings({ tallySeconds: 90 });
     assert.throws(() => service.changeSettings({ tallySeconds: 4 }), InputError);
-    assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 7_200_000]);
+    assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 120_000, 7_200_000]);
 
     const inventory = t.mock.method(f.store, 'read');
     const stock = t.mock.method(f.store, 'readStockWithoutActivity');
@@ -58,7 +58,7 @@ test('live timers keep saved intervals and confirm submissions without reading i
     assert.equal(stock.mock.callCount(), 1, 'the draft check reads stock without history');
     assert.equal(inventory.mock.callCount(), 0);
     assert.equal(intervals.mock.callCount(), 1, 'only service construction loads the intervals');
-    assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 7_200_000]);
+    assert.deepEqual(delays(), [15_000, 30_000, 90_000, 120_000, 120_000, 7_200_000]);
   } finally {
     service.stop();
     await service.idle();

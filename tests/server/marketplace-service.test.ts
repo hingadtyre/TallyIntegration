@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { saveCutover, CutoverReview } from '../../src/hosted/cutover.js';
-import { queryFile } from '../support/server-fixture.js';
+import { deferred, queryFile } from '../support/server-fixture.js';
 import { test, type TestContext } from 'node:test';
 import { FlipkartListingError } from '../../src/adapters/flipkart-listings.js';
 import {
@@ -493,6 +493,474 @@ for (const missing of ['pickup', 'listing'] as const) {
   });
 }
 
+// Independent workers may use the same interval. Fire only the timers already due.
+function marketplaceClock() {
+  const pending = new Map<() => void, number>();
+  return {
+    now: Date.now,
+    schedule(run: () => void, delay: number) {
+      pending.set(run, delay);
+      return () => pending.delete(run);
+    },
+    tick(delay: number) {
+      const due = [...pending].filter(([, ms]) => ms === delay);
+      assert.ok(due.length, 'expected a pending timer at ' + delay);
+      for (const [run] of due) {
+        pending.delete(run);
+        run();
+      }
+      return due.length;
+    },
+  };
+}
+
+async function offlineSale(t: TestContext) {
+  const s = await mappedInventory(t, 'manual', {
+    physical: 5,
+    packSize: 2,
+    tyreFloor: false,
+    coverage: false,
+  });
+  const catalogue = s.f.remote.get('seller-a')!;
+  for (let i = 1; i < 6; i++)
+    catalogue.push({ ...structuredClone(s.remote), id: 'pair-' + i, sku: 'PAIR-' + i });
+  await s.f.service.refresh(s.account.id);
+  for (const listing of s.service.snapshot().listings) {
+    if (listing.location !== s.listing.location || listing.itemId) continue;
+    s.service.mapping({
+      itemId: s.item.id,
+      listingId: listing.id,
+      listingVersion: listing.version,
+      confirmPackEvidence: true,
+      packSize: 2,
+      packSource: 'manual',
+      sourceScope: 'company',
+      tyreFloor: false,
+    });
+  }
+  await s.enableCoverage();
+  const clock = marketplaceClock();
+  const running = s.inventory(clock);
+  running.automation(s.item.companyId, true);
+  await running.refresh();
+  assert.deepEqual(
+    catalogue.map((row) => row.locations[0].quantity),
+    Array(6).fill(2),
+  );
+  s.setTallyOutage('all');
+  recordMappedSale(s);
+  await running.refresh();
+  assert.deepEqual(
+    catalogue.map((row) => row.locations[0].quantity),
+    Array(6).fill(1),
+  );
+  const groups: string[][] = [];
+  s.f.client.getStockListings = async (token, rows) => {
+    assert.equal(token, 'seller-a');
+    groups.push(rows.map((row) => row.sku));
+    return rows.map((row) => ({
+      ...structuredClone(catalogue.find((entry) => entry.id === row.id)!),
+      accountId: row.accountId,
+      version: row.version,
+      observedAt: new Date().toISOString(),
+    }));
+  };
+  s.f.transportCalls.length = 0;
+  s.f.writes.length = 0;
+  return { ...s, catalogue, running, groups, clock };
+}
+
+test('failed Tally polls defer only verified sale retries while order checks and recovery continue', async (t) => {
+  const s = await offlineSale(t);
+  const { running } = s;
+  const listing = () => running.snapshot().listings.find((row) => row.id === s.listing.id)!;
+  const tallyTick = async () => {
+    s.clock.tick(s.f.store.read().settings.tallySeconds * 1000);
+    await running.idle();
+  };
+  running.start();
+  try {
+    await running.idle();
+    const pending = listing().orderSyncPending;
+    assert.ok(pending);
+    const checks = t.mock.method(s.f.service, 'publishInventory');
+    await tallyTick();
+    await tallyTick();
+    assert.equal(checks.mock.callCount(), 0);
+    assert.equal(listing().orderSyncPending, pending);
+    await running.refresh();
+    assert.equal(checks.mock.callCount(), 6);
+    assert.equal(s.groups.length, 1);
+    assert.equal(s.groups[0].length, 6);
+    assert.equal(s.f.transportCalls.filter((call) => call === 'getListing').length, 0);
+    assert.equal(s.f.writes.length, 0);
+    s.orders.push({ ...s.orders[0], orderId: 'second', orderItemId: 'second-line' });
+    s.clock.tick(s.f.store.read().settings.marketplaceSeconds * 1000);
+    await running.idle();
+    assert.deepEqual(
+      s.f.writes.map((write) => write.quantity),
+      Array(6).fill(0),
+    );
+    assert.ok(listing().orderSyncPending);
+    assert.notEqual(listing().orderSyncPending, pending);
+    s.setTallyOutage(null);
+    await tallyTick();
+    assert.equal(listing().orderSyncPending ?? null, null);
+    assert.equal(s.f.writes.length, 6);
+  } finally {
+    running.stop();
+    await running.idle();
+  }
+});
+
+test('a sale saved by Order matching breaks an offline retry out of its wait on the same Tally tick', async (t) => {
+  const s = await offlineSale(t);
+  s.running.start();
+  try {
+    await s.running.idle();
+    // Only the independent Order matching check found this new sale.
+    s.f.store.saveBillingOrderObservations(s.item.companyId, s.account.id, [
+      {
+        group: 'standard',
+        order: {
+          ...s.orders[0],
+          orderId: 'sale-2',
+          orderItemId: 'sale-line-2',
+          orderDate: new Date().toISOString(),
+          marketplaceStatus: 'APPROVED',
+        },
+      },
+    ]);
+    s.clock.tick(s.f.store.read().settings.tallySeconds * 1000);
+    await s.running.idle();
+    assert.equal(
+      s.running.snapshot().inventoryReservations?.[s.item.companyId].items[s.item.id].units,
+      4,
+    );
+    assert.deepEqual(
+      s.f.writes.map((row) => row.quantity),
+      Array(6).fill(0),
+    );
+    assert.equal(s.groups.length, 0);
+  } finally {
+    s.running.stop();
+    await s.running.idle();
+  }
+});
+
+test('a full update using saved Tally stock is checked again on recovery without refilling a sale', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 5, packSize: 2, tyreFloor: false });
+  const clock = marketplaceClock();
+  const running = s.inventory(clock);
+  await running.refresh(); // Establish a verified zero reservation before losing Tally.
+  running.automation(s.item.companyId, true);
+  s.setTallyOutage('all');
+  await running.refresh();
+  const marker = () =>
+    running.snapshot().listings.find((row) => row.id === s.listing.id)?.fallbackSyncQuantity;
+  assert.equal(marker(), 2);
+  const checks = t.mock.method(s.f.service, 'publishInventory');
+  running.start();
+  try {
+    await running.idle();
+    const interval = s.f.store.read().settings.tallySeconds * 1000;
+    clock.tick(interval);
+    await running.idle();
+    assert.equal(checks.mock.callCount(), 0);
+    assert.equal(marker(), 2);
+    s.remote.locations[0].quantity = 1;
+    s.setTallyOutage(null);
+    clock.tick(interval);
+    await running.idle();
+    assert.equal(checks.mock.callCount(), 1);
+    assert.equal(marker(), undefined);
+    assert.equal(s.remote.locations[0].quantity, 1);
+    assert.deepEqual(
+      s.f.writes.map((row) => row.quantity),
+      [2],
+    );
+  } finally {
+    running.stop();
+    await running.idle();
+  }
+});
+
+test('a failed Tally tick leaves the entire equivalent queue to the active order check after restart', async (t) => {
+  const s = await offlineSale(t);
+  const running = s.inventory(s.clock);
+  const entered = deferred();
+  const release = deferred();
+  const get = s.f.client.getStockListings!;
+  s.f.client.getStockListings = async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return get(...args);
+  };
+  running.start();
+  const checks = t.mock.method(s.f.service, 'publishInventory');
+  try {
+    await running.idle();
+    const refresh = running.refresh();
+    await entered.promise;
+    s.clock.tick(s.f.store.read().settings.tallySeconds * 1000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    release.resolve();
+    await refresh;
+    await running.idle();
+    assert.equal(checks.mock.callCount(), 6);
+    assert.equal(s.groups.length, 1);
+    assert.equal(s.f.writes.length, 0);
+  } finally {
+    release.resolve();
+    running.stop();
+    await running.idle();
+  }
+});
+
+test('a failed Tally poll checks expired reservations and still lowers externally raised stock', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const s = await offlineSale(t);
+  s.running.start();
+  try {
+    await s.running.idle();
+    s.catalogue[0].locations[0].quantity = 4;
+    const settings = s.f.store.read().settings;
+    t.mock.timers.tick(settings.marketplaceSeconds * 1000 + 1);
+    s.clock.tick(settings.tallySeconds * 1000);
+    await s.running.idle();
+    assert.deepEqual(
+      s.f.writes.map((write) => write.quantity),
+      [1],
+    );
+    assert.equal(s.groups.length, 1);
+  } finally {
+    s.running.stop();
+    await s.running.idle();
+  }
+});
+
+test('grouped stock reads never authorize a write or refill a lower quantity', async (t) => {
+  const s = await offlineSale(t);
+  s.catalogue[1].locations[0].quantity = 3;
+  s.catalogue[2].locations[0].quantity = 0;
+  s.catalogue[3].locations[0].quantity = 3;
+  const single = s.f.client.getListing.bind(s.f.client);
+  const reads = t.mock.method(
+    s.f.client,
+    'getListing',
+    async (...args: Parameters<typeof single>) => {
+      if (args[1].id === s.catalogue[3].id) s.catalogue[3].locations[0].quantity = 0;
+      return single(...args);
+    },
+  );
+  await s.running.refresh();
+  assert.equal(s.groups.length, 1);
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [1],
+  );
+  assert.deepEqual(
+    s.catalogue.map((row) => row.locations[0].quantity),
+    [1, 1, 0, 0, 1, 1],
+  );
+  assert.equal(reads.mock.callCount(), 4, 'three changed listings and one write confirmation');
+  assert.deepEqual(s.f.transportCalls.slice(0, 3), ['getListing', 'updateStock', 'getListing']);
+});
+
+test('a failed group check falls back to single stock reads and retries the group next time', async (t) => {
+  const s = await offlineSale(t);
+  const batch = t.mock.fn(s.f.client.getStockListings!);
+  s.f.client.getStockListings = batch;
+  batch.mock.mockImplementationOnce(async () => {
+    throw new Error('incomplete details');
+  });
+  await s.running.refresh();
+  assert.equal(batch.mock.callCount(), 1);
+  assert.equal(s.f.transportCalls.filter((call) => call === 'getListing').length, 6);
+  await s.running.refresh();
+  assert.equal(batch.mock.callCount(), 2);
+  assert.equal(s.f.transportCalls.filter((call) => call === 'getListing').length, 6);
+  assert.equal(s.f.writes.length, 0);
+});
+
+async function trackedStock(t: TestContext) {
+  const sales: FlipkartBillingOrder[] = [];
+  const stockSales: FlipkartBillingOrder[] = [];
+  const release = deferred();
+  let waiting = false;
+  // Release the worker before the fixture closes its database.
+  t.after(async () => {
+    release.resolve();
+    running.stop();
+    await running.idle();
+  });
+  const s = await mappedInventory(t, 'manual', {
+    physical: 5,
+    tyreFloor: false,
+    orderReader: {
+      readOrders: async () => [],
+      async readStockOrders() {
+        if (waiting) await release.promise;
+        return structuredClone(stockSales);
+      },
+      readFulfilmentOrders: async (_token, _from, _to, group) =>
+        group === 'standard' ? structuredClone(sales) : [],
+    },
+  });
+  const companyId = s.item.companyId;
+  const scope = { companyId, accountId: s.account.id };
+  const page = () =>
+    s.f.service.billingCommand('/api/billing/tracked-page', scope) as Promise<TrackedBillPage>;
+  s.service.automation(companyId, true);
+  const clock = marketplaceClock();
+  const interval = s.f.store.read().settings.marketplaceSeconds * 1000;
+  const running = s.inventory(clock);
+  return {
+    s,
+    scope,
+    page,
+    running,
+    interval,
+    release,
+    waitForMatching() {
+      waiting = true;
+    },
+    addSale(alsoInStockSearch = false) {
+      recordMappedSale(s);
+      const order = {
+        ...s.orders.at(-1)!,
+        orderItemId: 'sale-' + (sales.length + 1),
+        orderId: 'order-' + (sales.length + 1),
+        marketplaceStatus: 'APPROVED',
+      };
+      sales.push(order);
+      if (alsoInStockSearch) stockSales.push(order);
+    },
+    async tick() {
+      const count = clock.tick(interval);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return count;
+    },
+  };
+}
+
+test('Order matching saves successive checks while an automatic stock write is still waiting', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { s, running, release, page, tick, interval, addSale } = await trackedStock(t);
+  const original = s.f.client.updateStock.bind(s.f.client);
+  const writes = t.mock.method(
+    s.f.client,
+    'updateStock',
+    async (...args: Parameters<typeof original>) => {
+      await release.promise;
+      return original(...args);
+    },
+  );
+  running.start();
+  await running.idle();
+  await tick();
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal((await page()).hasSnapshot, true);
+  addSale();
+  t.mock.timers.tick(interval);
+  assert.equal(await tick(), 1, 'only the matching timer is due during publication');
+  const saved = await page();
+  assert.equal(saved.stageCounts?.accept, 1);
+  assert.equal(saved.orders[0].orderItemId, 'sale-1');
+  assert.equal(writes.mock.callCount(), 1, 'no duplicate publication');
+  assert.equal(s.f.writes.length, 0, 'the first write is still pending');
+  release.resolve();
+  await running.idle();
+});
+
+test('a manual Inventory refresh waiting for zero stock does not delay Order matching', async (t) => {
+  const { s, scope, running, tick, release, page, addSale } = await trackedStock(t);
+  running.start();
+  await running.idle();
+  s.setPhysical(0);
+  const original = s.f.client.updateStock.bind(s.f.client);
+  const writes = t.mock.method(
+    s.f.client,
+    'updateStock',
+    async (...args: Parameters<typeof original>) => {
+      await release.promise;
+      return original(...args);
+    },
+  );
+  await running.refreshInventory(scope.companyId, scope.accountId, { background: true });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(writes.mock.calls[0].arguments[3], 0);
+  addSale();
+  await tick();
+  assert.equal((await page()).stageCounts?.accept, 1);
+  assert.equal(s.f.writes.length, 0);
+  release.resolve();
+  await running.idle();
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [0],
+  );
+});
+
+test('a sale saved by Order matching during a stock scan is reserved before publishing', async (t) => {
+  const { s, running, release, page, tick, scope, addSale, waitForMatching } =
+    await trackedStock(t);
+  await s.service.refresh(scope.companyId);
+  assert.equal(s.remote.locations[0].quantity, 2);
+  s.setTallyOutage('all');
+  running.start();
+  await running.idle();
+  addSale();
+  waitForMatching();
+  await tick();
+  assert.equal((await page()).stageCounts?.accept, 1);
+  release.resolve();
+  await running.idle();
+  assert.equal(
+    running.snapshot().inventoryReservations?.[scope.companyId].items[s.item.id].units,
+    2,
+  );
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [2, 1],
+  );
+});
+
+for (const trigger of ['stock change', 'earlier sale'] as const) {
+  test(`a sale during the final listing read replaces the target before dispatch (${trigger})`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const { s, running, release, page, tick, scope, addSale } = await trackedStock(t);
+    if (trigger === 'earlier sale') {
+      await s.service.refresh(scope.companyId);
+      addSale(true);
+    }
+    const original = s.f.client.getListing.bind(s.f.client);
+    const reads = t.mock.method(
+      s.f.client,
+      'getListing',
+      async (...args: Parameters<typeof original>) => {
+        await release.promise;
+        return original(...args);
+      },
+    );
+    running.start();
+    await running.idle();
+    await tick();
+    assert.equal(reads.mock.callCount(), 1);
+    const before = s.f.writes.length;
+    t.mock.timers.tick(1000);
+    addSale();
+    await s.f.service.billingCommand('/api/billing/tracked-refresh', scope);
+    assert.equal((await page()).stageCounts?.accept, trigger === 'earlier sale' ? 2 : 1);
+    release.resolve();
+    await running.idle();
+    assert.deepEqual(
+      s.f.writes.slice(before).map((write) => write.quantity),
+      [trigger === 'earlier sale' ? 0 : 1],
+    );
+  });
+}
+
 test('the order timer checks billing-only sellers with sync off, shares competing reads and serves saved pages during refresh', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const groups: string[] = [];
@@ -540,17 +1008,9 @@ test('the order timer checks billing-only sellers with sync off, shares competin
   s.f.store.saveBillingTrackingStart(companyId, priorDay + 'T18:30:00.000Z');
   assert.equal(s.f.store.readStockCoverage(companyId), null);
   assert.equal(s.f.store.read().companies.find((c) => c.id === companyId)?.automation, false);
-  const timers = new Map<number, () => void>();
+  const timers = marketplaceClock();
   const orderDelay = s.f.store.read().settings.marketplaceSeconds * 1000;
-  let orderSchedules = 0;
-  const inventory = s.inventory({
-    now: Date.now,
-    schedule(callback, delay) {
-      if (delay === orderDelay) orderSchedules++;
-      timers.set(delay, callback);
-      return () => timers.delete(delay);
-    },
-  });
+  const inventory = s.inventory(timers);
   const page = (accountId: string) =>
     s.f.service.billingCommand('/api/billing/tracked-page', {
       companyId,
@@ -559,17 +1019,16 @@ test('the order timer checks billing-only sellers with sync off, shares competin
   inventory.start();
   try {
     await inventory.idle();
-    const tick = () => timers.get(orderDelay)!();
-    tick();
+    const tick = () => timers.tick(orderDelay);
+    assert.equal(tick(), 2);
     await started;
     const foreground = s.f.service.billingCommand('/api/billing/tracked-refresh', first);
     assert.equal((await page(first.accountId)).hasSnapshot, false);
     assert.ok(await s.f.service.billingCommand('/api/billing/workspace', first));
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(orderSchedules, 2, 'reservation polling continues during a slow billing read');
-    tick();
+    assert.equal(tick(), 1, 'reservation polling continues during a slow billing read');
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(orderSchedules, 3);
+    assert.equal(tick(), 1);
     assert.equal(groups.length, 1, 'the timer leaves the in-flight billing sweep in charge');
     release();
     await foreground;
@@ -2221,14 +2680,8 @@ for (const outage of ['stock', 'all'] as const) {
     const s = await mappedInventory(t, 'manual', { physical: 14, packSize: 4, tyreFloor: false });
     const { companyId, id } = s.item;
     s.service.automation(companyId, true);
-    const timers = new Map<number, () => void>();
-    const running = s.inventory({
-      now: Date.now,
-      schedule(callback, delay) {
-        timers.set(delay, callback);
-        return () => timers.delete(delay);
-      },
-    });
+    const timers = marketplaceClock();
+    const running = s.inventory(timers);
     running.start();
     try {
       await running.idle();
@@ -2248,7 +2701,7 @@ for (const outage of ['stock', 'all'] as const) {
       const writesBeforeSale = s.f.writes.length;
       recordMappedSale(s);
       async function pollOrders() {
-        timers.get(healthy.settings.marketplaceSeconds * 1000)!();
+        timers.tick(healthy.settings.marketplaceSeconds * 1000);
         await running.idle();
       }
       await pollOrders();
@@ -2729,16 +3182,8 @@ test('the order poll takes another seller’s pair offline after one single sell
   await s.service.refresh();
   assert.equal(s.remote.locations[0].quantity, 2);
   assert.equal(pair.locations[0].quantity, 5);
-  const due = new Map<number, () => void>();
-  const running = s.inventory({
-    now: Date.now,
-    schedule(callback, delay) {
-      due.set(delay, callback);
-      return () => {
-        if (due.get(delay) === callback) due.delete(delay);
-      };
-    },
-  });
+  const due = marketplaceClock();
+  const running = s.inventory(due);
   running.start();
   try {
     await running.idle();
@@ -2756,7 +3201,7 @@ test('the order poll takes another seller’s pair offline after one single sell
     s.remote.locations[0].quantity = 1;
     const before = s.f.writes.length;
     const interval = s.service.snapshot().settings.marketplaceSeconds * 1000;
-    due.get(interval)!();
+    due.tick(interval);
     await running.idle();
     assert.equal(s.service.snapshot().items[0].physical, 2);
     assert.equal(s.remote.locations[0].quantity, 1);
@@ -2766,7 +3211,7 @@ test('the order poll takes another seller’s pair offline after one single sell
       [['seller-b', 0]],
     );
     const reads = s.f.listingReadStatusChecks.length;
-    due.get(interval)!();
+    due.tick(interval);
     await running.idle();
     assert.equal(
       s.f.listingReadStatusChecks.length,
@@ -2869,18 +3314,12 @@ test('scheduled polling drains sales while Calculate only prepares the reviewed 
     true,
     'the unrelated unmapped conflict is active during publication',
   );
-  const callbacks = new Map<number, () => void>();
-  const running = s.inventory({
-    now: Date.now,
-    schedule(callback, delay) {
-      callbacks.set(delay, callback);
-      return () => callbacks.delete(delay);
-    },
-  });
+  const callbacks = marketplaceClock();
+  const running = s.inventory(callbacks);
   running.start();
   try {
     await running.idle();
-    callbacks.get(s.service.snapshot().settings.tallySeconds * 1000)!();
+    callbacks.tick(s.service.snapshot().settings.tallySeconds * 1000);
     await running.idle();
     assert.equal(s.remote.locations[0].quantity, 5);
     s.orders.push({ ...sale, orderItemId: 'another', orderId: 'another' });
@@ -2892,7 +3331,7 @@ test('scheduled polling drains sales while Calculate only prepares the reviewed 
     );
     await running.idle();
     assert.equal(s.remote.locations[0].quantity, 5, 'Calculate only prepares a proposal');
-    callbacks.get(s.service.snapshot().settings.marketplaceSeconds * 1000)!();
+    callbacks.tick(s.service.snapshot().settings.marketplaceSeconds * 1000);
     await running.idle();
     assert.equal(s.remote.locations[0].quantity, 4, 'the next order poll handles the new sale');
     assert.deepEqual(

@@ -14,7 +14,7 @@ import { InputError } from './validation.js';
 import { isStaleProposal } from './proposals.js';
 
 export function findMarketplaceListing(
-  data: MarketplaceData,
+  data: Pick<MarketplaceData, 'listings'>,
   accountId: string,
   listingId: string,
 ): MarketplaceListing {

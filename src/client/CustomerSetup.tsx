@@ -123,7 +123,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           New workspaces check Tally stock every minute, Marketplace orders every five minutes and
           Listings every hour. To change a schedule, enter the interval in seconds in Settings and
           choose Save settings. The Tally interval stays the same after a failed check and runs
-          independently of Flipkart. Upgrading keeps your saved intervals.
+          independently of Flipkart. Order matching keeps checking for new orders while stock
+          updates are running. Upgrading keeps your saved intervals.
         </p>
         <p>
           In Inventory, select the company and seller account, then choose Map listing on the Tally

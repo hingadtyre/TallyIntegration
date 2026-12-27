@@ -851,7 +851,7 @@ export class FlipkartBillingClient {
     responses: Map<string, { data: unknown; observedAt: string }>;
   };
 
-  /** Only the scheduled pass that owns this reader may reuse identical seller responses. */
+  /** Only the order check that owns this reader may reuse identical seller responses. */
   forOrderCheck(token: string): FlipkartBillingClient {
     const reader = new FlipkartBillingClient(this.options);
     reader.sharedReads = { token, bytes: 0, responses: new Map() };

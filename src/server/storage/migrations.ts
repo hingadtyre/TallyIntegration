@@ -9,7 +9,7 @@ import { describeStockSetup } from '../stock-setup-review.js';
 import { backupDatabase, writeBackupManifest } from './backup.js';
 import { addDocumentCreator, createDocumentTables } from './document-schema.js';
 import { markLegacyKeepBackForReview, readSnapshot, writeSnapshot } from './records.js';
-import { readMarketplace, type MarketplaceData } from './marketplace-records.js';
+import { readMarketplace } from './marketplace-records.js';
 import { carrySellerReceipts } from './seller-receipts.js';
 import { readBilling } from './billing-records.js';
 import { verifyStockCoverage } from './stock-coverage.js';
@@ -70,7 +70,7 @@ function earlierCatalogueMatch(
   legacy: 'legacy-company' | 'legacy-shared-seller',
 ): { learnedSellerId?: string; verifiedListings: string[] } | undefined {
   const { state, market, billing, company, bindings } = ctx;
-  const matches = (snapshot: typeof state, catalogue: MarketplaceData) =>
+  const matches = (snapshot: typeof state, catalogue: typeof market) =>
     stockConfiguration(snapshot, catalogue, billing, company.id, legacy).signature === saved;
   for (const accountId of ctx.accounts) {
     const rows = bindings.filter(
