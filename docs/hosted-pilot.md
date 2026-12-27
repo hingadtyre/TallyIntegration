@@ -73,12 +73,12 @@ Uninstall leaves the extracted folder and hosted workspace intact. Local deletio
 
 ## Deploy a release to HingadTyre on Northflank
 
-Use the existing `hingadtyre` service. The release build prints the image name and tag, followed by the full archive path in `releases/`. For example, `stockbridge:2026-12-15T09-30-00-125Z-0.2.0-519a3a8` has **Image name** `stockbridge` and **Image tag** `2026-12-15T09-30-00-125Z-0.2.0-519a3a8`. Northflank can read these values from inside the archive. Renaming an older `.oci.tar` leaves the original tag inside it. For build commands and previously verified archives, see [Provider deployment](#provider-deployment) and the [release record](release-readiness.md#hosted-020-customer-acceptance).
+Use the existing `hingadtyre` service. The release build prints the image name and tag, followed by the full archive path in `releases/`. For example, `stockbridge:2026-12-15T09-30-00-125Z-0.2.0-519a3a8` has **Image name** `stockbridge` and **Image tag** `2026-12-15T09-30-00-125Z-0.2.0-519a3a8`. Northflank can read these values from inside the archive. Renaming an older `.oci.tar` leaves the original tag inside it. For build commands and previously verified archives, see [Provider deployment](#provider-deployment) and the [release record](release-readiness.md#stockbridge-030-pilot).
 
 1. **Before uploading**, open `hingadtyre` in Northflank, note its project and running image tag, and check its deployment setting. If it follows **Latest** with continuous deployment enabled, a new image can go live as soon as it is ready. Confirm you have a verified backup of the `hingadtyre-workspace` volume mounted at `/workspace` and a separate recovery copy of its matching workspace key. [Shop backup instructions](#operate-one-shop)
 2. In that same project, go to **Config & data → Images → Import image → Upload Archive** and choose the `.oci.tar` printed by the build. Check that the detected image name and tag match the build output, or enter them if the fields are empty. Click **Upload image**, keep the page open until the transfer finishes, and wait for the image to show **Ready**. [Northflank image imports](https://northflank.com/docs/v1/application/build/import-container-images#upload-an-archive)
 3. **For a manual rollout**, open **hingadtyre → Overview → Edit image source**. Select **Northflank**, choose `stockbridge` and the exact release tag, then click **Update & rollout restart**. If automatic deployment already selected that tag, go straight to the service checks. [Northflank service updates](https://northflank.com/docs/v1/application/build/import-container-images#deploy-and-update-an-image)
-4. Wait for the **service** to show **Ready** with the intended tag. Open its existing HTTPS address, sign in, and check a known company in Inventory. For the `519a3a8` release, also open **Settings** on a phone and enable **Desktop site**. Settings should stay open with the desktop sidebar visible. From **Connections**, download the Windows connector and confirm File Explorer shows `Install.cmd` at the root of the ZIP.
+4. Wait for the **service** to show **Ready** with the intended tag. Open its existing HTTPS address, sign in, and check a known company in Inventory. For 0.3.0, check the [upgrade and access rules](release-readiness.md#stockbridge-030-pilot) and compare the active items in **Order matching** with Seller Hub. From **Connections**, download the Windows connector and confirm File Explorer shows `Install.cmd` at the root of the ZIP.
 
 ## Provider deployment
 
@@ -88,7 +88,7 @@ Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding re
 2. Build one image per release from the repository root and give each release its own tag. Each shop selects that image through `STOCKBRIDGE_IMAGE`, so a rollout uses the same build you tested. Example for Bash on the Linux host:
 
    ```sh
-   docker build -f deployment/hosted/Dockerfile -t stockbridge:0.2.0 .
+   docker build -f deployment/hosted/Dockerfile -t stockbridge:0.3.0 .
    ```
 
    For a provider that imports an image archive, run `npm run package:hosted` from the same checkout with the verified connector ZIP in `releases/`. Select a Docker Buildx builder with [OCI export support](https://docs.docker.com/build/exporters/oci-docker/), such as one using the `docker-container` driver. The command builds the hosted Dockerfile for Linux AMD64. The tag starts with the UTC build time to the millisecond, followed by the version and Git revision. The filename contains that same tag, for example `Stockbridge-Hosted-2026-12-15T09-30-00-125Z-0.2.0-519a3a8-linux-amd64.oci.tar`. A working tree with uncommitted changes adds `-dirty` after the Git revision.
@@ -105,7 +105,7 @@ Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding re
 4. Set the following values in a private environment file for this shop. The example hostname must be replaced with the customer's real DNS name.
 
    ```dotenv
-   STOCKBRIDGE_IMAGE=stockbridge:0.2.0
+   STOCKBRIDGE_IMAGE=stockbridge:0.3.0
    SHOP_DOMAIN=hingadtyre.example.com
    SHOP_PORT=8431
    WORKSPACE_KEY_FILE=/srv/stockbridge/hingadtyre/workspace.key
@@ -133,7 +133,7 @@ Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding re
 
 Use a **separate copy of the local backup** for rehearsal. Rehearse in a separate project with `STOCKBRIDGE_READ_ONLY=1` in its shop environment. This prevents outbound price and stock writes, including dashboard commands. Use a fresh project for the final migration. Keep the verified backup and the working local build.
 
-1. Stop the local app and prevent its launcher from starting it again. From the built 0.2.0 checkout on Windows, run `node scripts/cutover-backup.mjs "C:\\path\\to\\live-workspace" "C:\\backups\\final.sqlite"` with the actual paths. This acquires the same local workspace lock as the application and captures a verified backup including the original sync settings. Keep both the SQLite file and its matching manifest.
+1. Stop the local app and prevent its launcher from starting it again. From the built 0.3.0 checkout on Windows, run `node scripts/cutover-backup.mjs "C:\\path\\to\\live-workspace" "C:\\backups\\final.sqlite"` with the actual paths. This acquires the same local workspace lock as the application and captures a verified backup including the original sync settings. Keep both the SQLite file and its matching manifest.
 2. Place both files in the shop import directory. Grant the container user (UID 1000) read access to both the backup and its manifest, and permission to traverse the import directory. Keep the directory mounted read-only. Start and stop the **fresh** hosted app once to initialize its destination database. Keep the service stopped while importing:
 
    ```sh

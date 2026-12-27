@@ -6,6 +6,14 @@ HingadTyre is the customer for the hosted 0.2.0 pilot. The [hosted customer guid
 
 This is the readiness checklist for the first customer delivery. The [approved architecture](design/architecture.md#customer-release-completion) defines the required behavior; [README](../README.md) describes the delivered build; [customer setup](customer-setup.md) describes the available operating steps. Test fixtures establish local behavior, not a live Tally or Flipkart connection.
 
+## Stockbridge 0.3.0 pilot
+
+The 28 December 2026 branch includes [outstanding Flipkart orders and open returns](integration/flipkart-validation.md#seller-hub-comparison-on-28-december-2026-india), [Resume sync checks](adr/0020-reuse-recent-reservations-for-resume.md) and [creator records and staff permissions](adr/0021-quotation-creators.md). This is a source release. The hosted customer still needs a separate rollout and supervised acceptance.
+
+The local Windows checks passed with 1,167 tests and a production build. Chrome and the extracted connector were checked with a temporary shop and simulated Tally, including offline recovery and computer replacement. The [read-only comparison](integration/flipkart-validation.md#seller-hub-comparison-on-28-december-2026-india) covered one seller. Live stock and price writes, current Tally deductions and the upgraded shop still need verification.
+
+Before rollout, verify the workspace backup and recovery key. On upgrade from schema 29, confirm schema 31, check existing files and quotations, and verify that older drafts remain under owner control. Review individual Viewer logins with the owner. Viewers can now upload files, create folders and issue their own quotations. Verify that another user’s draft stays read-only for a Viewer. Check a known Tally balance and its outstanding reservations before resuming automatic stock updates.
+
 ## Hosted 0.2.0 customer acceptance
 
 On 26 December 2026, the offline recovery build passed the local Windows connector and Chrome rehearsals with simulated Tally. The checks covered sign-in, desktop and mobile-sized navigation, stock discovery, offline retention, restart, reconnection and computer replacement. Regression tests also covered delayed stock reads, older bill records, changes to individual shipments, and a draft becoming stale during background refresh. Repeat the outage and recovery checks on the hosted shop after rollout.
