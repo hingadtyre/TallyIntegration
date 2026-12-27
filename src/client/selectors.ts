@@ -1,11 +1,30 @@
+import { availableForMarketplaces } from '../domain/stock-policy.js';
 import {
   calculatedStockMatchesObservation,
   type Listing,
   type Snapshot,
   type StockItem,
+  type VerifiedItemReservations,
 } from '../shared/contracts.js';
 
 export type StockView = 'all' | 'mapped' | 'low' | 'drafts';
+export type StockSort = {
+  column: 'name' | 'physical' | 'available';
+  direction: 'ascending' | 'descending';
+};
+export const defaultStockSort: StockSort = { column: 'name', direction: 'ascending' };
+
+/** Use the same saved balance as the Available cell, independent of unsaved previews. */
+export function displayedAvailability(
+  item: StockItem,
+  balance?: VerifiedItemReservations,
+  blocked = false,
+): number | null {
+  if (balance)
+    return availableForMarketplaces(balance.physical, balance.units, balance.keepBackUnits);
+  if (blocked || item.keepBackPreviousUnit !== undefined || item.physical === null) return null;
+  return availableForMarketplaces(item.physical, 0, item.keepBackUnits ?? 0);
+}
 
 export function isLowStock(item: StockItem): boolean {
   return item.physical !== null && item.physical <= item.lowStockThreshold;
@@ -18,6 +37,7 @@ export interface InventoryFilters {
   brand: string;
   pack: string;
   view?: StockView;
+  sort?: StockSort;
 }
 export interface ItemGroup {
   item: StockItem;
@@ -54,7 +74,10 @@ export function inventoryGroups(
     if (siblings) siblings.push(listing);
     else byItem.set(listing.itemId, [listing]);
   }
-  return state.items
+  const { column, direction } = filters.sort ?? defaultStockSort;
+  const sign = direction === 'ascending' ? 1 : -1;
+  const check = state.inventoryReservations?.[filters.companyId];
+  const groups = state.items
     .filter((item) => item.companyId === filters.companyId)
     .filter((item) => filters.view !== 'low' || isLowStock(item))
     .filter((item) => !filters.brand || item.brand === filters.brand)
@@ -81,8 +104,26 @@ export function inventoryGroups(
             !filters.pack),
       };
     })
-    .filter((group) => group.visible)
-    .sort((a, b) => a.item.name.localeCompare(b.item.name));
+    .filter((group) => group.visible);
+  if (column === 'name')
+    return groups.sort((a, b) => sign * a.item.name.localeCompare(b.item.name));
+
+  const amounts = new Map(
+    groups.map(({ item }) => [
+      item.id,
+      column === 'physical'
+        ? item.physical
+        : displayedAvailability(item, check?.items[item.id], !!check?.blockers?.[item.id]?.length),
+    ]),
+  );
+  return groups.sort(({ item: a }, { item: b }) => {
+    const left = amounts.get(a.id) ?? null;
+    const right = amounts.get(b.id) ?? null;
+    if (left === right) return a.name.localeCompare(b.name);
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return sign * (left - right);
+  });
 }
 
 /** Explicit selections take precedence over filters, within the chosen company/account. */

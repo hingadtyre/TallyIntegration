@@ -207,6 +207,12 @@ At **Refresh inventory**, show independent times for the selected company’s la
 
 Parent rows show unique Tally stock items. Each child shows a mapped listing and its location-specific inventory. Display source quantity, title/SKU, the **Set of** column, observed quantity/time, proposed quantity and row actions. Low-stock highlighting defaults to five or fewer physical base units, configurable per item.
 
+Order filtered parent groups before pagination. Start with **Stock item** A–Z. **Tally stock** and **Available** start highest first and reverse on the next click. Use the saved base-unit number shown in the column, including the last checked balance or the after-keep-back amount when displayed. Keep missing numbers last in both directions and break quantity ties by name A–Z. Unsaved previews leave the order unchanged. Sorting preserves selections and the listing order within each group.
+
+The browser remembers the sort and visibility of **Tally stock**, **Keep back**, **Available**, **Reservations & calculation** and **Actions**. Show **Actions** by default. Hiding it removes **Map listing** from stock item rows. Keep the column picker, identity, selection, listing details and each listing’s action menu accessible. Keep **Keep back** visible during an edit. Hiding the active sort column returns to name A–Z. Reset restores every column and name A–Z. These display preferences have no effect on stock calculations or publication eligibility.
+
+Start with listings expanded. **Collapse all** and **Expand all** affect matching items across filtered pages and set the browser default for all items on reload or a company or seller change. Remember only the bulk choice. Individual arrows, revealing unsaved edits, opening a specific listing from Marketplaces and resetting columns leave that default unchanged.
+
 When Flipkart supplies a public product URL for a matched listing, show an external-link icon beside the child row’s SKU. Open the supplied product page in a new tab. Demo rows and listings awaiting a product URL show the SKU alone.
 
 Within each parent, sort listing rows numerically by the displayed **Set of**, with unknown sizes last. Equal sizes sort by seller SKU and then pickup location. A new package-count observation awaiting review keeps the row at its saved **Set of** until the seller confirms a change.

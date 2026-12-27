@@ -122,7 +122,13 @@ Credentials are protected for the current Windows user outside the database and 
 
 The four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check.
 
-Mapped listings start expanded beneath their Tally stock items. Choose **Collapse all** to see just the stock items in the current view. If any are collapsed, **Expand all** shows their matching listings again. You can also use the arrow beside one item. Stockbridge keeps your listing selections and unsaved edits when you collapse rows.
+Mapped listings start expanded beneath their Tally stock items on your first visit. Choose **Collapse all** to hide matching listings across all filtered pages or **Expand all** to show them again. Your browser remembers the last of these two choices for all items when you reload or switch companies or sellers. The arrow beside one item changes only the current view. Stockbridge keeps your listing selections and unsaved edits when you collapse rows.
+
+Stock items start in A–Z order. Choose **Tally stock** or **Available** to see the highest quantities first across all filtered pages. Choose the same heading again to reverse the order, or **Stock item** to sort by name. On a phone, use the sort menu. Missing quantities always come last. **Available** uses the saved quantity shown, including **After keep-back** when orders have yet to be checked. Unsaved previews do not change the order.
+
+Choose **Columns** at the right of the filter toolbar or tap the columns icon beside the sort menu on a phone. You can show or hide **Tally stock**, **Keep back**, **Available**, **Reservations & calculation** and **Actions**. Clear **Actions** to hide **Map listing**. You can still open each listing’s menu to review a proposal, view history or remove a mapping. To bring back **Map listing**, select **Actions** again.
+
+Save or cancel any Keep back edits before hiding that field. Hiding the sorted column returns to A–Z. This browser remembers the sort order and visible columns. Choose **Reset** in the picker to show every column and return to A–Z.
 
 Search accepts words in any order across a Tally item and an individual mapped listing. For example, `145/70R12 X3` finds SKU `145/70R12_X3_2_2`. **All pack sizes** appears when a mapped listing for the selected company and seller has a saved **Set of**. If the selected size disappears after a refresh or mapping change, Inventory clears that filter. Selected listings stay selected even when hidden by another view. After **Clear selection**, **Calculate** and **Review changes** use the current filtered listings. **Set to zero** requires a new selection.
 

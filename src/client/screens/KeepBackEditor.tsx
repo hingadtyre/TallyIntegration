@@ -10,6 +10,7 @@ import type {
 import { ReservationDetails } from './InventoryReservations.js';
 import { requestJson, type ActionResult } from '../api.js';
 import { formatDateTime, formatQuantity } from '../format.js';
+import { displayedAvailability } from '../selectors.js';
 
 interface OrderCheck {
   savedInputs?: boolean;
@@ -79,8 +80,11 @@ export function KeepBackEditor({
     editing && typeof check === 'object' && check?.itemVersion === item.version ? check : null;
   const physical = verified?.physical ?? item.physical;
   const unit = item.unit || 'units';
-  const afterKeepBack =
-    valid && physical !== null ? availableForMarketplaces(physical, 0, amount) : null;
+  const displayAmount = editing
+    ? valid && physical !== null
+      ? availableForMarketplaces(physical, 0, amount)
+      : null
+    : displayedAvailability(item, reservations, !!blockers?.length);
   const available =
     valid && verified
       ? availableForMarketplaces(verified.physical, verified.reservedUnits, amount)
@@ -200,7 +204,7 @@ export function KeepBackEditor({
         )}
         {!editing && reservations ? (
           <>
-            <div>
+            <div className="available-amount">
               <span
                 className={
                   !reservations.sources && !inputsChanged && !reservationStatus
@@ -215,17 +219,10 @@ export function KeepBackEditor({
                     : 'Available for marketplaces'}
               </span>
               <strong>
-                {formatQuantity(
-                  availableForMarketplaces(
-                    reservations.physical,
-                    reservations.units,
-                    reservations.keepBackUnits,
-                  ),
-                )}{' '}
-                {reservations.unit || 'units'}
+                {formatQuantity(displayAmount)} {reservations.unit || 'units'}
               </strong>
             </div>
-            <div>
+            <div className="reservation-info">
               <ReservationDetails balance={reservations} blockers={blockers} accounts={accounts} />
               {reservations.sources && reservations.calculatedAt ? (
                 <small>Calculated {formatDateTime(reservations.calculatedAt)}</small>
@@ -238,22 +235,22 @@ export function KeepBackEditor({
           </>
         ) : !editing && blockers?.length ? (
           <>
-            <div>Available stock unverified</div>
-            <div>
+            <div className="available-amount">Available stock unverified</div>
+            <div className="reservation-info">
               <ReservationDetails blockers={blockers} accounts={accounts} />
               {reservationStatus && <small>{reservationStatus}</small>}
             </div>
           </>
         ) : !editing && needsUnitReview ? null : (
           <>
-            <div>
+            <div className="available-amount">
               <span>After keep-back</span>
               <strong>
-                {afterKeepBack === null ? '-' : `${formatQuantity(afterKeepBack)} ${unit}`}
+                {displayAmount === null ? '-' : `${formatQuantity(displayAmount)} ${unit}`}
               </strong>
             </div>
             {!editing && (
-              <div>
+              <div className="reservation-info">
                 <small>{reservationStatus || 'Reservation check needed'}</small>
               </div>
             )}

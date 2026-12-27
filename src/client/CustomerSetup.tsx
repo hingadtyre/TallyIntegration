@@ -178,8 +178,23 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           name, listing title or SKU in any order. The brand filter appears when the company has
           saved brands. The pack size filter appears when a mapped listing for this seller has a Set
           of. Use Collapse all to hide the mapped listings in your filtered view, or Expand all to
-          show them again. Inventory groups up to 50 stock items on a page. Select all filtered
-          listings includes every matching page. Show unsaved edits returns you to a pending edit.
+          show them again. Your browser remembers that choice across companies and sellers. The
+          arrow beside one item changes only the current view. Inventory groups up to 50 stock items
+          on a page. Select all filtered listings includes every matching page. Show unsaved edits
+          returns you to a pending edit.
+        </p>
+        <p>
+          Inventory starts in Stock item order from A to Z. Choose Tally stock or Available for the
+          highest quantities first. Choose the same heading again to reverse the order. On phones,
+          use the sort menu. Missing quantities stay last. Available uses the saved balance shown,
+          including After keep-back when orders have yet to be checked.
+        </p>
+        <p>
+          Choose Columns at the right of the filter toolbar to show or hide stock item fields. On
+          phones, tap the columns icon beside the sort menu. Clear Actions to hide Map listing, or
+          select it again to bring the button back. Each listing’s menu stays available. Hiding the
+          sorted column returns to A–Z. This browser remembers the order and columns. Reset in the
+          picker restores all columns and A–Z order.
         </p>
         <p>
           Calculate prepares drafts for unpaused listings using verified saved Tally stock and

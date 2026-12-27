@@ -22,6 +22,8 @@ export type IconName =
   | 'check'
   | 'close'
   | 'arrow'
+  | 'columns'
+  | 'sort'
   | 'external-link'
   | 'lock'
   | 'pause'
@@ -97,6 +99,8 @@ const iconPaths: Record<IconName, ReactNode> = {
   check: <path d="m5 12 4 4L19 6" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   arrow: <path d="M4 12h16m-6-6 6 6-6 6" />,
+  columns: <path d="M3 4h18v16H3zM9 4v16m6-16v16" />,
+  sort: <path d="m8 9 4-4 4 4m-8 6 4 4 4-4" />,
   'external-link': (
     <path d="M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5M13 4h7v7m0-7L10 14" />
   ),

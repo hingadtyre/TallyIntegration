@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { actionScope, inventoryGroups, type InventoryFilters } from '../../src/client/selectors.js';
+import {
+  actionScope,
+  inventoryGroups,
+  type InventoryFilters,
+  type StockSort,
+} from '../../src/client/selectors.js';
 import { initialState } from '../../src/server/seed.js';
 const filters: InventoryFilters = {
   companyId: 'demo-a',
@@ -9,6 +14,47 @@ const filters: InventoryFilters = {
   brand: '',
   pack: '',
 };
+test('Inventory sorts physical and displayed availability numerically with unknowns last', () => {
+  const state = initialState('demo', 'unused');
+  const base = state.items.find((item) => item.id === 'item-a')!;
+  state.items = [
+    { ...base, name: 'C', id: 'c', physical: 2.5 },
+    { ...base, name: 'B', id: 'b', physical: 2.5, keepBackUnits: 1 },
+    { ...base, name: 'A', id: 'a', physical: 12 },
+    { ...base, name: 'D', id: 'd', physical: -1 },
+    { ...base, name: 'E', id: 'e', physical: null },
+    { ...base, name: 'F', id: 'f', physical: 15, keepBackPreviousUnit: 'boxes' },
+    { ...base, name: 'G', id: 'g', physical: 0 },
+  ];
+  state.listings = [];
+  state.inventoryReservations = {
+    [filters.companyId]: {
+      items: {
+        a: {
+          physical: 10,
+          units: 7,
+          keepBackUnits: 2,
+          itemVersion: 1,
+          unit: 'tyres',
+          bySeller: [],
+          checkedAt: '2026-12-01T00:00:00Z',
+        },
+      },
+      issues: {},
+      blockers: { c: [{ accountId: filters.accountId, orderId: 'open', reason: 'Unverified' }] },
+    },
+  };
+  function order(column: StockSort['column'], direction: StockSort['direction']) {
+    return inventoryGroups(state, { ...filters, sort: { column, direction } })
+      .map(({ item }) => item.name)
+      .join('');
+  }
+  assert.equal(order('name', 'descending'), 'GFEDCBA');
+  assert.equal(order('physical', 'descending'), 'FABCGDE');
+  assert.equal(order('physical', 'ascending'), 'DGBCAFE');
+  assert.equal(order('available', 'descending'), 'BADGCEF');
+  assert.equal(order('available', 'ascending'), 'DGABCEF');
+});
 test('unmapped Tally items remain visible but cannot enlarge listing actions', () => {
   const state = initialState('demo', 'unused');
   assert.equal(inventoryGroups(state, filters).length, 4);

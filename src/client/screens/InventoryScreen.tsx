@@ -22,6 +22,11 @@ import { MarketplaceLogo, SellerAccountPicker } from '../MarketplaceSeller.js';
 import { formatCompanyStockIssue, tallyStockCheck } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
 import { ItemRows } from './InventoryTable.js';
+import {
+  InventoryTableControls,
+  StockHeadings,
+  useInventoryTable,
+} from './InventoryTableControls.js';
 import { HistoryDialog, RemoveMappingDialog, ReviewDialog } from './InventoryDialogs.js';
 import { MappingDialog } from './MappingDialog.js';
 import { AutomationDialog } from './AutomationDialog.js';
@@ -44,6 +49,15 @@ interface InventoryScreenProps {
 
 const sellerPickerId = 'inventory-seller-account';
 const itemsPerPage = 50;
+const expansionKey = 'stockbridge.inventory.listingsExpanded';
+
+function initialExpansion() {
+  try {
+    return window.localStorage.getItem(expansionKey) !== 'false';
+  } catch {
+    return true;
+  }
+}
 
 /** App keys this screen by company and seller so pending reviews stay in their original scope. */
 export function InventoryScreen({
@@ -70,7 +84,19 @@ export function InventoryScreen({
   const [dirtyListings, setDirtyListings] = useState<string[]>([]);
   const hasUnsaved = dirtyListings.length > 0;
   useEffect(() => onUnsavedChange(hasUnsaved), [hasUnsaved, onUnsavedChange]);
-  const [collapsed, setCollapsed] = useState(() => new Set<string>());
+  // Keep this visit's default fixed so a filtered bulk click leaves nonmatches alone.
+  const [expandedByDefault] = useState(initialExpansion);
+  const [expansion, setExpansion] = useState(() => {
+    const overrides = new Map<string, boolean>();
+    if (initialListing) {
+      const target = state.listings.find((row) => row.id === initialListing.listingId);
+      if (target?.itemId) overrides.set(target.itemId, true);
+    }
+    return overrides;
+  });
+  function isExpanded(itemId: string) {
+    return expansion.get(itemId) ?? expandedByDefault;
+  }
   // Discard rotates the publish ID while keeping the same dialog and its remaining confirmations.
   const [review, setReview] = useState<{ openedId: string; value: Review } | null>(
     initialReview ? { openedId: initialReview.id, value: initialReview } : null,
@@ -129,7 +155,8 @@ export function InventoryScreen({
     flushSync(() => onAccountChange(id));
     document.getElementById(sellerPickerId)?.focus({ preventScroll: true });
   }
-  const filters = { companyId, accountId, query, brand, pack, view };
+  const table = useInventoryTable();
+  const filters = { companyId, accountId, query, brand, pack, view, sort: table.sort };
   const proposals = new Map(state.proposals.map((proposal) => [proposal.listingId, proposal]));
   const reviewDraftIds = inventoryReviewDraftIds(state, proposals);
   const groups = inventoryGroups(state, filters, reviewDraftIds);
@@ -261,7 +288,7 @@ export function InventoryScreen({
   const expandableItemIds = groups
     .filter(({ listings }) => listings.length > 0)
     .map(({ item }) => item.id);
-  const allExpanded = expandableItemIds.every((id) => !collapsed.has(id));
+  const allExpanded = expandableItemIds.every(isExpanded);
   const visibleIds = groups.flatMap((group) => group.listings.map((listing) => listing.id));
   const filteredListings = new Set(visibleIds);
   const visibleListings = new Set(
@@ -280,7 +307,7 @@ export function InventoryScreen({
     if (!item) continue;
     if (
       !visibleItems.has(item.id) ||
-      (listing && (!visibleListings.has(id) || collapsed.has(item.id)))
+      (listing && (!visibleListings.has(id) || !isExpanded(item.id)))
     ) {
       hiddenEdits.add(item.id);
       const group = mountedGroups.get(item.id);
@@ -404,14 +431,23 @@ export function InventoryScreen({
     return result.ok;
   }
   function setItemsExpanded(itemIds: Iterable<string>, expanded: boolean) {
-    setCollapsed((current) => {
-      const next = new Set(current);
+    setExpansion((current) => {
+      const next = new Map(current);
       for (const id of itemIds) {
-        if (expanded) next.delete(id);
-        else next.add(id);
+        if (expanded === expandedByDefault) next.delete(id);
+        else next.set(id, expanded);
       }
       return next;
     });
+  }
+  function toggleAllItems() {
+    const expanded = !allExpanded;
+    setItemsExpanded(expandableItemIds, expanded);
+    try {
+      window.localStorage.setItem(expansionKey, String(expanded));
+    } catch {
+      // The current view still responds when browser storage is unavailable.
+    }
   }
   function toggleSelection(id: string) {
     setSelected((current) =>
@@ -684,6 +720,7 @@ export function InventoryScreen({
                     brand: '',
                     pack: '',
                     view: 'all' as const,
+                    sort: table.sort,
                   };
                   const target = inventoryGroups(state, reset).findIndex(({ item }) =>
                     hiddenEdits.has(item.id),
@@ -781,14 +818,18 @@ export function InventoryScreen({
               className="button secondary inventory-disclosure-all"
               aria-controls="inventory-stock-items"
               title="Show or hide listings for the filtered stock items"
-              onClick={() => setItemsExpanded(expandableItemIds, !allExpanded)}
+              onClick={toggleAllItems}
             >
               <Icon name={allExpanded ? 'chevrons-up' : 'chevrons-down'} />
               {allExpanded ? 'Collapse all' : 'Expand all'}
             </button>
           )}
-          {pageControls(false)}
+          <InventoryTableControls
+            table={table}
+            editingKeepBack={dirtyListings.some((id) => id.startsWith('keep-back:'))}
+          />
         </div>
+        {pageControls(false)}
         <div className="scope-bar">
           <div>
             <strong>
@@ -910,7 +951,12 @@ export function InventoryScreen({
         ) : null}
         {mountedGroups.size > 0 && (
           <div className="table-scroll" hidden={!groups.length}>
-            <table ref={tableRef} id="inventory-stock-items" className="inventory-table">
+            <table
+              ref={tableRef}
+              id="inventory-stock-items"
+              className="inventory-table"
+              data-hidden={table.hidden.join(' ')}
+            >
               <thead>
                 <tr>
                   <td colSpan={7} className="stock-heading">
@@ -925,12 +971,7 @@ export function InventoryScreen({
                         onChange={toggleAll}
                       />
                       <span className="mobile-select-label">Select all filtered listings</span>
-                      <span>Stock item</span>
-                      <span>Tally stock</span>
-                      <span>Keep back</span>
-                      <span>Available</span>
-                      <span>Reservations &amp; calculation</span>
-                      <span>Actions</span>
+                      <StockHeadings table={table} />
                     </div>
                   </td>
                 </tr>
@@ -953,7 +994,7 @@ export function InventoryScreen({
                     visibleItem={visibleItems.has(item.id)}
                     visibleListings={visibleListings}
                     dirtyListings={dirtyListings}
-                    collapsed={collapsed.has(item.id)}
+                    collapsed={!isExpanded(item.id)}
                     selected={selected}
                     proposals={proposals}
                     reviewDraftIds={reviewDraftIds}
@@ -981,7 +1022,7 @@ export function InventoryScreen({
                       if (result.ok) setLastCalculation(null);
                       return result;
                     }}
-                    onToggleCollapse={() => setItemsExpanded([item.id], collapsed.has(item.id))}
+                    onToggleCollapse={() => setItemsExpanded([item.id], !isExpanded(item.id))}
                     onSelect={toggleSelection}
                     onMap={() => setMapping({ item })}
                     onEditPack={(listing, setupStock) =>

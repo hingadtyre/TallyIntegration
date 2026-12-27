@@ -1222,6 +1222,7 @@ test('only the initiating Inventory toolbar shows calculation progress through f
 });
 
 test('opening Inventory from a marketplace stock policy focuses the right seller, company and pickup', async (t) => {
+  t.after(() => window.localStorage.removeItem('stockbridge.inventory.listingsExpanded'));
   const state = initialState('demo', 'unused');
   const second = { ...state.accounts[0], id: 'seller-b', name: 'Second seller' };
   state.accounts.push(second);
@@ -1300,6 +1301,7 @@ test('opening Inventory from a marketplace stock policy focuses the right seller
     throw new Error('Unexpected request: ' + path);
   });
   render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Collapse all' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Marketplaces' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Open listings' }));
   fireEvent.click(
@@ -1322,6 +1324,7 @@ test('opening Inventory from a marketplace stock policy focuses the right seller
   const row = screen.getByRole('row', { name: new RegExp(base.sku + '.*North') });
   assert.equal(document.activeElement, row);
   assert.equal(within(row).getByRole<HTMLInputElement>('checkbox').checked, false);
+  assert.equal(window.localStorage.getItem('stockbridge.inventory.listingsExpanded'), 'false');
 });
 
 test('returning to Inventory immediately loads an added account and its imported listings', async (t) => {
@@ -1534,6 +1537,7 @@ test('refreshing Inventory clears a removed pack size from the table and bulk ac
 });
 
 test('Inventory expands and collapses only matching stock items, preserving selection and unsaved quantities', async (t) => {
+  t.after(() => window.localStorage.removeItem('stockbridge.inventory.listingsExpanded'));
   const state = initialState('demo', 'unused');
   const [ceat, mrf, , unmapped] = state.items;
   const listing = state.listings[0];
