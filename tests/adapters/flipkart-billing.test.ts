@@ -1486,6 +1486,142 @@ test('an unavailable JSON invoice has no reference and an invoice for a differen
   );
 });
 
+test('stock overlaps only matching seller searches and consumes their pages in order even when SELF finishes first', async () => {
+  const calls: string[] = [];
+  let active = 0;
+  let now = Date.parse(to);
+  const client = new FlipkartBillingClient({
+    now: () => now++,
+    request: async (input, options) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/returns'))
+        return Response.json({ returnItems: [], hasMore: false });
+      if (options?.method === 'GET') {
+        calls.push('page 2 ' + url.searchParams.get('next_token'));
+        return empty();
+      }
+      const { filter } = JSON.parse(String(options?.body));
+      const [type] = filter.shipmentTypes;
+      const stage = filter.hold ?? filter.cancellationType ?? filter.states.join(',');
+      const scope = filter.orderDate ? 'dated' : 'active';
+      calls.push([scope, stage, type, ++active].join(' '));
+      if (type === 'NORMAL') await new Promise<void>((resolve) => setImmediate(resolve));
+      active--;
+
+      const packed = filter.orderDate && filter.hold === false;
+      if (!packed && stage !== 'SHIPPED') return empty();
+      return Response.json({
+        hasMore: !!packed,
+        nextPageUrl: packed ? '?next_token=' + type : undefined,
+        shipments: [
+          {
+            ...shipment,
+            shipmentType: type,
+            shipmentId: 'shipment-' + type,
+            orderItems: [{ ...baseItem, orderItemId: type, status: packed ? 'PACKED' : 'SHIPPED' }],
+          },
+        ],
+      });
+    },
+  }).forOrderCheck(token);
+  const orders = await client.readStockOrders(token, from, to, false, false, []);
+  const pair = (stage: string) => [stage + ' NORMAL 1', stage + ' SELF 2'];
+  assert.deepEqual(calls, [
+    ...pair('dated true'),
+    ...pair('dated false'),
+    'page 2 NORMAL',
+    'page 2 SELF',
+    ...pair('dated PICKUP_COMPLETE'),
+    ...pair('dated SHIPPED'),
+    ...pair('dated DELIVERED'),
+    ...pair('dated buyerCancellation'),
+    ...pair('dated sellerCancellation'),
+    ...pair('dated marketplaceCancellation'),
+    ...pair('active false'),
+    ...pair('active true'),
+    ...pair('active PICKUP_COMPLETE'),
+    ...pair('active SHIPPED'),
+  ]);
+  assert.deepEqual(
+    orders.map(({ orderItemId, marketplaceStatus }) => [orderItemId, marketplaceStatus]),
+    [
+      ['NORMAL', 'SHIPPED'],
+      ['SELF', 'SHIPPED'],
+    ],
+  );
+  const count = calls.length;
+  const standard = await client.readFulfilmentOrders(token, from, to, 'standard', false, []);
+  const self = await client.readFulfilmentOrders(token, from, to, 'selfShip', false, []);
+  assert.equal(calls.length, count);
+  assert.deepEqual([...standard, ...self], orders);
+});
+
+test('a shipment echoed by both seller searches keeps the latest status and earlier dispatch evidence', async () => {
+  let now = Date.parse(to);
+  const client = new FlipkartBillingClient({
+    now: () => now,
+    request: async (_input, options) => {
+      const { filter } = JSON.parse(String(options?.body));
+      if (filter.hold !== false) return empty();
+      const normal = filter.shipmentTypes[0] === 'NORMAL';
+      if (normal) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        now += 1000;
+      }
+      const orderItems = [
+        { ...baseItem, status: normal ? 'PACKED' : 'APPROVED' },
+        { ...baseItem, orderItemId: 'line-b', status: normal ? 'PACKED' : 'SHIPPED' },
+      ];
+      return Response.json({ hasMore: false, shipments: [{ ...shipment, orderItems }] });
+    },
+  });
+  const [sale, conflict] = await client.readStockOrders(token, from, to);
+  assert.equal(sale.marketplaceStatus, 'PACKED');
+  assert.equal(sale.statusVerifiedAt, new Date(now).toISOString());
+  assert.ok(isVerifiedSale(sale));
+  assert.equal(conflict.marketplaceStatus, 'PACKED');
+  assert.equal(conflict.stockDisposition, 'uncertain');
+  assert.equal(conflict.stockDispatchObserved, true);
+  assert.equal(conflict.stockReconciliationRequired, true);
+});
+
+test('a failed stock search waits for the paired request and stops before pagination or later states', async () => {
+  const calls: string[] = [];
+  const client = new FlipkartBillingClient({
+    request: async (_input, options) => {
+      if (options?.method === 'GET') {
+        calls.push('page 2');
+        return empty();
+      }
+      const { filter } = JSON.parse(String(options?.body));
+      const [type] = filter.shipmentTypes;
+      calls.push(type);
+      if (type === 'SELF') return Response.json({}, { status: 429 });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      calls.push('NORMAL finished');
+      return Response.json({
+        hasMore: true,
+        nextPageUrl: '?next_token=next',
+        shipments: [{ ...shipment, hold: true }],
+      });
+    },
+  });
+  await assert.rejects(client.readStockOrders(token, from, to), /HTTP 429/);
+  assert.deepEqual(calls, ['NORMAL', 'SELF', 'NORMAL finished']);
+});
+
+test('paired stock searches still reject the same order item claiming two shipment types', async () => {
+  const client = new FlipkartBillingClient({
+    request: async (_input, options) => {
+      const { filter } = JSON.parse(String(options?.body));
+      if (filter.hold !== false) return empty();
+      const [shipmentType] = filter.shipmentTypes;
+      return Response.json({ hasMore: false, shipments: [{ ...shipment, shipmentType }] });
+    },
+  });
+  await assert.rejects(client.readStockOrders(token, from, to), /incomplete or inconsistent/);
+});
+
 test('stock history includes hold, forward, return and cancellation searches for both seller shipment types', async () => {
   const partitions: string[] = [];
   const rows = [

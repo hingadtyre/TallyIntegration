@@ -123,7 +123,7 @@ function item(value: unknown, field: string): StockItem {
   };
 }
 
-function account(value: unknown, field: string): SellerAccount {
+export function validateSellerAccount(value: unknown, field: string): SellerAccount {
   const row = record(value, field);
   return {
     id: string(row.id, `${field}.id`),
@@ -250,7 +250,7 @@ function proposal(value: unknown, field: string, version: number): Proposal {
   };
 }
 
-function activity(value: unknown, field: string): Activity {
+export function validateActivity(value: unknown, field: string): Activity {
   const row = record(value, field);
   return {
     id: string(row.id, `${field}.id`),
@@ -317,12 +317,12 @@ export function validateSnapshot(
     publishingEnabled: false,
     companies: array(row.companies, 'companies', company),
     items: array(row.items, 'items', item),
-    accounts: array(row.accounts, 'accounts', account),
+    accounts: array(row.accounts, 'accounts', validateSellerAccount),
     listings: array(row.listings, 'listings', (entry, field) =>
       listing(entry, field, version, legacyHolds),
     ),
     proposals: array(row.proposals, 'proposals', (entry, field) => proposal(entry, field, version)),
-    activity: array(row.activity, 'activity', activity),
+    activity: array(row.activity, 'activity', validateActivity),
     settings: settings(row.settings),
     connection: connection(row.connection),
   };

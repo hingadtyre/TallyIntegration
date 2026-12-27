@@ -2813,7 +2813,19 @@ test('a new order never raises lower fresh remote stock, and a duplicate cannot 
     s.f.writes.map((w) => w.quantity),
     [8],
   );
-  await s.f.stock(s.account.id, 8);
+  const input = {
+    accountId: s.account.id,
+    listingId: s.remote.id,
+    locationId: s.listing.location,
+    version: s.f.listing(s.account.id).version,
+  };
+  const review = await s.f.service.reviewKeepBack(input);
+  assert.equal(review?.completePacks, 7);
+  await s.f.service.apply({
+    ...input,
+    edit: { kind: 'stock', locationId: input.locationId, quantity: 8 },
+    keepBackConfirmation: { reviewKey: review.reviewKey, quantity: 8 },
+  });
   await s.service.refresh();
   assert.deepEqual(
     s.f.writes.map((w) => w.quantity),
@@ -3415,7 +3427,21 @@ test('an explicit stock correction during an order read runs immediately and sup
   const s = await mappedInventory(t);
   const review = s.prepare();
   s.onNextOrders(async () => {
-    assert.equal((await s.f.stock(s.account.id, 1)).change.state, 'confirmed');
+    const input = {
+      accountId: s.account.id,
+      listingId: s.remote.id,
+      locationId: s.listing.location,
+      version: s.f.listing(s.account.id).version,
+    };
+    const checked = await s.f.service.reviewKeepBack(input);
+    assert.equal(checked?.completePacks, null);
+    await assert.rejects(s.f.stock(s.account.id, 1), /order reservations/);
+    const result = await s.f.service.apply({
+      ...input,
+      edit: { kind: 'stock', locationId: input.locationId, quantity: 1 },
+      keepBackConfirmation: { reviewKey: checked.reviewKey, quantity: 1 },
+    });
+    assert.equal(result.change.state, 'confirmed');
   });
   const result = (await s.service.publish(review.id)).rows[0];
   assert.equal(result.status, 'blocked');
@@ -3605,8 +3631,21 @@ test('a rejected manual stock change keeps its sync lock until resume, including
   s.setPhysical(1);
   await s.service.refresh();
   s.service.automation(s.item.companyId, true);
+  const input = {
+    accountId: s.account.id,
+    listingId: s.remote.id,
+    locationId: s.listing.location,
+    version: s.f.listing(s.account.id).version,
+  };
+  const review = await s.f.service.reviewKeepBack(input);
+  assert.equal(review?.completePacks, 0);
   s.f.setFailWrite('before');
-  assert.equal((await s.f.stock(s.account.id, 2)).change.state, 'failed');
+  const rejected = await s.f.service.apply({
+    ...input,
+    edit: { kind: 'stock', locationId: input.locationId, quantity: 2 },
+    keepBackConfirmation: { reviewKey: review.reviewKey, quantity: 2 },
+  });
+  assert.equal(rejected.change.state, 'failed');
   s.f.setFailWrite('no');
   await s.service.refresh();
   assert.deepEqual(
@@ -4186,6 +4225,21 @@ test('initialization does not read credentials for explicitly added accounts', a
   );
 });
 
+test('an unchanged pair of verified prices does not send an update', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  const listing = f.listing(account.id);
+  const result = await f.service.apply({
+    accountId: account.id,
+    listingId: listing.id,
+    version: listing.version,
+    edit: { kind: 'price', field: 'sellingPrice', value: listing.sellingPrice },
+  });
+  assert.equal(result.change.state, 'confirmed');
+  assert.match(result.change.message, /No price update/);
+  assert.deepEqual(f.writes, []);
+});
+
 test('price Apply preserves companion price and leaves stock/pause policies unchanged', async (t) => {
   const f = fixture(t);
   const account = await f.add();
@@ -4200,6 +4254,32 @@ test('price Apply preserves companion price and leaves stock/pause policies unch
   assert.deepEqual(f.writes, [{ token: 'seller-a', kind: 'price', mrp: 5000, price: 3500 }]);
   assert.equal(result.listing.locations[0].quantity, 5);
   assert.ok(f.store.read().listings.every((row) => !row.paused));
+});
+
+test('Check result verifies the original companion price even after saving a changed MRP', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  const listing = f.listing(account.id);
+  const remote = f.remote.get('seller-a')![0];
+  f.onNextRead(() =>
+    f.onNextRead(() => {
+      remote.mrp = 4800;
+    }),
+  );
+  const result = await f.service.apply({
+    accountId: account.id,
+    listingId: listing.id,
+    version: listing.version,
+    edit: { kind: 'price', field: 'sellingPrice', value: 3700 },
+  });
+  assert.equal(result.change.state, 'uncertain');
+  assert.match(result.change.message, /MRP ₹5000.*₹4800/);
+  const check = () => f.service.reconcile({ accountId: account.id, changeId: result.change.id });
+  remote.mrp = null;
+  assert.equal((await check()).change.state, 'uncertain');
+  remote.mrp = 5000;
+  assert.equal((await check()).change.state, 'confirmed');
+  assert.equal(f.writes.length, 1);
 });
 
 test('a price discrepancy shows the two values and explains the stock block without resending', async (t) => {
@@ -4302,12 +4382,42 @@ test('a sales allowance applies while paused and requires an explicit policy cha
   assert.equal(after.paused, true);
 });
 
+test('a failed sending history entry rolls back the attempt and prevents dispatch across restart', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  queryFile(f.store.file, (db) => {
+    db.exec(`
+      CREATE TRIGGER reject_sending BEFORE INSERT ON activity
+      WHEN NEW.operation = 'marketplace-sending'
+      BEGIN SELECT RAISE(ABORT, 'Could not save sending history'); END;
+    `);
+  });
+  await assert.rejects(f.stock(account.id, 2), /Could not save sending history/);
+  const [pending] = f.store.readMarketplace().changes;
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.stockRequestFinality, 'not-sent');
+  assert.equal(f.store.read().activity[0].operation, 'marketplace-apply');
+  await f.restart();
+  const [interrupted] = f.store.readMarketplace().changes;
+  assert.equal(interrupted.state, 'uncertain');
+  assert.equal(interrupted.stockRequestFinality, 'not-sent');
+  assert.deepEqual(f.writes, []);
+});
+
 test('an acknowledged write with missing readback blocks replay and can be confirmed after restart', async (t) => {
   const f = fixture(t);
   const account = await f.add();
   f.setFailWrite('lost-readback');
   const result = await f.stock(account.id, 2);
   assert.equal(result.change.state, 'uncertain');
+  assert.equal(result.change.stockRequestFinality, 'completed');
+  assert.deepEqual(
+    f.store
+      .read()
+      .activity.slice(0, 4)
+      .map((event) => event.operation),
+    ['marketplace-uncertain', 'marketplace-checking', 'marketplace-sending', 'marketplace-apply'],
+  );
   await assert.rejects(f.stock(account.id, 2), /previous update result/);
   await f.restart();
   await assert.rejects(
@@ -4350,7 +4460,21 @@ test('a manual stock edit locks only its mapped warehouse until the latest Tally
     });
   }
   const staleVersion = s.f.store.read().listings.find((row) => row.id === s.listing.id)!.version;
-  const edit = await s.f.stock(s.account.id, 2, 'once'); // Previous clients could request a one-time direct edit.
+  // The new seller mapping needs a coverage review. Confirm the manual override
+  // while still sending the one-time edit requested by older clients.
+  const input = {
+    accountId: s.account.id,
+    listingId: s.remote.id,
+    locationId: s.listing.location,
+    version: s.f.listing(s.account.id).version,
+  };
+  const review = await s.f.service.reviewKeepBack(input);
+  assert.equal(review?.completePacks, null);
+  const edit = await s.f.service.apply({
+    ...input,
+    edit: { kind: 'stock', locationId: input.locationId, quantity: 2, automation: 'once' },
+    keepBackConfirmation: { reviewKey: review.reviewKey, quantity: 2 },
+  });
   assert.equal(edit.change.state, 'confirmed');
   assert.equal(edit.change.edit.kind === 'stock' && edit.change.edit.automation, 'pause');
   const destination = edit.listing.stockPolicies.find((row) => row.listingId === s.listing.id)!;
@@ -4431,6 +4555,59 @@ test('seller recovery via HTTP rereads Tally and unbilled orders and resumes at 
     s.f.writes.map((w) => w.quantity),
     [5],
   );
+});
+
+test('Connect verifies seller ownership before rotating a bound account and imports once', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  const connect = (applicationId: string) =>
+    f.service.changeConnection({
+      accountId: account.id,
+      action: 'connect',
+      applicationId,
+      applicationSecret: 'fixture',
+    });
+  const original = f.remote.get('seller-a')!;
+  f.remote.set(
+    'other',
+    original.map((row) => ({ ...row, sellerId: 'other' })),
+  );
+  await assert.rejects(connect('other'), /different seller/);
+  await assert.rejects(connect('empty'), /empty/);
+  f.setFailImport(true);
+  await assert.rejects(connect('next'), /Saved access has not changed/);
+  f.setFailImport(false);
+  assert.equal(f.credentials.get(account.id), 'seller-a');
+  assert.equal((await f.stock(account.id, 2)).change.state, 'confirmed');
+  f.remote.set('next', structuredClone(original));
+  const count = f.transportCalls.length;
+  await connect('next');
+  assert.deepEqual(f.transportCalls.slice(count), ['listListings']);
+  assert.equal(f.credentials.get(account.id), 'next');
+  assert.equal((await f.stock(account.id, 1)).change.state, 'confirmed');
+  assert.deepEqual(
+    f.writes.map((row) => row.token),
+    ['seller-a', 'next'],
+  );
+});
+
+test('Connect needs a previously owned listing when the seller ID is missing', async (t) => {
+  const f = fixture(t);
+  const account = await f.add('seller-a', null);
+  f.remote.set(
+    'new',
+    f.remote.get('seller-a')!.map((row) => ({ ...row, id: 'other-listing' })),
+  );
+  await assert.rejects(
+    f.service.changeConnection({
+      accountId: account.id,
+      action: 'connect',
+      applicationId: 'new',
+      applicationSecret: 'fixture',
+    }),
+    /no listing identities/,
+  );
+  assert.equal(f.credentials.get(account.id), 'seller-a');
 });
 
 test('replacing credentials cannot change a bound seller and failed imports preserve prior catalog', async (t) => {
@@ -4527,6 +4704,37 @@ test('an unresolved listing omitted by refresh and older than the history previe
     page.changes.some((change) => change.id === result.change.id && change.state === 'uncertain'),
   );
   assert.equal(f.writes.length, 1);
+});
+
+test('zero keep-back still warns about reserved packs in Inventory and direct Apply', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 8, packSize: 2, tyreFloor: false });
+  const company = s.item.companyId;
+  s.orders.push({
+    orderItemId: 'sale',
+    orderId: 'order',
+    invoiceNumber: null,
+    listingId: s.remote.id,
+    sku: s.remote.sku,
+    locationId: s.listing.location,
+    quantity: 3,
+    orderDate: new Date().toISOString(),
+  });
+  const input = {
+    accountId: s.account.id,
+    listingId: s.remote.id,
+    locationId: s.listing.location,
+    version: s.f.listing(s.account.id).version,
+  };
+  const check = await s.f.service.reviewKeepBack(input);
+  assert.equal(check?.keepBackUnits, 0);
+  assert.equal(check.completePacks, 1);
+  await assert.rejects(s.f.stock(s.account.id, 4), /order reservations/);
+  s.service.edit(company, s.listing.id, 4);
+  const review = await s.service.prepareReview(company, [s.listing.id]);
+  assert.equal(review.rows[0].keepBackWarning?.completePacks, 1);
+  assert.equal(s.f.writes.length, 0);
+  const sent = await s.service.publish(review.id, [s.listing.id]);
+  assert.equal(sent.rows[0].status, 'confirmed');
 });
 
 test('Inventory review requests a per-listing keep-back override only for a manual quantity above available packs', async (t) => {

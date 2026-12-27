@@ -140,11 +140,11 @@ test('pending prices require an explicit flag, blank price, description and vali
   assert.deepEqual(await command('issued-pdf', { id }), { pdf: preview.pdf });
 });
 
-function legacyWorkspace(t: TestContext) {
+function legacyWorkspace(t: TestContext, version: 27 | 29 = 27) {
   const fixture = storageFixture(t);
   queryFile(fixture.file, (db) => {
-    createSchema(db, 27);
-    db.exec('PRAGMA user_version = 27');
+    createSchema(db, version);
+    db.exec(`PRAGMA user_version = ${version}`);
     writeSnapshot(db, initialState('demo', join(fixture.directory, 'backups')));
     db.prepare('INSERT INTO quotation_profiles VALUES (?,1,?)').run(
       companyId,
@@ -156,6 +156,53 @@ function legacyWorkspace(t: TestContext) {
   });
   return fixture;
 }
+
+test('schema 30 keeps older drafts owner-managed and preserves new creators through restore', async (t) => {
+  const fixture = legacyWorkspace(t, 29);
+  const store = fixture.open();
+  const viewer = { role: 'viewer', username: 'priya' } as const;
+  const old = { companyId, id: 'legacy' };
+  const legacy = (await store.quotations.command('open', old, viewer)) as Quotation;
+  assert.equal(legacy.createdBy, null);
+  await assert.rejects(store.quotations.command('save', { ...old, version: 1, details }, viewer), {
+    status: 403,
+  });
+  const input = { companyId, id: 'staff' };
+  await store.quotations.command('new', input, viewer);
+  const backupFile = (await createBackup(store)).path;
+  const dataDirectory = join(fixture.directory, 'restored');
+  new Store(join(dataDirectory, 'demo.sqlite'), 'demo').close();
+  await restorePilotBackup({
+    backupFile,
+    mode: 'demo',
+    dataDirectory,
+    expectedSha256: inspectPilotBackup(backupFile, 'demo').sha256,
+    confirmReplace: true,
+  });
+  const restored = new Store(join(dataDirectory, 'demo.sqlite'), 'demo');
+  try {
+    const reopened = (await restored.quotations.command('open', input, viewer)) as Quotation;
+    assert.equal(reopened.createdBy, 'priya');
+    assert.equal(reopened.isCreator, true);
+    await restored.quotations.command('save', { ...input, version: 0, details }, viewer);
+  } finally {
+    restored.close();
+  }
+});
+
+test('a failed creator migration rolls back both the schema and the existing draft', (t) => {
+  const fixture = legacyWorkspace(t, 29);
+  queryFile(fixture.file, (db) => db.exec('ALTER TABLE quotations ADD COLUMN creator_role TEXT'));
+  assert.throws(() => fixture.open(), /duplicate column name/);
+  queryFile(fixture.file, (db) => {
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 29);
+    assert.equal(db.prepare('SELECT number FROM quotations').get()?.number, 9);
+    assert.equal(
+      db.prepare("SELECT 1 FROM pragma_table_info('quotations') WHERE name='created_by'").get(),
+      undefined,
+    );
+  });
+});
 
 test('schema 27 upgrades preserve drafts and both backup versions restore correct numbering', async (t) => {
   const fixture = legacyWorkspace(t);

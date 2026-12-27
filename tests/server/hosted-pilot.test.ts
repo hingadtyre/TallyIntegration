@@ -15,6 +15,7 @@ import {
 import { startRuntime } from '../../src/server/runtime.js';
 import { TallyIdentityError } from '../../src/adapters/tally.js';
 import { Store } from '../../src/server/store.js';
+import { blankLine, blankQuotation, emptyProfile } from '../../src/shared/quotation.js';
 
 test('only the authenticated dashboard and designated connector can reach a hosted workspace', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'stockbridge-hosted-test-'));
@@ -123,6 +124,10 @@ test('only the authenticated dashboard and designated connector can reach a host
   const other = { ...headers, cookie: second.cookie!.split(';')[0] };
   assert.equal(JSON.parse((await call('/api/state', viewer)).text).viewer, true);
   assert.equal(JSON.parse((await call('/api/state', headers)).text).viewer, undefined);
+  const progress = '/api/publish/progress?reviewId=inactive';
+  assert.equal((await call(progress)).status, 401);
+  assert.equal((await call(progress, viewer)).status, 403);
+  assert.equal((await call(progress, headers)).text, 'null');
   // Documents belong to the entire shop, even before the first Tally connection.
   const library = '/api/documents/library';
   assert.equal((await call(library)).status, 401);
@@ -147,7 +152,9 @@ test('only the authenticated dashboard and designated connector can reach a host
   const fileUrl = '/api/documents/download?id=' + upload.id;
   assert.equal((await call(fileUrl, viewer)).status, 404);
   assert.equal((await call('/api/documents/finish', headers, start.text)).status, 200);
-  assert.equal(JSON.parse((await call(library, viewer)).text).entries[0].name, 'sample.txt');
+  const savedFile = JSON.parse((await call(library, viewer)).text).entries[0];
+  assert.equal(savedFile.name, 'sample.txt');
+  assert.equal(savedFile.createdBy, 'shop');
   assert.equal((await call(fileUrl, viewer)).text, 'text');
   assert.equal((await call(fileUrl)).status, 401);
   assert.equal(
@@ -161,11 +168,59 @@ test('only the authenticated dashboard and designated connector can reach a host
     200,
   );
   assert.equal((await call(fileUrl, viewer)).status, 404);
+  await t.test('Viewers can add folders and upload only under their own login', async () => {
+    const post = async (user: typeof headers, action: string, body: object, status = 200) => {
+      const result = await call('/api/documents/' + action, user, JSON.stringify(body));
+      assert.equal(result.status, status, action);
+      return JSON.parse(result.text);
+    };
+    const root = await post(viewer, 'folder', { name: 'Bills', parentId: null, createdBy: 'shop' });
+    const folder = await post(other, 'folder', { name: '2026', parentId: root.id });
+    const input = {
+      name: 'Report.txt',
+      parentId: folder.id,
+      size: 4,
+      createdBy: 'shop',
+      role: 'owner',
+    };
+    const pending = await post(viewer, 'start', input);
+    const send = (user: typeof headers, id: string) =>
+      call('/api/documents/chunk?id=' + id + '&offset=0', { ...user, ...binary }, 'data');
+    for (const user of [other, headers]) {
+      assert.equal((await send(user, pending.id)).status, 403);
+      await post(user, 'cancel', pending, 403);
+    }
+    assert.equal((await send(viewer, pending.id)).status, 200);
+    await post(other, 'finish', pending, 403);
+    const first = await post(viewer, 'finish', pending);
+    assert.equal(first.createdBy, 'priya');
+    const duplicate = await post(other, 'start', input);
+    assert.equal((await send(other, duplicate.id)).status, 200);
+    const secondFile = await post(other, 'finish', duplicate);
+    assert.equal(secondFile.name, 'Report (2).txt');
+    assert.equal(secondFile.createdBy, 'ravi');
+    const cancelled = await post(viewer, 'start', { ...input, parentId: null });
+    await post(viewer, 'cancel', cancelled);
+    await post(viewer, 'finish', cancelled, 404);
+    for (const entry of [first, root])
+      for (const action of ['rename', 'move', 'delete'])
+        await post(
+          viewer,
+          action,
+          { ...entry, version: 0, name: 'Other.txt', parentId: null },
+          403,
+        );
+    await post(headers, 'rename', { ...first, name: 'Reviewed.txt' });
+    await post(headers, 'move', { ...first, version: 1, parentId: null });
+    const entries = JSON.parse((await call(library, other)).text).entries;
+    const creator = (id: string) =>
+      entries.find((entry: { id: string }) => entry.id === id).createdBy;
+    assert.equal(creator(root.id), 'priya');
+    assert.equal(creator(folder.id), 'ravi');
+    assert.equal(creator(first.id), 'priya');
+    assert.equal(creator(secondFile.id), 'ravi');
+  });
   for (const path of [
-    '/api/documents/start',
-    '/api/documents/finish',
-    '/api/documents/cancel',
-    '/api/documents/folder',
     '/api/documents/move',
     '/api/documents/rename',
     '/api/refresh',
@@ -178,7 +233,7 @@ test('only the authenticated dashboard and designated connector can reach a host
     '/api/settings',
     '/api/backup',
     '/api/runtime/stop',
-    '/api/quotations/new',
+    '/api/quotations/profile',
     '/api/quotations/delete-draft',
     '/api/billing/tracked-refresh',
     '/api/new-action',
@@ -275,6 +330,65 @@ test('only the authenticated dashboard and designated connector can reach a host
         version: 3,
       });
     });
+    await t.test(
+      'signed-in staff issue only their own quotations and keep the original creator',
+      async () => {
+        const login = await call('/', form, 'username=priya&password=new-viewer-password');
+        const priya = { ...headers, cookie: login.cookie!.split(';')[0] };
+        const quote = async (
+          session: typeof headers,
+          action: string,
+          input: object,
+          status = 200,
+        ) => {
+          const result = await call(
+            '/api/quotations/' + action,
+            session,
+            JSON.stringify({ companyId, ...input }),
+          );
+          assert.equal(result.status, status, action + ' ' + result.text.slice(0, 100));
+          return JSON.parse(result.text);
+        };
+        const id = 'staff-offer';
+        await quote(priya, 'new', { id }, 400);
+        await quote(headers, 'profile', { version: 0, profile: { ...emptyProfile, name: 'Shop' } });
+        const draft = await quote(priya, 'new', { id, createdBy: 'shop', role: 'owner' });
+        assert.equal(draft.createdBy, 'priya');
+        assert.equal((await quote(priya, 'new', { id })).number, draft.number);
+        assert.equal((await quote(other, 'open', { id })).isCreator, false);
+        await quote(other, 'new', { id }, 409);
+        await quote(other, 'new', { id: 'copied', copyFrom: id }, 403);
+        const details = { ...blankQuotation(''), lines: [{ ...blankLine('Tyre'), price: '5000' }] };
+        await quote(priya, 'save', { id, version: 0, details });
+        await quote(headers, 'save', { id, version: 1, details: { ...details, party: 'Buyer' } });
+        const { key, pdf } = await quote(priya, 'preview', { id, version: 2 });
+        for (const action of ['save', 'preview', 'issue'])
+          await quote(
+            other,
+            action,
+            { id, version: 2, key, details, isCreator: true, createdBy: 'ravi' },
+            403,
+          );
+        await quote(priya, 'delete-draft', { id, version: 2 }, 403);
+        const issued = await quote(priya, 'issue', { id, version: 2, key });
+        assert.equal(issued.createdBy, 'priya');
+        assert.equal(issued.issued, true);
+        await quote(priya, 'issue', { id, version: 2, key });
+        assert.equal((await quote(other, 'issued-pdf', { id })).pdf, pdf);
+        const copy = await quote(other, 'new', { id: 'copied', copyFrom: id });
+        assert.equal(copy.createdBy, 'ravi');
+        assert.equal(copy.details.party, 'Buyer');
+        const ownerDraft = await quote(headers, 'new', { id: 'owner' });
+        assert.equal(ownerDraft.createdBy, 'shop');
+        await quote(priya, 'save', { id: 'owner', version: 0, details }, 403);
+        const { history } = await quote(priya, 'home', {});
+        assert.deepEqual(
+          history.map((row: { createdBy: string }) => row.createdBy),
+          ['shop', 'ravi', 'priya'],
+        );
+        await quote(headers, 'delete-draft', { id: copy.id, version: 0 });
+      },
+    );
     const replacement = new HostedBridge(users);
     const expiring = randomBytes(32).toString('hex');
     let now = Date.now();

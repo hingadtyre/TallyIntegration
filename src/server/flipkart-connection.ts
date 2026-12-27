@@ -162,12 +162,16 @@ export class FlipkartConnection {
     });
   }
 
-  connect(input: unknown): Promise<FlipkartConnectionStatus> {
+  connect(
+    input: unknown,
+    verifySeller?: (token: string) => Promise<void>,
+  ): Promise<FlipkartConnectionStatus> {
     return this.serial(async () => {
       this.requireAvailable();
       try {
         const credentials = validateFlipkartCredentials(input);
         const token = await this.client.createAccessToken(credentials);
+        await verifySeller?.(token.value);
         // A rejected token or failed protected write must not replace the working connection.
         await this.credentials.write(credentials);
         return this.verified(credentials, token);

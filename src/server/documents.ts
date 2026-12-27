@@ -7,10 +7,12 @@ import {
   type DocumentEntry,
   type DocumentLibrary,
 } from '../shared/documents.js';
+import { localWorkspaceUser, type WorkspaceUser } from './workspace-user.js';
 import { InputError, requireText, requireWholeNumber } from './validation.js';
 
 const uploadLifetime = 30 * 60 * 1000;
-const fields = 'id,parent_id AS parentId,kind,name,size,created_at AS createdAt,version';
+const fields =
+  'id,parent_id AS parentId,kind,name,size,created_at AS createdAt,created_by AS createdBy,version';
 
 function extension(name: string) {
   const dot = name.lastIndexOf('.');
@@ -39,8 +41,7 @@ function conflict(): never {
 export class Documents {
   constructor(private readonly db: DatabaseSync) {}
 
-  // Upload handles live only for the original session. No partially uploaded
-  // file becomes visible, including after an unexpected shutdown.
+  // A restart discards incomplete uploads and releases their reserved space.
   discardIncomplete() {
     this.db.exec('DELETE FROM documents WHERE expires_at IS NOT NULL');
   }
@@ -123,15 +124,17 @@ export class Documents {
     return candidate;
   }
 
-  private upload(id: string) {
+  private upload(id: string, user: WorkspaceUser) {
     const row = this.db
       .prepare(
-        `SELECT name,parent_id,size,
+        `SELECT name,parent_id,size,created_by,creator_role,
       (SELECT COALESCE(MAX(chunk_index),-1)+1 FROM document_chunks WHERE document_id=documents.id) AS next_chunk
       FROM documents WHERE id=? AND expires_at>?`,
       )
       .get(id, Date.now());
     if (!row) throw new InputError('Upload not found or expired. Upload the file again.', 404);
+    if (row.created_by !== user.username || row.creator_role !== user.role)
+      throw new InputError('Only the person who started this upload can change it.', 403);
     return {
       name: String(row.name),
       parentId: row.parent_id as string | null,
@@ -154,9 +157,9 @@ export class Documents {
     }
   }
 
-  append(id: string, offset: number, bytes: Buffer) {
+  append(id: string, offset: number, bytes: Buffer, user: WorkspaceUser = localWorkspaceUser) {
     this.write(() => {
-      const { size, next } = this.upload(id);
+      const { size, next } = this.upload(id, user);
       if (offset !== next * DOCUMENT_CHUNK_SIZE)
         throw new InputError('Upload chunks must arrive in order.', 409);
       if (!bytes.length || bytes.length !== Math.min(DOCUMENT_CHUNK_SIZE, size - offset))
@@ -168,7 +171,11 @@ export class Documents {
     });
   }
 
-  command(action: string, input: Record<string, unknown>): unknown {
+  command(
+    action: string,
+    input: Record<string, unknown>,
+    user: WorkspaceUser = localWorkspaceUser,
+  ): unknown {
     return this.write(() => {
       this.db.prepare('DELETE FROM documents WHERE expires_at<=?').run(Date.now());
       if (action === 'folder' || action === 'start') {
@@ -193,8 +200,8 @@ export class Documents {
         }
         this.db
           .prepare(
-            `INSERT INTO documents(id,parent_id,kind,name,name_key,size,created_at,expires_at)
-          VALUES (?,?,?,?,?,?,?,?)`,
+            `INSERT INTO documents(id,parent_id,kind,name,name_key,size,created_at,expires_at,created_by,creator_role)
+          VALUES (?,?,?,?,?,?,?,?,?,?)`,
           )
           .run(
             id,
@@ -205,16 +212,24 @@ export class Documents {
             size,
             new Date().toISOString(),
             expires,
+            user.username,
+            user.role,
           );
         return { id };
       }
       const id = requireText(input.id, 'Document');
       if (action === 'cancel') {
-        this.db.prepare('DELETE FROM documents WHERE id=? AND expires_at IS NOT NULL').run(id);
+        // Cancellation is safe to retry after expiry or completion.
+        if (
+          this.db.prepare('SELECT 1 FROM documents WHERE id=? AND expires_at IS NOT NULL').get(id)
+        ) {
+          this.upload(id, user);
+          this.db.prepare('DELETE FROM documents WHERE id=? AND expires_at IS NOT NULL').run(id);
+        }
         return { ok: true };
       }
       if (action === 'finish') {
-        const upload = this.upload(id);
+        const upload = this.upload(id, user);
         if (upload.next !== Math.ceil(upload.size / DOCUMENT_CHUNK_SIZE))
           throw new InputError('Upload all file data before finishing.', 409);
         const name = this.availableName(upload.parentId, upload.name, id, true);
@@ -224,6 +239,8 @@ export class Documents {
         return this.file(id);
       }
 
+      if (user.role === 'viewer')
+        throw new InputError('Only the owner can rename, move or delete files and folders.', 403);
       const item = this.entry(id);
       if (item.version !== input.version) conflict();
       if (action === 'delete') {

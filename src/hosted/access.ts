@@ -120,15 +120,17 @@ export class WorkspaceLogin {
   token(cookie = '') {
     return /(?:^|;\s*)__Host-stockbridge=([a-f0-9]{64})(?:;|$)/.exec(cookie)?.[1] ?? '';
   }
-  role(cookie?: string) {
+  session(cookie?: string) {
     const token = digest(this.token(cookie));
     const now = Date.now();
-    if (this.db.prepare('SELECT 1 FROM sessions WHERE token=? AND expires>?').get(token, now))
-      return 'owner';
-    if (
-      this.db.prepare('SELECT 1 FROM viewer_sessions WHERE token=? AND expires>?').get(token, now)
-    )
-      return 'viewer';
+    const owner = this.db
+      .prepare('SELECT username FROM sessions CROSS JOIN owner WHERE token=? AND expires>?')
+      .get(token, now);
+    if (owner) return { role: 'owner' as const, username: String(owner.username) };
+    const viewer = this.db
+      .prepare('SELECT username FROM viewer_sessions WHERE token=? AND expires>?')
+      .get(token, now);
+    if (viewer) return { role: 'viewer' as const, username: String(viewer.username) };
     return null;
   }
   logout(cookie?: string) {

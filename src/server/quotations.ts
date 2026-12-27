@@ -8,6 +8,7 @@ import {
   type QuotationDetails,
   type QuotationProfile,
 } from '../shared/quotation.js';
+import { localWorkspaceUser, type WorkspaceUser } from './workspace-user.js';
 import { InputError, requireText } from './validation.js';
 
 function fields(input: unknown, keys: string[]): Record<string, string> {
@@ -110,16 +111,18 @@ const quoteDate = () =>
 export class Quotations {
   constructor(private readonly db: DatabaseSync) {}
 
-  private get(company: string, id: string): Quotation {
+  private get(company: string, id: string, user: WorkspaceUser): Quotation {
     const row = this.db
       .prepare(
-        'SELECT id, number, date, version, issued, details FROM quotations WHERE company_id=? AND id=?',
+        'SELECT id, number, date, version, issued, details, created_by, creator_role FROM quotations WHERE company_id=? AND id=?',
       )
       .get(company, id);
     if (!row) throw new InputError('Quotation not found for this company.', 404);
     const details: QuotationDetails = JSON.parse(String(row.details));
     return {
       id,
+      createdBy: row.created_by as string | null,
+      isCreator: row.creator_role === user.role && row.created_by === user.username,
       number: Number(row.number),
       date: String(row.date),
       issued: !!row.issued,
@@ -139,7 +142,14 @@ export class Quotations {
     return { profile, profileVersion: Number(profileRow?.version ?? 0) };
   }
 
-  async command(action: string, input: Record<string, unknown>) {
+  async command(
+    action: string,
+    input: Record<string, unknown>,
+    user: WorkspaceUser = localWorkspaceUser,
+  ) {
+    const viewer = user.role === 'viewer';
+    if (viewer && (action === 'profile' || action === 'delete-draft'))
+      throw new InputError('Only the workspace owner can do this.', 403);
     const company = requireText(input.companyId, 'Company');
     const companyRow = this.db.prepare('SELECT name FROM companies WHERE id=?').get(company);
     if (!companyRow) throw new InputError('Select a saved Tally company.');
@@ -147,7 +157,7 @@ export class Quotations {
     if (action === 'home') {
       const history = this.db
         .prepare(
-          "SELECT id,number,date,issued,version,json_extract(details,'$.party') AS party FROM quotations WHERE company_id=? ORDER BY number DESC",
+          "SELECT id,number,date,issued,version,created_by AS createdBy,json_extract(details,'$.party') AS party FROM quotations WHERE company_id=? ORDER BY number DESC",
         )
         .all(company)
         .map((row) => ({ ...row, issued: !!row.issued }));
@@ -172,24 +182,37 @@ export class Quotations {
     if (action === 'new') {
       const { profile, profileVersion } = this.businessDetails(company, companyName);
       if (!profileVersion) throw new InputError('Save the business details first.');
-      const details = input.copyFrom
-        ? this.get(company, requireText(input.copyFrom, 'Original quotation')).details
+      const original = input.copyFrom
+        ? this.get(company, requireText(input.copyFrom, 'Original quotation'), user)
+        : undefined;
+      if (viewer && original && !original.issued)
+        throw new InputError('Only issued quotations can be duplicated.', 403);
+      const details = original
+        ? { ...original.details, validUntil: '' }
         : blankQuotation(profile.terms);
-      if (input.copyFrom) details.validUntil = '';
       this.db
         .prepare(
-          `INSERT INTO quotations(company_id,id,number,date,version,details)
+          `INSERT INTO quotations(company_id,id,number,date,version,details,created_by,creator_role)
           SELECT $company,$id,1+MAX(
             COALESCE((SELECT MAX(number) FROM quotations WHERE company_id=$company),0),
             COALESCE((SELECT MAX(number) FROM deleted_quotation_numbers WHERE company_id=$company),0)
-          ),$date,0,$details
+          ),$date,0,$details,$creator,$role
           WHERE NOT EXISTS (SELECT 1 FROM deleted_quotation_numbers WHERE company_id=$company AND id=$id)
           ON CONFLICT(company_id,id) DO NOTHING`,
         )
-        .run({ $company: company, $id: id, $date: quoteDate(), $details: JSON.stringify(details) });
-      return this.get(company, id);
+        .run({
+          $company: company,
+          $id: id,
+          $date: quoteDate(),
+          $details: JSON.stringify(details),
+          $creator: user.username,
+          $role: user.role,
+        });
+      const draft = this.get(company, id, user);
+      if (viewer && (!draft.isCreator || draft.issued)) conflict();
+      return draft;
     }
-    const quote = this.get(company, id);
+    const quote = this.get(company, id, user);
     if (action === 'open') return quote;
     if (action === 'issued-pdf' && quote.issued) {
       const row = this.db
@@ -197,6 +220,8 @@ export class Quotations {
         .get(company, id)!;
       return { pdf: Buffer.from(row.pdf as Uint8Array).toString('base64') };
     }
+    if (viewer && !quote.isCreator)
+      throw new InputError('You can only change your own drafts.', 403);
     if (input.version !== quote.version) {
       // A lost response can leave the client retrying an already committed autosave.
       if (
@@ -223,7 +248,7 @@ export class Quotations {
           .run(company, id, quote.version, input.key).changes
       )
         conflict();
-      return this.get(company, id);
+      return this.get(company, id, user);
     }
     if (quote.issued) conflict();
     if (action === 'delete-draft') {

@@ -245,7 +245,7 @@ export function InventoryScreen({
         return 'Flipkart orders checked. Using saved Tally stock.';
       return issue;
     }
-    if (issue) return 'Last reservation check failed. ' + issue;
+    if (issue) return { failure: 'Last reservation check failed. ' + issue };
     if (company?.stockIssue) return formatCompanyStockIssue(company) + '.';
     if (!company?.stockTrackingFrom) return 'Confirm starting stock in Order matching.';
     return undefined;

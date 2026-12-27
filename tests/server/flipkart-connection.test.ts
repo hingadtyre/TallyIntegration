@@ -150,6 +150,19 @@ test('backend token cache renews ahead of returned expiry and explicit check ver
   assert.equal(f.calls(), 3);
 });
 
+test('a rejected catalogue check preserves the verified token and saved credentials', async () => {
+  const f = fixture();
+  await f.connection.connect(first);
+  await assert.rejects(
+    f.connection.connect(second, async () => {
+      throw new Error('private-test');
+    }),
+    /could not be completed/,
+  );
+  assert.deepEqual(f.saved(), first);
+  assert.equal(await f.connection.getAccessToken(), 'private-test-token-1');
+});
+
 test('failed replacement authentication and protected writes preserve the earlier working connection', async () => {
   for (const failure of ['authentication', 'storage']) {
     const f = fixture();

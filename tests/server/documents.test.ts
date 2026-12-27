@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { Documents } from '../../src/server/documents.js';
 import {
+  addDocumentCreator,
   createDocumentTables,
   restoreDocuments,
   validateDocuments,
@@ -18,6 +19,7 @@ function setup(t: TestContext) {
   t.after(() => db.close());
   db.exec('PRAGMA foreign_keys = ON');
   createDocumentTables(db);
+  addDocumentCreator(db);
   const docs = new Documents(db);
   function folder(name: string, parentId: string | null = null) {
     const { id } = docs.command('folder', { name, parentId }) as { id: string };
@@ -194,7 +196,7 @@ test('restore keeps nested folders, moved children and chunk order and omits unf
   validateDocuments(db);
   const restored = setup(t);
   restored.db.exec('BEGIN');
-  restoreDocuments(db, restored.db);
+  restoreDocuments(db, restored.db, 31);
   restored.db.exec('COMMIT');
   validateDocuments(restored.db);
   assert.deepEqual(restored.docs.library(), docs.library());

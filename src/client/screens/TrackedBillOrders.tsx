@@ -9,6 +9,8 @@ import {
   type ReactNode,
   type Ref,
 } from 'react';
+import { orderStage } from '../../shared/order-stage.js';
+import { orderStages, type OrderStage } from '../../shared/billing-contracts.js';
 import type {
   BilledOrderItem,
   ShipmentLinkTarget,
@@ -28,6 +30,7 @@ import type { BillTarget } from './FindTallyBill.js';
 import {
   BillingOrderStatus,
   ExactOrderLookup,
+  OpenReturnsLookup,
   fulfilmentLabels,
   indiaTimestamp,
 } from './MarketplaceOrderLookup.js';
@@ -92,7 +95,7 @@ export function TrackedBillOrders({
   const { views } = scope;
   const [initial] = useState(() => views?.get(viewKey));
   const [view, setView] = useState<TrackedOrderView>(
-    initial?.view ?? { filter: viewer ? 'all' : 'actionable', search: '', page: 1 },
+    initial?.view ?? { filter: 'all', search: '', page: 1 },
   );
   const [reviewedOrder, setReviewedOrder] = useState('');
   const [custom, setCustom] = useState(!!view.fromDay);
@@ -107,14 +110,15 @@ export function TrackedBillOrders({
     scope.revision,
     view,
   );
-  const { filter, search: query } = view;
+  const { filter, stage = 'all', search: query } = view;
   const search = query.trim();
   const check = saved?.check;
   const lastCompleteAt = error?.rejected
     ? undefined
     : (check?.lastCompleteAt ?? scope.lastCompleteAt);
   const missingCounts = check?.groups.some((group) => group.count === null);
-  const hasGroupIssue = missingCounts || check?.groups.some((group) => group.error);
+  const searchIncomplete = missingCounts || check?.replacementCheckIncomplete;
+  const hasGroupIssue = searchIncomplete || check?.groups.some((group) => group.error);
   const verifiedSubtotal = check?.observedOrderCount;
   const waitingForBills = !error && !!check?.billingIssue && filter === 'actionable' && !search;
   const checkedFrom = check?.from;
@@ -174,7 +178,7 @@ export function TrackedBillOrders({
               at={check?.lastOrdersAt}
               format={indiaTimestamp}
               emptyLabel="Search time unavailable."
-              failed={!!error || missingCounts}
+              failed={!!error || searchIncomplete}
               failureLabel="Latest search incomplete"
             />
             <CheckTime
@@ -199,12 +203,19 @@ export function TrackedBillOrders({
           )}
         </div>
       </header>
+      {!viewer && (
+        <OpenReturnsLookup
+          key={JSON.stringify([viewKey, scope.revision])}
+          companyId={scope.companyId}
+          accountId={scope.accountId}
+        />
+      )}
       {check && (
         <div className="fulfilment-check">
           <p
             role="status"
             className={
-              !error && !check.complete && !missingCounts
+              !error && !check.complete && !searchIncomplete
                 ? 'check-pair'
                 : 'check-indicator ' + (!error && check.complete ? 'is-ok' : 'is-warning')
             }
@@ -214,16 +225,22 @@ export function TrackedBillOrders({
                 'Saved check · Current counts unknown'
               ) : check.complete ? (
                 'Fulfilment check · Complete'
-              ) : missingCounts ? (
+              ) : searchIncomplete ? (
                 'Fulfilment check · Incomplete'
               ) : (
                 <>
-                  <span className="check-indicator is-ok">Order counts complete</span>
+                  <span className="check-indicator is-ok">Flipkart search complete</span>
                   <span className="check-indicator is-warning">Bill checks incomplete</span>
                 </>
               )}
             </strong>
           </p>
+          {check.replacementCheckIncomplete && (
+            <p role="alert">
+              Flipkart could not verify all outstanding orders, returns and replacements. Counts may
+              be low and available stock may be too high. Check Seller Hub and refresh orders.
+            </p>
+          )}
           {check.billingIssue && check.billingIssue !== error?.message && (
             <p role="alert">
               Some Tally bills were unavailable at the last check.{' '}
@@ -233,7 +250,7 @@ export function TrackedBillOrders({
               Stockbridge retries automatically. There’s no need to match those bills again.
             </p>
           )}
-          {!error && !missingCounts && check.billingIssue && verifiedSubtotal !== undefined && (
+          {!error && !searchIncomplete && check.billingIssue && verifiedSubtotal !== undefined && (
             <p>
               Flipkart returned {verifiedSubtotal} order {verifiedSubtotal === 1 ? 'item' : 'items'}{' '}
               for this seller across all tracked dates.
@@ -283,19 +300,41 @@ export function TrackedBillOrders({
           </details>
         </div>
       )}
+      <div className="order-stages" role="group" aria-label="Fulfilment stage">
+        {(Object.keys(orderStages) as OrderStage[]).map((key) => {
+          const count = saved?.stageCounts?.[key];
+          if (key === 'unknown' && !count && stage !== key) return null;
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={stage === key}
+              onClick={() => changeView({ stage: key })}
+            >
+              {orderStages[key]} <strong>{count ?? '–'}</strong>
+            </button>
+          );
+        })}
+      </div>
+      <p className="order-stage-note">
+        Counts show order items. The default view includes older active shipments.
+        {!!saved?.savedOnlyCount && <span> {saved.savedOnlyCount} from earlier checks.</span>}
+        {(error || searchIncomplete) && (
+          <span> Saved counts only. Some orders may be missing.</span>
+        )}
+      </p>
       <div className="billing-filters">
         <label className="field">
-          <span>Order status</span>
+          <span>Billing status</span>
           <select
             value={filter}
             onChange={(event) =>
               changeView({ filter: event.target.value as TrackedOrderView['filter'] })
             }
           >
+            <option value="all">All</option>
             <option value="actionable">Needs action</option>
             <option value="waiting">Waiting</option>
-            <option value="all">All</option>
-            <option value="unresolved">Unresolved</option>
             <option value="billed">Billed</option>
           </select>
         </label>
@@ -312,7 +351,7 @@ export function TrackedBillOrders({
             <option value="default">
               {search || (filter !== 'all' && filter !== 'billed')
                 ? 'All tracked dates'
-                : 'Last 30 days'}
+                : 'Active + last 30 days'}
             </option>
             <option value="custom">Custom range</option>
           </select>
@@ -463,14 +502,14 @@ export function TrackedBillOrders({
                   : emptyResultMessage(
                       filter,
                       search,
-                      filter === 'all' && !search ? !!missingCounts : check?.complete === false,
+                      filter === 'all' && !search ? !!searchIncomplete : check?.complete === false,
                     )}
             </strong>
             {!waitingForBills &&
               !error &&
               check &&
               !check.complete &&
-              !missingCounts &&
+              !searchIncomplete &&
               filter === 'actionable' &&
               !search && (
                 <p>
@@ -547,6 +586,7 @@ function TrackedOrderRow({
   locked: boolean;
   onReviewSaved: () => void;
 }) {
+  const stage = orderStage(order);
   const waiting =
     !match && !!(order.billCheckIncomplete || (billingIssue && order.reason === billingIssue));
   return (
@@ -554,6 +594,8 @@ function TrackedOrderRow({
       <td>
         <strong>{order.orderItemId}</strong>
         <small>Order ID {order.orderId}</small>
+        {order.replacement && <small>Replacement</small>}
+        {order.earlierShipment && <small>Ordered before tracking started</small>}
         <small>
           {order.sku} · {formatIndiaDay(order.orderDate)}
         </small>
@@ -566,11 +608,22 @@ function TrackedOrderRow({
         )}
       </td>
       <td data-label="Marketplace status">
+        {stage !== 'unknown' && stage !== 'completed' && stage !== 'hold' && (
+          <small>{orderStages[stage]}</small>
+        )}
         <BillingOrderStatus order={order} compact={!order.savedOnly} />
         {order.savedOnly && <small>Saved order item · unseen in this check</small>}
       </td>
       <td data-label="Billing status">
         <strong>{trackedBillingLabel(order, match, waiting)}</strong>
+        {order.earlierShipment &&
+          !match &&
+          !order.previouslyMatched &&
+          !order.verifiedCancellation &&
+          order.status !== 'received' &&
+          order.status !== 'accounted' && (
+            <small>Check Tally for any bill dated before tracking started.</small>
+          )}
         {order.verifiedCancellation && waiting && <small>Waiting for bill check</small>}
         <BillingShipments
           order={order}

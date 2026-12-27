@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { billingOnlyMapping, type Listing, type Snapshot } from '../shared/contracts.js';
+import {
+  billingOnlyMapping,
+  type Listing,
+  type ListingStock,
+  type Snapshot,
+} from '../shared/contracts.js';
 import type {
   MarketplaceListing,
   MarketplaceListingView,
@@ -30,7 +35,10 @@ export function cataloguesOverlap(
   });
 }
 
-export function listingView(listing: MarketplaceListing, state: Snapshot): MarketplaceListingView {
+export function listingView(
+  listing: MarketplaceListing,
+  state: ListingStock,
+): MarketplaceListingView {
   return {
     ...listing,
     stockPolicies: state.listings
@@ -59,7 +67,7 @@ export function listingView(listing: MarketplaceListing, state: Snapshot): Marke
           locationId: row.location,
           companyId,
           ...(billingOnly && { billingOnly }),
-          ...(item?.keepBackUnits && { keepBackUnits: item.keepBackUnits }),
+          ...(item && { keepBackUnits: item.keepBackUnits }),
           companyName:
             state.companies.find((company) => company.id === companyId)?.name ?? 'Not mapped',
           policy: row.policy,

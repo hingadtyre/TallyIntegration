@@ -122,17 +122,21 @@ test('account import reads every state and page, batches details by ten and uses
       calls.push({ path, body });
       if (path.endsWith('/product/search')) {
         const rows = datasets.get(String(body.internalState))!;
-        const start = Number(body.batchNo) * 20;
+        // A short first page still has a continuation when the total is larger.
+        const start = Number(body.batchNo) * 19;
         return Response.json({
           totalListingsCount: rows.length,
-          listingData: rows.slice(start, start + 20),
+          listingData: rows.slice(start, start + 19),
         });
       }
       assert.ok(path.endsWith('/details'));
       const skus = body.sku_ids as string[];
       assert.ok(skus.length > 0 && skus.length <= 10);
       return Response.json({
-        available: Object.fromEntries(skus.map((sku) => [sku, detail(Number(sku.slice(4)))])),
+        available: {
+          ...Object.fromEntries(skus.map((sku) => [sku, detail(Number(sku.slice(4)))])),
+          orders_to_be_fulfilled: 9,
+        },
         unavailable: [],
         invalid: [],
       });
@@ -174,6 +178,27 @@ test('account import reads every state and page, batches details by ten and uses
   );
   assert.ok(result.every((row) => row.sellerId === 'seller-1' && row.accountId === 'account-a'));
   assert.ok(result.every((row) => !Object.hasOwn(row, 'settlement')));
+});
+
+test('a rejected candidate cannot change the search method for the saved seller', async () => {
+  const paths: string[] = [];
+  let standard = true;
+  const client = new FlipkartListingsClient({
+    request: async (url) => {
+      const path = String(url);
+      paths.push(path);
+      if (path.endsWith('/product/search'))
+        return standard
+          ? new Response(null, { status: 404 })
+          : Response.json({ totalListingsCount: 0, listingData: [] });
+      return Response.json({ listings: [], has_more: false });
+    },
+  });
+  await client.listListings(token, 'seller', true);
+  standard = false;
+  paths.length = 0;
+  await client.listListings(token, 'seller');
+  assert.ok(paths.length && paths.every((p) => p.endsWith('/product/search')));
 });
 
 test('standard listing search uses the complete cursor chain and reads exact SKUs with parcel counts', async () => {
@@ -497,6 +522,7 @@ test('details reject changed identities, unavailable SKUs and duplicate location
     );
   }
   for (const response of [
+    { available: { 'sku-1': detail(), orders_to_be_fulfilled: '9' } },
     { available: {}, unavailable: ['sku-1'] },
     { available: { 'sku-1': detail() }, invalid: ['sku-1'] },
     { available: { 'sku-1': detail(), 'sku-2': detail(2) } },
@@ -577,6 +603,13 @@ test('price writes use the current documented selling_price field, both prices a
     },
   });
   await client.updatePrice(token, listing, 2500, 2100);
+});
+
+test('accepted price writes still need verification', async () => {
+  const client = new FlipkartListingsClient({
+    request: async () => Response.json({ 'sku-1': { status: 'SUCCESS' } }, { status: 202 }),
+  });
+  await assert.rejects(client.updatePrice(token, listing, 2500, 2100), safeError(true));
 });
 
 test('invalid quantities, prices, identity, tokens and destinations are rejected before sending', async () => {

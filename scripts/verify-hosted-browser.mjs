@@ -86,7 +86,7 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
       if (res.status() >= 400 && res.url().includes('/api/')) rejected.push(res.url());
     });
     await signIn(viewer, 'staff');
-    await viewer.getByText('Read-only access', { exact: true }).waitFor();
+    await viewer.getByText('Viewer', { exact: true }).waitFor();
     await viewer.getByText('Test tyre', { exact: true }).first().waitFor();
     assert.ok(
       await viewer.getByRole('button', { name: 'Refresh inventory', exact: true }).isDisabled(),
@@ -108,8 +108,10 @@ export async function verifyHostedDashboard({ origin, cert, endpoint, password, 
         assert.ok(
           await viewer.getByRole('button', { name: 'Add account', exact: true }).isDisabled(),
         );
-      if (screen === 'Quotations')
+      if (screen === 'Quotations') {
+        await viewer.getByText(/Ask the owner to save business details/).waitFor();
         assert.ok(await viewer.getByRole('button', { name: 'New quotation' }).isDisabled());
+      }
       if (screen === 'Settings')
         assert.ok(await viewer.getByLabel('Connection address').isDisabled());
     }

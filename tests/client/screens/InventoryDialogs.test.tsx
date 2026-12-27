@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { render, screen, within, fireEvent, waitFor } from '../../support/client-dom.js';
+import {
+  act,
+  render,
+  screen,
+  within,
+  fireEvent,
+  waitFor,
+  response,
+} from '../../support/client-dom.js';
 import { initialState } from '../../../src/server/seed.js';
 import { MappingDialog } from '../../../src/client/screens/MappingDialog.js';
 import { RemoveMappingDialog, ReviewDialog } from '../../../src/client/screens/InventoryDialogs.js';
@@ -538,6 +546,69 @@ test('a positive manual stock edit shows the reviewed pause and publishes withou
   fireEvent.click(screen.getByRole('button', { name: 'Publish 1 eligible listing' }));
   await screen.findByText('Readback confirmed two sets.');
   assert.deepEqual(published, [['positive-review', undefined]]);
+});
+
+test('a pending Publish shows server progress and survives an interrupted progress check', async (t) => {
+  const state = initialState('demo', 'unused');
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    requests.push(`${init?.method ?? 'GET'} ${url}`);
+    if (requests.length === 1) return response(null);
+    if (requests.length === 2) return response({ current: 1, total: 2 });
+    if (requests.length === 3) return response({}, 503);
+    return response({ current: 2, total: 2 });
+  });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let submissions = 0;
+  render(
+    <ReviewDialog
+      state={state}
+      review={{
+        id: 'review-1',
+        companyId: 'demo-a',
+        createdAt: new Date().toISOString(),
+        publishingEnabled: true,
+        rows: ['ONE', 'TWO', 'HELD'].map((sku) => ({
+          listingId: sku,
+          sku,
+          account: 'Seller',
+          location: 'North',
+          observed: 2,
+          quantity: 3,
+          policy: 'Auto',
+          problem: sku === 'HELD' ? 'Confirm the pack size.' : null,
+          stale: false,
+        })),
+      }}
+      onDiscard={async () => assert.fail('Unexpected discard')}
+      onClose={() => {}}
+      onPublish={async () => {
+        submissions++;
+        await pending;
+        return { ok: true, value: { rows: [] } };
+      }}
+      onReviewLatest={async () => assert.fail('Unexpected review')}
+    />,
+  );
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const publish = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Publish 2 eligible listings',
+  });
+  fireEvent.click(publish);
+  for (const label of ['Publishing…', 'Publishing 1 of 2', 'Publishing…', 'Publishing 2 of 2']) {
+    await act(async () => t.mock.timers.tick(requests.length ? 2_000 : 500));
+    assert.equal(publish.textContent, label);
+    assert.ok(publish.disabled);
+  }
+  fireEvent.click(publish);
+  await act(async () => finish());
+  assert.ok(screen.getByRole('heading', { name: 'Stock publication results' }));
+  await act(async () => t.mock.timers.tick(2_000));
+  assert.deepEqual(requests, Array(4).fill('GET /api/publish/progress?reviewId=review-1'));
+  assert.equal(submissions, 1);
 });
 
 test('a pending discard locks publish and a stale discard keeps the latest saved proposal out of reach', async () => {

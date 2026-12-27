@@ -15,6 +15,7 @@ import {
 } from '../shared/billing-contracts.js';
 import { ConnectorUnavailableError } from '../shared/connector.js';
 import {
+  trackedSince,
   isBillEligible,
   isVerifiedReturn,
   isVerifiedSale,
@@ -54,6 +55,7 @@ type GroupResult = {
   group: BillingFulfilment;
   error?: string;
   invoiceError?: string;
+  replacementCheckIncomplete?: true;
   observed?: string[];
 };
 type GroupRead = GroupResult & {
@@ -116,18 +118,43 @@ export class TrackedBillingService {
       if (session.results.some((row) => row.accountId === accountId)) this.sessions.delete(key);
   }
 
+  private requireSetup({ companyId, accountId }: BillingScope) {
+    if (
+      !this.store
+        .readBilling()
+        .rules.some((rule) => rule.companyId === companyId && rule.accountId === accountId)
+    )
+      throw new InputError('Confirm bill matching for this company and seller first.', 409);
+  }
+
+  async openReturns(scope: BillingScope) {
+    this.requireSetup(scope);
+    if (this.store.read().mode === 'demo')
+      return { checkedAt: new Date().toISOString(), items: [] };
+    const auth = await this.access(scope.accountId);
+    const reader = this.sources.orders;
+    const verify = () => {
+      auth.verify();
+      this.requireSetup(scope);
+    };
+    verify();
+    if (!auth.token || !reader.readOpenReturns)
+      throw new InputError('Verify access to this seller before checking returns.', 409);
+    const result = await reader.readOpenReturns(auth.token).catch(() => {
+      verify();
+      throw new InputError('Could not check all customer and courier returns. Try again.', 502);
+    });
+    verify();
+    return result;
+  }
+
   async lookup(scope: BillingScope, input: Record<string, unknown>, pickup: boolean) {
     const { companyId, accountId } = scope;
     const orderId = requireText(input.orderId, 'Flipkart order ID').trim();
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(orderId))
       throw new InputError('Enter one complete order ID.');
     const location = pickup ? requireText(input.locationId, 'Pickup location') : null;
-    const configured = () =>
-      this.store
-        .readBilling()
-        .rules.some((rule) => rule.companyId === companyId && rule.accountId === accountId);
-    if (!configured())
-      throw new InputError('Confirm bill matching for this company and seller first.', 409);
+    this.requireSetup(scope);
     const state = this.store.read();
     let lookup: MarketplaceOrderLookup;
     if (state.mode === 'demo') {
@@ -186,7 +213,7 @@ export class TrackedBillingService {
     const auth = await this.access(accountId);
     const verify = () => {
       auth.verify();
-      if (!configured()) throw changed();
+      this.requireSetup(scope);
     };
     verify();
     const reader = this.sources.orders;
@@ -274,7 +301,7 @@ export class TrackedBillingService {
       signature: ctx.signature,
       checkedThrough: null,
       orders: (initialStock?.orders ?? []).filter(
-        ({ order }) => order.orderDate >= from && order.orderDate <= to,
+        ({ order }) => trackedSince(order, from) && order.orderDate <= to,
       ),
     };
     const rules = rulesForCheck(ctx, coverage, { accountId, orderItemIds: 'all' }, true, false);
@@ -365,9 +392,13 @@ export class TrackedBillingService {
         }
         verifyAccess();
       }
+      const carried = this.store
+        .readBillingOrders(companyId, rule.accountId, from, to)
+        .filter(({ order }) => order.outstandingFrom === from);
       for (const fulfilment of groups) {
         try {
           let orders: FlipkartBillingOrder[];
+          let incomplete = false;
           if (sample) orders = sample.byFulfilment[fulfilment];
           else if (token && reader.readFulfilmentOrders)
             orders = await reader.readFulfilmentOrders(
@@ -376,12 +407,21 @@ export class TrackedBillingService {
               to,
               fulfilment,
               checkCompetingInvoices,
+              carried.filter((row) => row.group === fulfilment).map((row) => row.order),
+              () => {
+                incomplete = true;
+              },
             );
           else
             throw new FlipkartBillingError(
               'Verify access to the participating seller account and refresh its listings.',
             );
-          reads.push({ accountId: rule.accountId, group: fulfilment, orders });
+          reads.push({
+            accountId: rule.accountId,
+            group: fulfilment,
+            orders,
+            replacementCheckIncomplete: incomplete ? true : undefined,
+          });
         } catch (cause) {
           reads.push({
             accountId: rule.accountId,
@@ -428,7 +468,10 @@ export class TrackedBillingService {
             for (const row of sellerGroups)
               row.search = { reader, orders: row.orders, history: previous };
           if (reuse) {
-            for (const [i, row] of sellerGroups.entries()) row.orders = cached[i].orders;
+            for (const [i, row] of sellerGroups.entries()) {
+              row.orders = cached[i].orders;
+              if (cached[i].replacementCheckIncomplete) row.replacementCheckIncomplete = true;
+            }
           } else {
             const original = sellerGroups.flatMap((row) => row.orders);
             const exact = await reader.reconcileStockOrders(
@@ -437,6 +480,9 @@ export class TrackedBillingService {
               previous,
               checkCompetingInvoices,
               { from, to },
+              () => {
+                for (const row of sellerGroups) row.replacementCheckIncomplete = true;
+              },
             );
             verifyAccess();
             if (exact !== original) {
@@ -452,7 +498,7 @@ export class TrackedBillingService {
                   (order) =>
                     order.stockFulfilment === row.group &&
                     (!seen.has(order.orderItemId) || seen.get(order.orderItemId) === row.group) &&
-                    order.orderDate >= from &&
+                    trackedSince(order, from) &&
                     order.orderDate <= to,
                 );
                 if (!updates.length) continue;
@@ -501,7 +547,8 @@ export class TrackedBillingService {
             )
             .map((row) => ({ ...row }))
         : []),
-      ...reads.map(({ accountId: seller, group, error, orders }) => ({
+      ...reads.map(({ accountId: seller, group, error, orders, replacementCheckIncomplete }) => ({
+        replacementCheckIncomplete,
         accountId: seller,
         group,
         error,
@@ -514,7 +561,7 @@ export class TrackedBillingService {
     // stock polls and checks for another seller may have captured additional claims.
     const stock = this.store.readStockCoverage(companyId);
     coverage.orders = (stock?.orders ?? []).filter(
-      ({ order }) => order.orderDate >= from && order.orderDate <= to,
+      ({ order }) => trackedSince(order, from) && order.orderDate <= to,
     );
     const stockCoverageCurrent = !!stock && !coverageIssue(stock, ctx.signature, Date.now());
     const stockOrders = new Set(
@@ -687,13 +734,18 @@ export class TrackedBillingService {
       }
       return { group: type, count, ...(issues.length > 0 && { error: issues.join(' ') }) };
     });
+    const replacementCheckIncomplete = results.some((row) => row.replacementCheckIncomplete);
     const check: Check = {
+      ...(replacementCheckIncomplete && { replacementCheckIncomplete: true }),
       id: randomUUID(),
       from,
       to,
       groups: checks,
       observedOrderCount: visible.filter(({ order }) => observed.has(order.orderItemId)).length,
-      complete: !billingIssue && checks.every((row) => row.count !== null && !row.error),
+      complete:
+        !replacementCheckIncomplete &&
+        !billingIssue &&
+        checks.every((row) => row.count !== null && !row.error),
       ...(billingIssue && { billingIssue }),
     };
     const checked = {
@@ -720,7 +772,7 @@ export class TrackedBillingService {
       await this.availability?.verifyTrackedDeductions(accountId, checked);
       verify();
       check.lastOrdersAt =
-        ordersReadAt && checks.every((row) => row.count !== null)
+        ordersReadAt && !replacementCheckIncomplete && checks.every((row) => row.count !== null)
           ? ordersReadAt
           : this.store.readTrackedBillCheck(companyId, accountId, signature)?.lastOrdersAt;
       if (check.complete) {

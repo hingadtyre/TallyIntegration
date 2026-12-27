@@ -83,6 +83,21 @@ test('Discard clears only the saved proposal from its exact review, including th
   assert.deepEqual(f.store.read().items, original.items);
 });
 
+test('the progress endpoint reads only the requested review and never caches its counters', async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.service, 'publicationProgress', (id: string) =>
+    id === 'active' ? { current: 4, total: 11 } : null,
+  );
+  const app = createApp(f.service, f.folder);
+  const url = (await listen(app)) + '/api/publish/progress';
+  t.after(() => close(app));
+  const active = await fetch(url + '?reviewId=active');
+  assert.equal(active.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await active.json(), { current: 4, total: 11 });
+  assert.equal(await (await fetch(url + '?reviewId=other')).json(), null);
+  assert.equal((await fetch(url)).status, 400);
+});
+
 test('an older review cannot discard a replacement draft or publish with a retired policy choice', async (t) => {
   const f = fixture(t);
   const app = createApp(f.service, f.folder);

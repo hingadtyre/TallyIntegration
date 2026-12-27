@@ -88,7 +88,7 @@ export type MarketplaceEdit =
       automation: StockEditAutomation;
       inventoryMapping?: { listingId: string; companyId: string } | null;
     })
-  | PriceEdit;
+  | (PriceEdit & { companionPrice?: number });
 
 export interface MarketplaceApplyInput {
   accountId: string;

@@ -16,6 +16,20 @@ export const referenceLabels: Record<OrderReference, string> = {
 export const billingFulfilments = ['standard', 'selfShip', 'express', 'smart', 'fbf'] as const;
 export type BillingFulfilment = (typeof billingFulfilments)[number];
 
+export interface OpenReturns {
+  checkedAt: string;
+  items: {
+    returnId: string;
+    orderId: string;
+    orderItemId: string;
+    type: 'customer_return' | 'courier_return';
+    quantity: number;
+    createdDate: string;
+    orderDate: string;
+    shipmentStatus: string;
+  }[];
+}
+
 export interface MarketplaceOrderLookup {
   orderId: string;
   checkedAt: string;
@@ -29,6 +43,7 @@ export interface MarketplaceOrderLookup {
     locationId: string | null;
     marketplaceStatus: string | null;
     marketplaceHold?: boolean;
+    dispatchAfterDate?: string;
     fulfilment?: BillingFulfilment;
   }[];
 }
@@ -46,6 +61,7 @@ export interface FulfilmentCheck {
   from: string;
   to: string;
   complete: boolean;
+  replacementCheckIncomplete?: true;
   /** All fulfilment counts were available for this seller, independently of bill matching. */
   lastOrdersAt?: string;
   lastCompleteAt?: string;
@@ -104,6 +120,7 @@ export interface BillingMarketplaceStatus {
   marketplaceStatus?: string;
   marketplaceHold?: boolean;
   statusVerifiedAt?: string;
+  dispatchAfterDate?: string;
   courierReturnUnreported?: true;
   marketplaceReturnReported?: true;
 }
@@ -199,6 +216,9 @@ export interface PendingOrderResult extends SplitBillingProgress {
 }
 
 export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBillingProgress {
+  savedStage?: Exclude<OrderStage, 'all'>;
+  earlierShipment?: boolean;
+  replacement?: boolean;
   billCheckIncomplete?: true;
   /** Display in Billed as a prior match. Never evidence for a new deduction. */
   previouslyMatched?: true;
@@ -262,7 +282,21 @@ export interface TrackedBillHistory {
   billed: BilledOrderItem[];
 }
 
+export const orderStages = {
+  all: 'All',
+  accept: 'To accept',
+  upcoming: 'Upcoming',
+  hold: 'On hold',
+  pack: 'To pack',
+  dispatch: 'To dispatch',
+  transit: 'In transit',
+  completed: 'Completed',
+  unknown: 'Other',
+} as const;
+export type OrderStage = keyof typeof orderStages;
+
 export interface TrackedBillQuery {
+  stage?: OrderStage;
   filter?: 'all' | 'unresolved' | 'billed' | 'actionable' | 'waiting';
   search?: string;
   fromDay?: string;
@@ -271,6 +305,8 @@ export interface TrackedBillQuery {
 }
 
 export interface TrackedBillPage extends TrackedBillHistory {
+  stageCounts?: Record<OrderStage, number>;
+  savedOnlyCount?: number;
   total: number;
   page: number;
   pageSize: number;

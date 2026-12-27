@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { orderStages, type OrderStage } from '../../shared/billing-contracts.js';
+import { orderStage } from '../../shared/order-stage.js';
 import { saleDay } from '../../domain/sale-day.js';
 import type {
   BilledOrderItem,
@@ -45,6 +47,9 @@ function registerSearch(db: DatabaseSync) {
   if (searchable.has(db)) return;
   db.function('tracked_search_text', { deterministic: true, directOnly: true }, (order, bills) =>
     searchText(JSON.parse(String(order)), JSON.parse(String(bills))),
+  );
+  db.function('tracked_stage', { deterministic: true, directOnly: true }, (row) =>
+    orderStage(JSON.parse(String(row))),
   );
   searchable.add(db);
 }
@@ -175,7 +180,11 @@ function unseenOrder(order: TrackedBillOrder): TrackedBillOrder {
     shipmentId: order.shipmentId,
     invoiceNumber: order.invoiceNumber,
     marketplaceStatus: order.marketplaceStatus,
+    earlierShipment: order.earlierShipment,
+    replacement: order.replacement,
+    ...((order.shipments?.length || order.savedStage) && { savedStage: orderStage(order) }),
     marketplaceHold: order.marketplaceHold,
+    dispatchAfterDate: order.dispatchAfterDate,
     statusVerifiedAt: order.statusVerifiedAt,
     status: 'review',
     savedOnly: true,
@@ -299,21 +308,26 @@ export function readTrackedBillPage(
     terms.push('category = ?');
     params.push(workFilter ? 'unresolved' : query.filter);
   }
+  registerSearch(db);
   if (search) {
-    registerSearch(db);
     terms.push(
       'instr(search_text, ?) > 0 AND instr(tracked_search_text(order_result, bills), ?) > 0',
     );
     params.push(search, search);
   }
   let { fromDay, toDay } = query;
-  if (!fromDay && !toDay && !search && query.filter !== 'unresolved' && !workFilter) {
+  const recent = !fromDay && !toDay && !search && query.filter !== 'unresolved' && !workFilter;
+  if (recent) {
     const now = Date.now();
     fromDay = saleDay(new Date(now - 29 * 86_400_000).toISOString());
     toDay = saleDay(new Date(now).toISOString());
   }
   if (fromDay) {
-    terms.push('order_time >= ?');
+    terms.push(
+      recent
+        ? "(order_time >= ? OR tracked_stage(order_result) NOT IN ('completed','unknown'))"
+        : 'order_time >= ?',
+    );
     params.push(Date.parse(fromDay + 'T00:00:00+05:30'));
   }
   if (toDay) {
@@ -350,12 +364,30 @@ export function readTrackedBillPage(
         terms.push(query.filter === 'actionable' ? actionable : `NOT ${actionable}`);
         params.push(check.billingIssue ?? '', previousOrderConflictReason);
       }
+      const counts = Object.fromEntries(Object.keys(orderStages).map((key) => [key, 0])) as Record<
+        OrderStage,
+        number
+      >;
+      let savedOnly = 0;
+      for (const row of db
+        .prepare(
+          `SELECT tracked_stage(order_result) AS stage, COUNT(*) AS total,
+           SUM(COALESCE(json_extract(order_result, '$.savedOnly'), 0)) AS saved
+         FROM tracked_bill_items WHERE ${terms.join(' AND ')} GROUP BY stage`,
+        )
+        .iterate(...params)) {
+        counts[row.stage as OrderStage] = Number(row.total);
+        counts.all += Number(row.total);
+        savedOnly += Number(row.saved);
+      }
+      result.stageCounts = counts;
+      result.savedOnlyCount = savedOnly;
+      result.total = counts[query.stage ?? 'all'];
+      if (query.stage && query.stage !== 'all') {
+        terms.push('tracked_stage(order_result) = ?');
+        params.push(query.stage);
+      }
       const where = terms.join(' AND ');
-      result.total = Number(
-        db
-          .prepare(`SELECT COUNT(*) AS total FROM tracked_bill_items WHERE ${where}`)
-          .get(...params)!.total,
-      );
       result.page = Math.max(1, Math.min(Math.ceil(result.total / pageSize), query.page ?? 1));
       const rows = db
         .prepare(

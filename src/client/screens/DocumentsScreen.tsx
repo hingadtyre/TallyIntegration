@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { compareRows, useListView, type ListColumn } from './useListView.js';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DOCUMENT_EXTENSIONS,
   type DocumentEntry,
@@ -43,18 +44,34 @@ function typeLabel(item: DocumentEntry) {
 }
 
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-function sortEntries(a: DocumentEntry, b: DocumentEntry, order: string) {
-  if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
-  const diff =
-    order === 'date'
-      ? b.createdAt.localeCompare(a.createdAt)
-      : order === 'size'
-        ? b.size - a.size
-        : order === 'type'
-          ? names.compare(typeLabel(a), typeLabel(b))
-          : 0;
-  return diff || names.compare(a.name, b.name);
-}
+const documentColumns: ListColumn<DocumentEntry>[] = [
+  { id: 'name', label: 'Name', value: (item) => item.name },
+  { id: 'creator', label: 'Created by', value: (item) => item.createdBy },
+  {
+    id: 'date',
+    label: 'Date added',
+    value: (item) => item.createdAt,
+    first: 'descending',
+    ascending: 'Oldest',
+    descending: 'Newest',
+  },
+  { id: 'type', label: 'Type', value: typeLabel },
+  {
+    id: 'size',
+    label: 'Size',
+    value: (item) => (item.kind === 'folder' ? null : item.size),
+    first: 'descending',
+    ascending: 'Smallest',
+    descending: 'Largest',
+  },
+];
+const columnWidths: Record<string, string> = {
+  name: 'minmax(0, 1fr)',
+  creator: 'minmax(112px, 16%)',
+  date: '112px',
+  type: '64px',
+  size: '76px',
+};
 
 function DocumentIcon({ kind }: { kind: string }) {
   if (kind === 'Folder')
@@ -201,7 +218,17 @@ export default function DocumentsScreen() {
   const [error, setError] = useState('');
   const [folderId, setFolderId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState('date');
+  const view = useListView(
+    'stockbridge.documents.table',
+    'Document columns',
+    documentColumns,
+    'date',
+  );
+  const { field, direction, hidden } = view;
+  const grid = [
+    ...view.visible.map((column) => columnWidths[column.id]),
+    viewer ? '72px' : '160px',
+  ].join(' ');
   const [layout, setLayout] = useState(initialLayout);
   const [visible, setVisible] = useState(60);
   const [action, setAction] = useState<DocumentAction>();
@@ -243,8 +270,11 @@ export default function DocumentsScreen() {
         .filter((item) =>
           search ? item.name.toLowerCase().includes(search) : item.parentId === folderId,
         )
-        .sort((a, b) => sortEntries(a, b, sort)),
-    [library, search, folderId, sort],
+        .sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
+          return compareRows(field, direction, a, b) || names.compare(a.name, b.name);
+        }),
+    [library, search, folderId, field, direction],
   );
 
   function openFolder(id: string | null) {
@@ -262,7 +292,7 @@ export default function DocumentsScreen() {
   }
 
   async function upload(files: File[]) {
-    if (viewer || !library || active.current || loading || !files.length) return;
+    if (!library || active.current || loading || !files.length) return;
     const controller = new AbortController();
     active.current = controller;
     setResults([]);
@@ -299,7 +329,7 @@ export default function DocumentsScreen() {
     await refresh();
   }
 
-  const canDrop = !viewer && library && !loading && !action && !preview && !progress;
+  const canDrop = library && !loading && !action && !preview && !progress;
   return (
     <section
       className={'documents' + (dragging ? ' docs-drop' : '')}
@@ -335,39 +365,37 @@ export default function DocumentsScreen() {
             </div>
           )}
         </div>
-        {!viewer && (
-          <div className="docs-tools">
-            <button
-              className="button secondary"
-              disabled={!library || loading}
-              onClick={() => setAction({ type: 'create', parentId: folderId })}
-            >
-              <Icon name="plus" /> New folder
-            </button>
-            <button
-              className="button primary"
-              disabled={!library || loading}
-              onClick={() => picker.current?.click()}
-            >
-              <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 16V3M7 8l5-5 5 5M4 15v5h16v-5" />
-              </svg>
-              Upload files
-            </button>
-            <input
-              hidden
-              ref={picker}
-              type="file"
-              multiple
-              accept={DOCUMENT_EXTENSIONS.join(',')}
-              aria-label="Choose files"
-              onChange={(event) => {
-                void upload(Array.from(event.target.files ?? []));
-                event.target.value = '';
-              }}
-            />
-          </div>
-        )}
+        <div className="docs-tools">
+          <button
+            className="button secondary"
+            disabled={!library || loading}
+            onClick={() => setAction({ type: 'create', parentId: folderId })}
+          >
+            <Icon name="plus" /> New folder
+          </button>
+          <button
+            className="button primary"
+            disabled={!library || loading}
+            onClick={() => picker.current?.click()}
+          >
+            <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 16V3M7 8l5-5 5 5M4 15v5h16v-5" />
+            </svg>
+            Upload files
+          </button>
+          <input
+            hidden
+            ref={picker}
+            type="file"
+            multiple
+            accept={DOCUMENT_EXTENSIONS.join(',')}
+            aria-label="Choose files"
+            onChange={(event) => {
+              void upload(Array.from(event.target.files ?? []));
+              event.target.value = '';
+            }}
+          />
+        </div>
       </div>
       {results.length > 0 && <UploadReceipt results={results} close={() => setResults([])} />}
       {error && (
@@ -381,7 +409,7 @@ export default function DocumentsScreen() {
       {!library && loading && <p role="status">Loading documents…</p>}
       {library && (
         <div className="panel docs-panel" aria-busy={loading}>
-          <div className="docs-filters">
+          <div className="docs-filters" data-layout={layout}>
             <div className="search-input">
               <Icon name="search" />
               <input
@@ -395,16 +423,7 @@ export default function DocumentsScreen() {
                 }}
               />
             </div>
-            <select
-              aria-label="Sort by"
-              value={sort}
-              onChange={(event) => setSort(event.target.value)}
-            >
-              <option value="date">Newest</option>
-              <option value="name">Name A–Z</option>
-              <option value="type">File type</option>
-              <option value="size">Largest</option>
-            </select>
+            {view.controls}
             <div className="docs-layout" role="group" aria-label="Layout">
               <button
                 aria-label="Large icons"
@@ -468,14 +487,21 @@ export default function DocumentsScreen() {
             </span>
           </div>
           {items.length > 0 ? (
-            <div className={'docs-' + layout}>
-              <div className="docs-columns" aria-hidden="true">
-                <span>Name</span>
-                <span>Upload date</span>
-                <span>Type</span>
-                <span>Size</span>
-                <span>Actions</span>
-              </div>
+            <div className={'docs-' + layout} style={{ '--docs-columns': grid } as CSSProperties}>
+              {layout === 'details' && (
+                <div className="docs-columns">
+                  {view.visible.map((column) =>
+                    column.id === 'size' ? (
+                      <div className="docs-size-heading" key={column.id}>
+                        {view.heading(column)}
+                      </div>
+                    ) : (
+                      view.heading(column)
+                    ),
+                  )}
+                  <span>Actions</span>
+                </div>
+              )}
               <ul aria-label="Files and folders">
                 {items.slice(0, visible).map((item) => {
                   const folder = item.kind === 'folder';
@@ -500,15 +526,31 @@ export default function DocumentsScreen() {
                           </button>
                         )}
                       </div>
-                      <div className="docs-meta">
-                        <time dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>
-                          {formatIndiaDay(item.createdAt)}
-                        </time>
-                        <span>{typeLabel(item)}</span>
-                        <span className={folder ? 'docs-folder-size' : undefined}>
-                          {folder ? '—' : sizeLabel(item.size)}
-                        </span>
-                      </div>
+                      {view.visible.length > 1 && (
+                        <div className="docs-meta">
+                          {!hidden.includes('creator') && (
+                            <div className="docs-creator">
+                              <span className="docs-creator-label">
+                                {item.createdBy ? 'Created by ' : 'Creator · '}
+                              </span>
+                              <bdi>{item.createdBy ?? 'Not recorded'}</bdi>
+                            </div>
+                          )}
+                          {!hidden.includes('date') && (
+                            <time dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>
+                              {formatIndiaDay(item.createdAt)}
+                            </time>
+                          )}
+                          {!hidden.includes('type') && (
+                            <span className="docs-type">{typeLabel(item)}</span>
+                          )}
+                          {!hidden.includes('size') && (
+                            <span className={folder ? 'docs-size docs-folder-size' : 'docs-size'}>
+                              {folder ? '—' : sizeLabel(item.size)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <EntryActions item={item} disabled={loading} edit={setAction} />
                     </li>
                   );
@@ -537,19 +579,17 @@ export default function DocumentsScreen() {
                 <>
                   <DocumentIcon kind="Folder" />
                   <h3>{folderId ? 'This folder is empty' : 'No documents yet'}</h3>
-                  {!viewer && (
-                    <p>
-                      Drop files here or choose <strong>Upload files</strong>. Everyone in this
-                      workspace can view and download them.
-                    </p>
-                  )}
+                  <p>
+                    Drop files here or choose <strong>Upload files</strong>. Everyone in this
+                    workspace can view and download them.
+                  </p>
                 </>
               )}
             </div>
           )}
         </div>
       )}
-      {action && library && !viewer && (
+      {action && library && (!viewer || action.type === 'create') && (
         <DocumentActionDialog
           action={action}
           entries={library.entries}

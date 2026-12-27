@@ -705,7 +705,15 @@ export function matchBills(
       isVerifiedCancellation(order) ||
       isVerifiedReturn(order) ||
       shipmentOrders.some((part) => isVerifiedCancellation(part) || isVerifiedReturn(part));
-    const inspectMatchingBill = missingReturn || terminal || isActiveReplacement(order);
+    const recorded = retained.get(order.orderItemId);
+    // Flipkart can mark an outstanding sibling as an ordinary sale. Its delivered
+    // original may be outside tracking even though the original bill is in scope.
+    const earlierOrderReference =
+      rule.field !== 'manual' &&
+      rule.reference === 'orderId' &&
+      !!(order.outstandingFrom || recorded?.outstandingFrom);
+    const inspectMatchingBill =
+      missingReturn || terminal || isActiveReplacement(order) || earlierOrderReference;
     if (
       lookup?.orderItemId === order.orderItemId ||
       order.shipments?.length ||
@@ -716,7 +724,6 @@ export function matchBills(
       voucherOrders.push({ order, row, item, mapping, inspectMatchingBill });
     }
     if (!item) continue;
-    const recorded = retained.get(order.orderItemId);
     if (order.shipments?.length) row.baseUnits = mappedUnits(order, mapping);
     if (
       !isWholeOrderBillEligible(order) ||
@@ -824,6 +831,12 @@ export function matchBills(
       // These orders use the full voucher inspection for seller confirmation.
       // An earlier ordinary manual decision must still pass its original fingerprint.
       if (inspectMatchingBill && prior?.billId !== bill.externalId) {
+        if (earlierOrderReference) {
+          if (refMatches)
+            row.reason =
+              'This order ID can also identify an earlier sale. Find and confirm the Tally bill for this order item.';
+          continue;
+        }
         // A replacement often shares the parent order ID with the original sale.
         // Only a distinct order-item number or invoice can select its own voucher.
         const eligibleAutomatic =

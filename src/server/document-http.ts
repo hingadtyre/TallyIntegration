@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { DOCUMENT_CHUNK_SIZE } from '../shared/documents.js';
+import type { WorkspaceUser } from './workspace-user.js';
 import type { Documents } from './documents.js';
 import { InputError } from './validation.js';
 
@@ -15,7 +16,11 @@ function parameters(request: IncomingMessage) {
   return new URL(request.url!, 'http://localhost').searchParams;
 }
 
-export async function receiveChunk(library: Documents, request: IncomingMessage) {
+export async function receiveChunk(
+  library: Documents,
+  request: IncomingMessage,
+  user?: WorkspaceUser,
+) {
   const params = parameters(request);
   const offset = params.get('offset');
   if (!offset || !/^\d{1,9}$/.test(offset)) throw new InputError('Invalid file offset.');
@@ -26,7 +31,7 @@ export async function receiveChunk(library: Documents, request: IncomingMessage)
     if (size > DOCUMENT_CHUNK_SIZE) throw new InputError('File chunk too large.', 413);
     parts.push(part);
   }
-  library.append(params.get('id') ?? '', Number(offset), Buffer.concat(parts, size));
+  library.append(params.get('id') ?? '', Number(offset), Buffer.concat(parts, size), user);
 }
 
 // A preview only needs the first few bytes of some files. Standard single ranges also

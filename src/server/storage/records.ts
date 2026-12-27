@@ -1,7 +1,8 @@
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
-import type { ListingStock, Snapshot } from '../../shared/contracts.js';
+import type { Activity, ListingStock, Snapshot } from '../../shared/contracts.js';
+import { activityCutoff } from '../activity.js';
 import { CURRENT_SCHEMA_VERSION, schemaVersion } from './schema.js';
-import { validateSnapshot } from './validation.js';
+import { InvalidStoredState, validateActivity, validateSnapshot } from './validation.js';
 
 type ColumnValue = string | number | null;
 type Row = Record<string, ColumnValue>;
@@ -267,6 +268,40 @@ function syncTable(database: DatabaseSync, table: TableName, key: string, rows: 
     const old = previousById.get(row[key]);
     if (!old || columns.some((column) => old[column] !== row[column]))
       upsert.run(...columns.map((column) => row[column]!));
+  }
+}
+
+/** Append to history without loading its messages or renumbering existing entries. */
+export function prependActivity(database: DatabaseSync, input: Activity): void {
+  const event = validateActivity(input, 'activity');
+  database
+    .prepare(
+      `INSERT INTO activity (id, at, level, operation, message, company_id, listing_id, sort_order)
+       SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MIN(sort_order), 0) - 1 FROM activity`,
+    )
+    .run(
+      event.id,
+      event.at,
+      event.level,
+      event.operation,
+      event.message,
+      event.companyId ?? null,
+      event.listingId ?? null,
+    );
+
+  // New events use sortable UTC timestamps. Older backups can have offsets or
+  // omit milliseconds, so apply the same Date.parse cutoff as recordActivity.
+  const cutoff = activityCutoff();
+  const utc = '????-??-??T??:??:??.???Z';
+  database
+    .prepare('DELETE FROM activity WHERE at < ? AND at GLOB ?')
+    .run(new Date(cutoff).toISOString(), utc);
+  const legacy = database.prepare('SELECT id, at FROM activity WHERE at NOT GLOB ?').all(utc);
+  for (const row of legacy) {
+    const time = Date.parse(String(row.at));
+    if (!Number.isFinite(time))
+      throw new InvalidStoredState('activity.at', 'must be a valid timestamp');
+    if (time < cutoff) database.prepare('DELETE FROM activity WHERE id = ?').run(row.id!);
   }
 }
 

@@ -1,6 +1,11 @@
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
 import type { BillingMarketplaceStatus, BillingRule } from './billing-contracts.js';
 
+/** Only shipments observed outstanding for this tracking period bypass its placement date. */
+export function trackedSince(order: FlipkartBillingOrder, from: string) {
+  return order.orderDate >= from || order.outstandingFrom === from;
+}
+
 export const startTrackingMessage =
   'In Order matching, choose Set starting stock to confirm when Stockbridge should start tracking marketplace orders for this company.';
 
@@ -137,6 +142,7 @@ export function billingMarketplaceStatus(order: StockCoverageOrder): BillingMark
   return {
     marketplaceStatus: order.marketplaceStatus,
     marketplaceHold: order.marketplaceHold,
+    ...(order.dispatchAfterDate && { dispatchAfterDate: order.dispatchAfterDate }),
     statusVerifiedAt: order.statusVerifiedAt,
     ...(hasUnverifiedCourierReturn(order) && { courierReturnUnreported: true }),
     ...(isVerifiedReturn(order) &&

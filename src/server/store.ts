@@ -15,6 +15,7 @@ import type {
   TrackedBillQuery,
 } from '../shared/billing-contracts.js';
 import type { FlipkartBillingOrder } from '../adapters/flipkart-billing.js';
+import type { MarketplaceChange } from '../shared/marketplace-contracts.js';
 import {
   isVerifiedCancellation,
   isVerifiedSale,
@@ -32,10 +33,12 @@ import {
 import { prepareDatabase } from './storage/migrations.js';
 import {
   readMarketplace,
+  readMarketplaceAttempt,
   writeMarketplace,
+  writeMarketplaceStatus,
   type MarketplaceData,
 } from './storage/marketplace-records.js';
-import { readSnapshot, readStock, writeSnapshot } from './storage/records.js';
+import { prependActivity, readSnapshot, readStock, writeSnapshot } from './storage/records.js';
 import {
   readInventoryReservationScope,
   readInventoryReservations,
@@ -199,6 +202,31 @@ export class Store {
         'UPDATE marketplace_accounts SET connection_checked_at = ?, connection_check_failed = ? WHERE account_id = ?',
       )
       .run(checkedAt, failed ? 1 : 0, accountId);
+  }
+
+  /** Only the attempt's status and new history entries can change here.
+   * Restoring rejected stock work still requires the full Inventory transaction. */
+  updateMarketplaceStatus(
+    id: string,
+    update: (attempt: MarketplaceChange, state: Pick<Snapshot, 'accounts' | 'activity'>) => boolean,
+  ): MarketplaceChange {
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      const { attempt, seller, mode } = readMarketplaceAttempt(this.database, id);
+      if (mode !== this.mode)
+        throw new Error('The workspace mode cannot be changed after creation.');
+      const state: Pick<Snapshot, 'accounts' | 'activity'> = { accounts: [seller], activity: [] };
+      if (update(attempt, state)) {
+        if (attempt.id !== id) throw new Error('The marketplace request ID cannot be changed.');
+        writeMarketplaceStatus(this.database, attempt);
+        for (const event of state.activity.reverse()) prependActivity(this.database, event);
+      }
+      this.database.exec('COMMIT');
+      return attempt;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   /** Persist the outbound intention and any Inventory pause in one commit. */
@@ -640,6 +668,12 @@ export class Store {
         'INSERT INTO billing_tracking_dates(company_id, from_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET from_at = excluded.from_at',
       )
       .run(companyId, from);
+  }
+
+  hasStockCoverage(companyId: string): boolean {
+    return !!this.database
+      .prepare('SELECT 1 FROM stock_coverage WHERE company_id = ?')
+      .get(companyId);
   }
 
   readStockCoverage(companyId: string): StockSyncCoverage | null {

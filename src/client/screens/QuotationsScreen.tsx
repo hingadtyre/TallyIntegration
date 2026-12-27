@@ -1,5 +1,6 @@
+import { compareRows, useListView, type ListColumn } from './useListView.js';
 import { useViewer } from '../viewer.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StockItem } from '../../shared/contracts.js';
 import {
   quotationNumber,
@@ -15,6 +16,34 @@ import { errorMessage, RequestError, requestJson } from '../api.js';
 import { Icon, Modal } from '../components.js';
 import QuotationEditor from './QuotationEditor.js';
 import QuotationProfileForm from './QuotationProfileForm.js';
+
+const historyColumns: ListColumn<QuotationSummary>[] = [
+  {
+    id: 'number',
+    label: 'Quotation',
+    value: (row) => row.number,
+    first: 'descending',
+    ascending: 'Lowest number',
+    descending: 'Highest number',
+  },
+  { id: 'party', label: 'Prepared for', value: (row) => row.party || 'General quotation' },
+  { id: 'creator', label: 'Created by', value: (row) => row.createdBy },
+  {
+    id: 'date',
+    label: 'Date',
+    value: (row) => row.date,
+    first: 'descending',
+    ascending: 'Oldest',
+    descending: 'Newest',
+  },
+  {
+    id: 'status',
+    label: 'Status',
+    value: (row) => Number(row.issued),
+    ascending: 'Drafts first',
+    descending: 'Issued first',
+  },
+];
 
 interface Preview {
   file: File;
@@ -34,6 +63,20 @@ export default function QuotationsScreen({
 }) {
   const viewer = useViewer();
   const [home, setHome] = useState<QuotationHome>();
+  const view = useListView(
+    'stockbridge.quotations.table',
+    'Quotation columns',
+    historyColumns,
+    'number',
+  );
+  const { field, direction, hidden } = view;
+  const history = useMemo(
+    () =>
+      home?.history.toSorted(
+        (a, b) => compareRows(field, direction, a, b) || b.number - a.number,
+      ) ?? [],
+    [home?.history, field, direction],
+  );
   const [quote, setQuote] = useState<Quotation>();
   const [deleting, setDeleting] = useState<QuotationSummary>();
   const [preview, setPreview] = useState<Preview>();
@@ -132,8 +175,9 @@ export default function QuotationsScreen({
     setHome({ ...home!, ...result });
     setPage('home');
   }
-  const amounts = viewer && quote ? quote.details.lines.map(linePaise) : [];
-  const total = viewer && quote ? quotationTotal(quote.details) : null;
+  const readOnlyDraft = viewer && !quote?.isCreator;
+  const amounts = readOnlyDraft && quote ? quote.details.lines.map(linePaise) : [];
+  const total = readOnlyDraft && quote ? quotationTotal(quote.details) : null;
   return (
     <section className="quotations">
       <div className="page-heading">
@@ -141,7 +185,7 @@ export default function QuotationsScreen({
         {home && page === 'home' && (
           <button
             className="button primary"
-            disabled={busy || viewer}
+            disabled={busy || !home.profileVersion}
             onClick={() => void run(() => create())}
           >
             <Icon name="plus" />
@@ -170,19 +214,27 @@ export default function QuotationsScreen({
       )}
       {home && page === 'home' && (
         <section className="panel">
-          <div className="panel-heading">
+          <div className="panel-heading quote-panel-heading">
             <h2>{home.profile.name}</h2>
-            <button
-              className="button secondary"
-              disabled={busy || viewer}
-              onClick={() => setPage('profile')}
-            >
-              <Icon name="edit" />
-              Edit business details
-            </button>
+            {history.length > 0 && view.controls}
+            {!viewer && (
+              <button
+                className="button secondary"
+                disabled={busy}
+                onClick={() => setPage('profile')}
+              >
+                <Icon name="edit" />
+                Edit business details
+              </button>
+            )}
           </div>
-          {viewer && (
-            <details>
+          {viewer && !home.profileVersion && (
+            <p className="quote-business" role="status">
+              Ask the owner to save business details before creating a quotation.
+            </p>
+          )}
+          {viewer && !!home.profileVersion && (
+            <details className="quote-business">
               <summary>Business details</summary>
               <p>
                 {[
@@ -197,29 +249,44 @@ export default function QuotationsScreen({
               </p>
             </details>
           )}
-          {!home.history.length ? (
+          {!history.length ? (
             <div className="empty-state compact-empty">
               <p>Your saved drafts and issued quotations will appear here.</p>
             </div>
           ) : (
             <div className="table-scroll">
-              <table className="billing-table" aria-label="Quotation history">
+              <table className="billing-table quote-history" aria-label="Quotation history">
                 <thead>
                   <tr>
-                    <th>Quotation</th>
-                    <th>Prepared for</th>
-                    <th>Date</th>
-                    <th>Status</th>
+                    {view.visible.map((column) => (
+                      <th
+                        scope="col"
+                        key={column.id}
+                        aria-label={column.label}
+                        aria-sort={field === column ? direction : undefined}
+                      >
+                        {view.heading(column)}
+                      </th>
+                    ))}
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {home.history.map((row) => (
+                  {history.map((row) => (
                     <tr key={row.id}>
                       <td data-label="Quotation">{quotationNumber(row.number)}</td>
-                      <td data-label="Prepared for">{row.party || 'General quotation'}</td>
-                      <td data-label="Date">{row.date}</td>
-                      <td data-label="Status">{row.issued ? 'Issued' : 'Draft'}</td>
+                      {!hidden.includes('party') && (
+                        <td data-label="Prepared for">{row.party || 'General quotation'}</td>
+                      )}
+                      {!hidden.includes('creator') && (
+                        <td data-label="Created by">
+                          <bdi>{row.createdBy ?? 'Not recorded'}</bdi>
+                        </td>
+                      )}
+                      {!hidden.includes('date') && <td data-label="Date">{row.date}</td>}
+                      {!hidden.includes('status') && (
+                        <td data-label="Status">{row.issued ? 'Issued' : 'Draft'}</td>
+                      )}
                       <td>
                         <div className="quote-history-actions">
                           <button
@@ -282,7 +349,7 @@ export default function QuotationsScreen({
           </div>
         </Modal>
       )}
-      {page === 'edit' && quote && viewer && (
+      {page === 'edit' && quote && readOnlyDraft && (
         <section className="panel settings-panel">
           <h2>
             {quotationNumber(quote.number)} · {quote.party || 'General quotation'}
@@ -343,7 +410,7 @@ export default function QuotationsScreen({
           </button>
         </section>
       )}
-      {page === 'edit' && quote && !viewer && (
+      {page === 'edit' && quote && !readOnlyDraft && (
         <QuotationEditor
           key={quote.id}
           quote={quote}
@@ -401,7 +468,6 @@ function PdfPreview({
   onDuplicate: () => void;
   onIssue: () => void;
 }) {
-  const viewer = useViewer();
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const frame = useRef<HTMLIFrameElement>(null);
@@ -457,7 +523,7 @@ function PdfPreview({
                 Share
               </button>
             )}
-            <button className="button secondary" disabled={busy || viewer} onClick={onDuplicate}>
+            <button className="button secondary" disabled={busy} onClick={onDuplicate}>
               Duplicate as draft
             </button>
           </>

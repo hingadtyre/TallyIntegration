@@ -15,6 +15,8 @@
 
 ## Implemented view
 
+Flipkart can report both blocked listings and those awaiting reactivation as Inactive. Use **My Listings** in Seller Hub for the reason and activation. When a fresh listing read already matches both requested prices, confirm without sending another price update.
+
 Navigation: **Marketplaces -> seller account -> Open listings**. A new live workspace shows Add account without prefilled seller accounts. Add account offers the marketplace picker, currently Flipkart only; each added account has independent credentials and status. Saved legacy primary credentials are adopted in place. Keep the account name and marketplace visible in the listing page header, with a route back to the account list and an Add account action at the entry point.
 
 Fresh live storage has no seeded seller account or Tally company. Inventory's selector omits older unused placeholder seller records without changing their stored names. Explicitly added accounts and legacy accounts with listing records remain visible; saved legacy credentials are adopted before the initial dashboard snapshot. Company names come from Tally discovery. Returning from Marketplaces to Inventory refreshes the saved workspace snapshot immediately.
@@ -74,7 +76,7 @@ The seller chose to preserve Limited sales constraints. If the remaining allowan
 
 Once the validated Marketplace stock edit is recorded for submission, its mapped destination is paused. Rejected and uncertain submissions retain the pause. A seller can identify the location by its lock icon and **Tally sync paused** status in Inventory or Marketplaces. Flipkart sales can still reduce stock. Stockbridge continues observing stock and orders and skips automatic writes to that destination, including zero corrections. **Resume sync** prepares the calculated Inventory quantity and a request to resume for that location. Review changes shows both. The location stays paused until Publish verifies the quantity. A failed calculation or publication leaves the pause in place. Any saved sales allowance still applies. When company sync is off, the destination waits for company enablement.
 
-Price-only changes should leave stock automation unchanged. All stock writers must coordinate the same canonical destination and ordered publication path, so old Tally jobs cannot silently replay over a newer manual decision. Recheck destination, current versions and policy at dispatch. Track per-field/per-destination results: a price update may succeed while its stock update fails, and retry must not resend already confirmed changes unnecessarily.
+New price changes record the companion value with the requested edit. Check result compares both values with Flipkart, even after restart. A missing or changed companion price leaves the result uncertain. Older attempts without that record can verify only the edited value. Price-only changes should leave stock automation unchanged. All stock writers must coordinate the same canonical destination and ordered publication path, so old Tally jobs cannot silently replay over a newer manual decision. Recheck destination, current versions and policy at dispatch. Track per-field/per-destination results: a price update may succeed while its stock update fails, and retry must not resend already confirmed changes unnecessarily.
 
 ## Implementation boundaries
 

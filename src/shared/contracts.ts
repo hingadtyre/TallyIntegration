@@ -92,6 +92,8 @@ export interface VerifiedItemReservations extends ItemReservations {
   reservedOrders?: ReservedOrder[];
   /** Orders and manual bill assignments reconciled in this calculation. */
   evidenceVersion?: string;
+  /** Archived Order matching evidence checked across participating sellers. */
+  billingEvidenceVersion?: string;
   unit: string;
   keepBackUnits: number;
 }
@@ -316,6 +318,11 @@ export interface InventoryPublishRow {
   /** A changed calculated quantity saved for a fresh, listing-scoped review. */
   latestQuantity?: number;
 }
+export interface InventoryPublishProgress {
+  current: number;
+  total: number;
+}
+
 export interface InventoryPublishResult {
   rows: InventoryPublishRow[];
 }

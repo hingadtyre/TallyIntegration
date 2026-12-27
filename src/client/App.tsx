@@ -253,7 +253,7 @@ export function App() {
             </div>
           )}
           <div className="topbar-right">
-            {state.viewer && <span className="connection-pill">Read-only access</span>}
+            {state.viewer && <span className="connection-pill">Viewer</span>}
             {screen !== 'marketplaces' && state.mode !== 'demo' && (
               <span
                 className={`connection-pill ${tallyLabel === 'Connected' ? 'online' : 'offline'}`}

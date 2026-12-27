@@ -3,7 +3,9 @@ import type {
   BillingFulfilment,
   BillingMarketplaceStatus,
   MarketplaceOrderLookup,
+  OpenReturns,
 } from '../../shared/billing-contracts.js';
+import { shipmentStage } from '../../shared/order-stage.js';
 import { errorMessage, requestJson } from '../api.js';
 import { formatIndiaDay, formatUnits } from '../format.js';
 
@@ -60,6 +62,9 @@ export function BillingOrderStatus({
           ? 'Statuses vary by shipment'
           : marketplaceStatusLabel(order.marketplaceStatus, order.marketplaceHold)}
       </strong>
+      {order.dispatchAfterDate && shipmentStage(order) === 'upcoming' && (
+        <small>Processing starts {indiaTimestamp(order.dispatchAfterDate)}</small>
+      )}
       {order.marketplaceReturnReported &&
         !['RETURNED', 'RETURN_REQUESTED'].includes(order.marketplaceStatus ?? '') && (
           <small>Flipkart reported a return for this item.</small>
@@ -79,7 +84,10 @@ export function BillingOrderStatus({
 
 type LookupScope = { companyId: string; accountId: string; orderId: string };
 
-function useLookup<T>(path: string, scope: LookupScope & { locationId?: string }) {
+function useLookup<T>(
+  path: string,
+  scope: Omit<LookupScope, 'orderId'> & { orderId?: string; locationId?: string },
+) {
   const [result, setResult] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -104,6 +112,78 @@ function useLookup<T>(path: string, scope: LookupScope & { locationId?: string }
   return { result, busy, error, lookup };
 }
 
+export function OpenReturnsLookup(scope: Omit<LookupScope, 'orderId'>) {
+  const { result, busy, error, lookup } = useLookup<OpenReturns>('/billing/open-returns', scope);
+  const [expanded, setExpanded] = useState(false);
+  const customers = result?.items.filter((item) => item.type === 'customer_return').length ?? 0;
+  return (
+    <div className="exact-order-lookup">
+      <button
+        type="button"
+        className="text-button"
+        aria-expanded={expanded}
+        onClick={() => {
+          if (!expanded) void lookup();
+          setExpanded(!expanded);
+        }}
+      >
+        {expanded ? 'Hide open returns' : 'Open returns'}
+      </button>
+      {expanded && (
+        <>
+          <p>
+            Customer and courier returns started in the last 90 days, including earlier sales.
+            Viewing them leaves stock and bills unchanged.
+          </p>
+          {busy ? (
+            <p role="status">Checking both return types…</p>
+          ) : error ? (
+            <p role="alert">{error}</p>
+          ) : (
+            result && (
+              <>
+                <p role="status">
+                  <strong>
+                    {result.items.length} open · {customers} customer ·{' '}
+                    {result.items.length - customers} courier
+                  </strong>{' '}
+                  · Checked {indiaTimestamp(result.checkedAt)}
+                </p>
+                {!!result.items.length && (
+                  <ul className="billing-order-details">
+                    {result.items.map((item) => (
+                      <li key={item.returnId}>
+                        <strong>
+                          {item.type === 'customer_return' ? 'Customer' : 'Courier'} ·{' '}
+                          {marketplaceStatusLabel(item.shipmentStatus)}
+                        </strong>{' '}
+                        · {formatUnits(item.quantity, 'listing')}
+                        <br />
+                        Return {item.returnId} · Started {formatIndiaDay(item.createdDate)}
+                        <br />
+                        Order {item.orderId} · Item {item.orderItemId} · Ordered{' '}
+                        {formatIndiaDay(item.orderDate)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )
+          )}
+          <button
+            className="text-button"
+            type="button"
+            disabled={busy}
+            onClick={() => void lookup()}
+          >
+            Refresh returns
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ExactOrderLookup(scope: LookupScope) {
   const { result, busy, error, lookup } = useLookup<MarketplaceOrderLookup>(
     '/billing/lookup-order',
@@ -124,6 +204,16 @@ export function ExactOrderLookup(scope: LookupScope) {
                   <li key={JSON.stringify([item.orderItemId, item.shipmentId])}>
                     <strong>{item.orderItemId}</strong> ·{' '}
                     {marketplaceStatusLabel(item.marketplaceStatus, item.marketplaceHold)}
+                    {item.dispatchAfterDate &&
+                      shipmentStage({
+                        ...item,
+                        marketplaceStatus: item.marketplaceStatus ?? undefined,
+                        statusVerifiedAt: result.checkedAt,
+                      }) === 'upcoming' && (
+                        <small>
+                          Upcoming · Processing starts {indiaTimestamp(item.dispatchAfterDate)}
+                        </small>
+                      )}
                     <br />
                     {item.sku} · {formatUnits(item.quantity, 'listing')} · Ordered{' '}
                     {formatIndiaDay(item.orderDate)}

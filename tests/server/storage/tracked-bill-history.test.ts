@@ -429,3 +429,61 @@ test('partial refresh and rollback preserve provenance, scope and the latest res
   assert.equal(f.read({ search: 'old-link' }).hasSnapshot, false);
   assert.equal(f.read({ search: 'old-link' }, f.seller, 'new-setup').total, 0);
 });
+
+test('stage totals precede paging, keep older open work, and count a split once under its earliest unfinished stage', (t) => {
+  const f = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2027-01-03T11:00:00Z') });
+  const recent = new Date().toISOString();
+  const orders: TrackedBillOrder[] = [
+    ...Array.from({ length: 51 }, (_, i) => ({
+      ...item('approved-' + i),
+      marketplaceStatus: 'APPROVED',
+    })),
+    {
+      ...item('held'),
+      marketplaceHold: true,
+      marketplaceStatus: 'APPROVED',
+      statusVerifiedAt: recent,
+      dispatchAfterDate: '2027-01-04T10:00:00Z',
+    },
+    {
+      ...item('later'),
+      marketplaceHold: false,
+      marketplaceStatus: 'APPROVED',
+      statusVerifiedAt: recent,
+      dispatchAfterDate: '2027-01-04T10:00:00Z',
+    },
+    { ...item('old-closed'), marketplaceStatus: 'CANCELLED' },
+    { ...item('delivered', recent), marketplaceStatus: 'DELIVERED' },
+    { ...item('shipped'), marketplaceStatus: 'SHIPPED', savedOnly: true },
+    { ...item('pack'), marketplaceStatus: 'PACKING_IN_PROGRESS' },
+    {
+      ...item('split'),
+      shipments: [
+        { shipmentId: 'first', quantity: 1, bill: null, marketplaceStatus: 'SHIPPED' },
+        { shipmentId: 'second', quantity: 1, bill: null, marketplaceStatus: 'READY_TO_DISPATCH' },
+      ],
+    },
+  ];
+  f.save({ check, orders, billed: [] });
+  const second = f.read({ stage: 'accept', page: 2 });
+  assert.deepEqual(second.stageCounts, {
+    all: 57,
+    upcoming: 1,
+    accept: 51,
+    hold: 1,
+    pack: 1,
+    dispatch: 1,
+    transit: 1,
+    completed: 1,
+    unknown: 0,
+  });
+  assert.equal(f.read({ stage: 'upcoming' }).orders[0].orderItemId, 'later');
+  assert.equal(second.savedOnlyCount, 1);
+  assert.equal(second.total, 51);
+  assert.equal(second.orders.length, 1);
+  assert.equal(f.read({ stage: 'dispatch' }).orders[0].orderItemId, 'split');
+  assert.equal(f.read({ search: 'old-closed' }).stageCounts?.completed, 1);
+  assert.equal(f.read({ fromDay: '2026-11-30', toDay: '2026-11-30' }).stageCounts?.completed, 1);
+  assert.equal(f.read({ filter: 'billed' }).stageCounts?.all, 0);
+});

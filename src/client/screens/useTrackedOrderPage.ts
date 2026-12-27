@@ -86,9 +86,9 @@ export function useTrackedOrderPage(
     }
   }, [refresh, revision]);
 
-  const { filter, fromDay, toDay, page } = view;
+  const { filter, stage, fromDay, toDay, page } = view;
   const search = view.search.trim();
-  const key = JSON.stringify([companyId, accountId, filter, search, fromDay, toDay, page]);
+  const key = JSON.stringify([companyId, accountId, filter, stage, search, fromDay, toDay, page]);
   useEffect(() => {
     const controller = new AbortController();
     let pending = false;
@@ -102,6 +102,7 @@ export function useTrackedOrderPage(
             companyId,
             accountId,
             filter,
+            stage,
             search,
             fromDay,
             toDay,
@@ -143,7 +144,7 @@ export function useTrackedOrderPage(
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, [companyId, accountId, filter, search, fromDay, toDay, page, key, generation, refresh]);
+  }, [companyId, accountId, filter, stage, search, fromDay, toDay, page, key, generation, refresh]);
 
   const current = result?.key === key ? result : undefined;
   const error = refreshIssue ?? current?.error;

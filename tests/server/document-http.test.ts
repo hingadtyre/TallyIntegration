@@ -49,7 +49,9 @@ test('originals stream across chunk boundaries, only from completed uploads in t
   assert.equal((await fetch(download)).status, 404);
   assert.equal((await post('finish', { id })).status, 409);
   assert.equal((await chunk(DOCUMENT_CHUNK_SIZE, bytes.subarray(DOCUMENT_CHUNK_SIZE))).status, 200);
-  assert.equal((await post('finish', { id })).status, 200);
+  const finished = await post('finish', { id });
+  assert.equal(finished.status, 200);
+  assert.equal((await finished.json()).createdBy, 'Local workspace');
   const response = await fetch(download);
   assert.match(
     response.headers.get('Content-Disposition')!,
@@ -74,13 +76,16 @@ test('a verified manual backup restores nested files and excludes partial transf
   const f = serverFixture(t);
   const docs = f.store.documents;
   const folder = docs.command('folder', { parentId: null, name: 'Receipts' }) as { id: string };
+  const viewer = { role: 'viewer', username: 'priya' } as const;
   const start = () =>
-    docs.command('start', { parentId: folder.id, name: 'Note.txt', size: 4 }) as { id: string };
+    docs.command('start', { parentId: folder.id, name: 'Note.txt', size: 4 }, viewer) as {
+      id: string;
+    };
   const file = start();
-  docs.append(file.id, 0, Buffer.from('shop'));
-  docs.command('finish', file);
+  docs.append(file.id, 0, Buffer.from('shop'), viewer);
+  docs.command('finish', file, viewer);
   const unfinished = start();
-  docs.append(unfinished.id, 0, Buffer.from('test'));
+  docs.append(unfinished.id, 0, Buffer.from('test'), viewer);
   const work = f.service.backup();
   assert.throws(() => f.service.backup(), { status: 409 });
   assert.equal(f.service.snapshot().mode, 'demo');
@@ -100,10 +105,60 @@ test('a verified manual backup restores nested files and excludes partial transf
     assert.deepEqual(restored.documents.library(), docs.library());
     assert.equal(Buffer.from(restored.documents.chunk(file.id, 0)).toString(), 'shop');
     assert.equal(restored.documents.file(file.id).parentId, folder.id);
+    assert.equal(restored.documents.file(file.id).createdBy, 'priya');
     assert.throws(() => restored.documents.command('finish', unfinished), { status: 404 });
   } finally {
     restored.close();
   }
+});
+
+test('schema 30 upgrades and restores keep old documents without inventing a creator', async (t) => {
+  const f = storageFixture(t);
+  queryFile(f.file, (db) => {
+    createSchema(db, 30);
+    db.exec('PRAGMA user_version=30');
+    writeSnapshot(db, initialState('demo', join(f.directory, 'backups')));
+    db.exec(
+      `INSERT INTO documents(id,kind,name,name_key,size,created_at) VALUES ('old','file','Old.txt','old.txt',0,'2026-12-25T12:00:00Z')`,
+    );
+  });
+  const store = f.open();
+  assert.equal(store.documents.file('old').createdBy, null);
+  const backupFile = store.migrationBackupPath!;
+  const dataDirectory = join(f.directory, 'earlier');
+  const file = join(dataDirectory, 'demo.sqlite');
+  new Store(file, 'demo').close();
+  await restorePilotBackup({
+    backupFile,
+    mode: 'demo',
+    dataDirectory,
+    confirmReplace: true,
+    expectedSha256: inspectPilotBackup(backupFile, 'demo').sha256,
+  });
+  const restored = new Store(file, 'demo');
+  try {
+    assert.equal(restored.documents.file('old').createdBy, null);
+  } finally {
+    restored.close();
+  }
+});
+
+test('schema 31 rolls back a failed document creator upgrade', (t) => {
+  const f = storageFixture(t);
+  queryFile(f.file, (db) => {
+    createSchema(db, 30);
+    db.exec('PRAGMA user_version=30');
+    writeSnapshot(db, initialState('demo', join(f.directory, 'backups')));
+    db.exec('ALTER TABLE documents ADD COLUMN creator_role TEXT');
+  });
+  assert.throws(() => f.open(), /duplicate column name/);
+  queryFile(f.file, (db) => {
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 30);
+    assert.equal(
+      db.prepare("SELECT 1 FROM pragma_table_info('documents') WHERE name='created_by'").get(),
+      undefined,
+    );
+  });
 });
 
 test('schema 28 upgrades keep quotation history and allocate an empty shop library', (t) => {

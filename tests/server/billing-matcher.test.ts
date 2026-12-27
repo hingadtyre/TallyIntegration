@@ -860,6 +860,43 @@ test('voucher inspection explains stock, date, ownership and order status blocke
   checkBill(f.bill, /already assigned/);
 });
 
+test('an earlier outstanding shipment needs its own bill even when Flipkart marks it as an ordinary sale', () => {
+  const f = fixture();
+  f.order.outstandingFrom = '2026-11-20T18:30:00.000Z';
+  f.order.marketplaceStatus = 'APPROVED';
+  f.order.invoiceNumber = null;
+  f.bill.date = '2026-11-21';
+  // The delivered original predates tracking. Its later bill references only the shared order ID.
+  const pending = f.find();
+  assert.equal(pending.rows[0].status, 'unmatched');
+  assert.equal(pending.rows[0].bill, null);
+  assert.equal(pending.rows[0].baseUnits, 1);
+  assert.equal(pending.rows[0].canFindBill, true);
+  assert.deepEqual(pending.rows[0].candidates, []);
+  const choice = pending.voucherMatches[0];
+  assert.ok(choice.link);
+  f.saved.links.push(storeReviewedBillLink(choice.link, 'verified'));
+  const confirmed = f.match().rows[0];
+  assert.equal(confirmed.status, 'matched');
+  assert.equal(confirmed.manualBillId, f.bill.externalId);
+  f.bill.lines[0].quantity = 2;
+  assert.equal(f.match().rows[0].bill, null);
+});
+
+test('a retained earlier shipment protects a shortened preview and still matches a distinct item or invoice', () => {
+  const f = fixture();
+  f.bill.date = '2026-11-21';
+  const carried = { ...f.order, outstandingFrom: '2026-11-20T18:30:00.000Z' };
+  const known = [{ accountId: f.scope.accountId, order: carried }];
+  assert.equal(f.find(f.bill.number, known).rows[0].bill, null);
+  assert.equal(f.match().rows[0].bill?.id, f.bill.externalId);
+  for (const reference of ['orderItemId', 'invoiceNumber'] as const) {
+    f.rule.reference = reference;
+    f.bill.reference = carried[reference]!;
+    assert.equal(f.match([carried]).rows[0].bill?.id, f.bill.externalId);
+  }
+});
+
 test('a sole missing courier-return flag permits an exact configured order-item ID or a seller-confirmed voucher', () => {
   const phases: Partial<FlipkartBillingOrder>[] = [
     { marketplaceStatus: 'APPROVED', preDispatchWithoutCourierReturn: true },

@@ -1,5 +1,5 @@
-import { useId, useState } from 'react';
-import { Icon } from '../components.js';
+import { useState } from 'react';
+import { ColumnPicker, SortButton } from './TableControls.js';
 import { defaultStockSort, type StockSort } from '../selectors.js';
 
 const storageKey = 'stockbridge.inventory.table';
@@ -63,20 +63,13 @@ type InventoryTable = ReturnType<typeof useInventoryTable>;
 export function StockHeadings({ table }: { table: InventoryTable }) {
   const { sort, hidden, change } = table;
   function sortButton(column: StockSort['column'], label: string) {
-    const active = sort.column === column;
-    const descending = active ? sort.direction === 'ascending' : column !== 'name';
-    const direction = descending ? 'descending' : 'ascending';
     return (
-      <button
-        type="button"
-        className="stock-sort"
-        data-direction={active ? sort.direction : undefined}
-        aria-label={`${label}${active ? ', sorted ' + sort.direction : ''}. Sort ${direction}`}
-        onClick={() => change({ hidden, sort: { column, direction } })}
-      >
-        {label}
-        <Icon name={active ? 'arrow' : 'sort'} />
-      </button>
+      <SortButton
+        label={label}
+        current={sort.column === column ? sort.direction : undefined}
+        first={column === 'name' ? 'ascending' : 'descending'}
+        onSort={(direction) => change({ hidden, sort: { column, direction } })}
+      />
     );
   }
   return (
@@ -100,7 +93,6 @@ export function InventoryTableControls({
   table: InventoryTable;
   editingKeepBack: boolean;
 }) {
-  const pickerId = useId();
   const { sort, hidden, change } = table;
   const choices = sortOptions.filter(({ column }) => column === 'name' || !hidden.includes(column));
   return (
@@ -122,51 +114,23 @@ export function InventoryTableControls({
           </option>
         ))}
       </select>
-      <button
-        type="button"
-        className="button secondary stock-columns-button"
-        aria-label="Choose columns"
-        title="Choose columns"
-        popoverTarget={pickerId}
+      <ColumnPicker
+        label="Stock item columns"
+        columns={columns}
+        hidden={hidden}
+        locked={editingKeepBack ? 'keepBack' : undefined}
+        onToggle={(id) =>
+          change({
+            hidden: hidden.includes(id) ? hidden.filter((key) => key !== id) : [...hidden, id],
+            sort: sort.column === id ? defaultStockSort : sort,
+          })
+        }
+        onReset={() => change(defaults)}
       >
-        <Icon name="columns" />
-        <span>Columns</span>
-      </button>
-      <div
-        id={pickerId}
-        className="stock-columns"
-        popover="auto"
-        role="group"
-        aria-label="Stock item columns"
-      >
-        <div className="stock-columns-title">
-          Columns
-          <button type="button" className="text-button" onClick={() => change(defaults)}>
-            Reset
-          </button>
-        </div>
-        {columns.map(({ id, label }) => (
-          <label key={id}>
-            <input
-              type="checkbox"
-              checked={!hidden.includes(id)}
-              disabled={id === 'keepBack' && editingKeepBack}
-              onChange={(event) =>
-                change({
-                  hidden: event.currentTarget.checked
-                    ? hidden.filter((key) => key !== id)
-                    : [...hidden, id],
-                  sort: sort.column === id ? defaultStockSort : sort,
-                })
-              }
-            />
-            {label}
-          </label>
-        ))}
         {editingKeepBack && (
           <small>Save or cancel Keep back edits before hiding that column.</small>
         )}
-      </div>
+      </ColumnPicker>
     </div>
   );
 }

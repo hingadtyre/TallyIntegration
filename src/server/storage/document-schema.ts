@@ -31,6 +31,16 @@ export function createDocumentTables(db: DatabaseSync) {
   `);
 }
 
+export function addDocumentCreator(db: DatabaseSync) {
+  db.exec(`
+    ALTER TABLE documents ADD COLUMN created_by TEXT CHECK(length(created_by) BETWEEN 1 AND 128);
+    ALTER TABLE documents ADD COLUMN creator_role TEXT CHECK(
+      (created_by IS NULL AND creator_role IS NULL) OR
+      (created_by IS NOT NULL AND creator_role IS NOT NULL AND creator_role IN ('owner','viewer','local'))
+    );
+  `);
+}
+
 // Foreign keys alone allow cycles and files as parents. Only finished entries
 // reachable from the library root through folders are safe to show in the UI.
 export function validateDocuments(db: DatabaseSync) {
@@ -74,16 +84,21 @@ export function validateDocuments(db: DatabaseSync) {
 
 // Called inside the restore transaction. A folder may have been created after its
 // children were uploaded and moved into it, so parent references are deferred.
-export function restoreDocuments(source: DatabaseSync, target: DatabaseSync) {
-  const columns = 'id,parent_id,kind,name,name_key,size,created_at,version';
+export function restoreDocuments(source: DatabaseSync, target: DatabaseSync, version: number) {
+  const columns =
+    'id,parent_id,kind,name,name_key,size,created_at,version' +
+    (version >= 31 ? ',created_by,creator_role' : '');
+  const keys = columns.split(',');
   const entries = source.prepare(`SELECT ${columns} FROM documents WHERE expires_at IS NULL`);
   const chunks = source.prepare(
     'SELECT chunk_index,data FROM document_chunks WHERE document_id=? ORDER BY chunk_index',
   );
-  const insert = target.prepare(`INSERT INTO documents(${columns}) VALUES (?,?,?,?,?,?,?,?)`);
+  const insert = target.prepare(
+    `INSERT INTO documents(${columns}) VALUES (${keys.map(() => '?').join(',')})`,
+  );
   const addChunk = target.prepare('INSERT INTO document_chunks VALUES (?,?,?)');
   for (const entry of entries.iterate()) {
-    insert.run(...columns.split(',').map((column) => entry[column]));
+    insert.run(...keys.map((column) => entry[column]));
     for (const { chunk_index, data } of chunks.iterate(entry.id)) {
       addChunk.run(entry.id, chunk_index, data);
     }

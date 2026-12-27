@@ -679,6 +679,15 @@ function MarketplaceListings({
             </button>
           </div>
         )}
+        {!loading &&
+          !firstImport &&
+          (query.status === 'INACTIVE' ||
+            data?.listings.some((listing) => listing.status === 'INACTIVE')) && (
+            <p>
+              Flipkart marks both blocked listings and listings awaiting reactivation as Inactive.
+              Check My Listings in Seller Hub for the reason and next steps.
+            </p>
+          )}
         {loading || firstImport ? (
           <p className="marketplace-loading" role="status">
             Loading listings…
