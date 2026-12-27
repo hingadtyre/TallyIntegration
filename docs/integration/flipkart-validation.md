@@ -44,11 +44,13 @@ On the hosted pilot, the original sale and a replacement marked ready to dispatc
 
 A read-only search on one seller account returned three shipments with an `updatedAt` timestamp in the sampled search. Adding a narrow `modifiedDate` range around one of those timestamps returned the expected shipment ID. A nearby range containing none of the three returned zero shipments. The check used the same order-date and shipment filters for both comparisons.
 
-This sample verifies date filtering for those shipments. Coverage across all fulfilment types, returns, cancellations and delayed invoice changes remains unverified. A Tally bill can also change independently of its Flipkart shipment. The scheduled comparison continues to check the configured tracking period against Tally and shares equivalent reads during a pass. [Shipment filter contract](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/search-pre-dispatch-shipment-post)
+This sample verifies date filtering for those shipments. Coverage across all fulfilment types, returns, cancellations and delayed invoice changes remains unverified. A Tally bill can also change independently of its Flipkart shipment. The scheduled comparison checks the configured tracking period against Tally. Sellers in the same comparison can share equivalent reads. The separate stock check uses its own cutoff and reads bills between two balance checks. [Shipment filter contract](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/search-pre-dispatch-shipment-post)
 
 ## Seller stock searches during verification
 
 For each shipment filter in a seller stock history search, the [Flipkart reader](../../src/adapters/flipkart-billing.ts) requests the first Standard (`NORMAL`) and Self-ship (`SELF`) pages together. It waits for both responses, then processes Standard followed by Self-ship, including continuation pages. If either request fails, the pair fails. Billing history searches keep their existing order. Stockbridge continues to verify and publish each reviewed destination in turn. Seller-side latency and rate limits still need live verification.
+
+An automatic stock check can reuse identical shipment requests within that check, retaining each response’s original time. A new check starts fresh. For pending sale reductions, a local simulation with six unchanged listings used one seller detail request for all six SKUs. A changed observation required an individual read before any write. If a group failed validation, Stockbridge checked its members individually. These are simulated results. The hosted shop’s response times and support for each listing combination still need live verification.
 
 ## Stock publication with a missing quantity on 29 November 2026
 

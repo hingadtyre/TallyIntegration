@@ -299,8 +299,11 @@ export function writeMarketplaceStatus(database: DatabaseSync, attempt: Marketpl
     throw new InvalidStoredState('marketplace.change', 'could not be updated');
 }
 
-/** The caller holds a read transaction for this multi-table read. */
-export function readMarketplace(database: DatabaseSync): MarketplaceData {
+/** Store holds a transaction so the catalogue and selected attempts share one snapshot. */
+function readMarketplaceWithChanges(
+  database: DatabaseSync,
+  changes: RecordValue[],
+): MarketplaceData {
   return validateMarketplace({
     accounts: database
       .prepare('SELECT * FROM marketplace_accounts ORDER BY sort_order')
@@ -330,11 +333,38 @@ export function readMarketplace(database: DatabaseSync): MarketplaceData {
         version: row.version,
         observedAt: row.observed_at,
       })),
-    changes: database
-      .prepare('SELECT * FROM marketplace_changes ORDER BY sort_order')
-      .all()
-      .map(changeRecord),
+    changes: changes.map(changeRecord),
   });
+}
+
+export function readMarketplace(database: DatabaseSync): MarketplaceData {
+  return readMarketplaceWithChanges(
+    database,
+    database.prepare('SELECT * FROM marketplace_changes ORDER BY sort_order').all(),
+  );
+}
+
+export function readMarketplaceCatalogue(database: DatabaseSync) {
+  const { accounts, listings } = readMarketplaceWithChanges(database, []);
+  return { accounts, listings };
+}
+
+/** Keep every attempt at every pickup for this seller's listing. Older unresolved
+ * writes still block publication, and a success ends a sequence of failures. */
+export function readMarketplaceForListing(
+  database: DatabaseSync,
+  accountId: string,
+  listingId: string,
+) {
+  const { listings, changes } = readMarketplaceWithChanges(
+    database,
+    database
+      .prepare(
+        'SELECT * FROM marketplace_changes WHERE account_id = ? AND listing_id = ? ORDER BY sort_order',
+      )
+      .all(accountId, listingId),
+  );
+  return { listings, changes };
 }
 
 export function syncTable(

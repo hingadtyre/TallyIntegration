@@ -344,6 +344,10 @@ To change a schedule, enter its interval in seconds in **Settings**, check the d
 
 In **Connections**, open **Connection details** to see when Stockbridge last checked Tally. Each company shows its last successful stock read separately. If the hosted connector is offline, follow the recovery steps on the designated Tally computer. **Marketplaces > Check connection** shows the seller’s last access check. **Open listings > Refresh listings** shows the same seller catalogue time as Inventory.
 
+**Order matching** keeps checking for orders while Stockbridge publishes stock updates. Both use the **Marketplace orders** interval. Each starts its next wait when its own check finishes. You may see a new order before the listing quantity changes.
+
+While Tally is offline, Stockbridge uses saved balances and keeps checking Flipkart orders. If a quantity was already confirmed and the order check is still current, a failed Tally poll can skip repeating that work. Stockbridge checks again on the next order check or when Tally returns. Use **Refresh inventory** for an earlier check.
+
 In **Order matching**, **Refresh tracked orders** shows the last full Flipkart search for the selected seller separately from the last complete comparison with Tally bills. Stockbridge checks earlier matches automatically when Tally reconnects. You can also refresh tracked orders once the company is open in Tally. You only need to review a match if a later check finds a problem. **Refresh preview** shows when Stockbridge checked the selected preview setup and period. Beside **Refresh tracked listings**, the company-wide order cutoff tells you how far the company order check reached. Refreshing one seller’s list can leave that cutoff at its earlier time.
 
 Tally must be open with the relevant company loaded for fresh stock. Turning off the PC, sleeping it, signing out, closing Tally or stopping Stockbridge interrupts some or all of these checks. A restart of Windows does not automatically start this pilot; follow the daily startup steps below.

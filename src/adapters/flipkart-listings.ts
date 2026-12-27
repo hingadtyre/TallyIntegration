@@ -333,6 +333,21 @@ export class FlipkartListingsClient {
     )[0];
   }
 
+  async getStockListings(
+    token: string,
+    listings: MarketplaceListing[],
+  ): Promise<MarketplaceListing[]> {
+    if (
+      !listings.length ||
+      listings.length > 10 ||
+      listings.some((row) => row.accountId !== listings[0].accountId) ||
+      new Set(listings.map((row) => row.sku)).size !== listings.length
+    )
+      throw new FlipkartListingError('Choose 1 to 10 distinct SKUs from one seller account.');
+    for (const listing of listings) validateListing(listing);
+    return this.details(token, listings, { requireCurrentStatus: true, validateInventory: true });
+  }
+
   async updateStock(
     token: string,
     listing: MarketplaceListing,

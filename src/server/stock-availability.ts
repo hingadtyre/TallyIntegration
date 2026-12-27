@@ -142,6 +142,8 @@ type Access = (
   accountId: string,
 ) => Promise<{ token: string | null; verify: () => void; revision?: number }>;
 type CheckedStock = {
+  /** Shared only by items verified in this exact company check. */
+  scan: { queuedReceipts: ReadonlySet<string> };
   itemVersion: number;
   physical: number;
   reservedUnits: number;
@@ -197,7 +199,7 @@ type ReviewScope = { accountId: string; orderItemIds?: string[] | 'all'; verifyC
 function configuration(store: Store, companyId: string) {
   return stockConfiguration(
     store.readStockWithoutActivity(),
-    store.readMarketplace(),
+    store.readMarketplaceCatalogue(),
     store.readBilling(),
     companyId,
   );
@@ -1187,7 +1189,7 @@ function saveOrderReceipts(
         queued = true;
       }
   });
-  return queued;
+  return queued ? token : false;
 }
 
 type ReconciledOrder = ReviewedOrder & {
@@ -1953,6 +1955,15 @@ function markClaimConflict(
   entry.result.reason = reason;
 }
 
+export class BillingClaimsChanged extends InputError {
+  constructor() {
+    super(
+      'Order or bill details changed during this check. Check the latest reservations and retry.',
+      409,
+    );
+  }
+}
+
 class BlockedReservations extends InputError {
   constructor(
     message: string,
@@ -2330,7 +2341,13 @@ export class StockAvailabilityService {
     companyId: string,
     batch: object,
     hardBlocks?: Map<string, string>,
+    retryClaims = true,
   ): Promise<string | void> {
+    // Keep this pass's publication queue, but never its old cutoff or cached reads.
+    const recheck = () => {
+      this.discardPublicationCheck(companyId, batch);
+      return this.checkOrders(companyId, batch, hardBlocks, false);
+    };
     this.recentScans.delete(companyId);
     const recordIssue = this.reservationIssueRecorder(companyId);
     let check: CompanyCheck | InputError;
@@ -2341,9 +2358,10 @@ export class StockAvailabilityService {
         'publish',
         undefined,
         undefined,
-        batch instanceof ScheduledOrderReadBatch ? batch : undefined,
+        retryClaims && batch instanceof ScheduledOrderReadBatch ? batch : undefined,
       );
     } catch (error) {
+      if (retryClaims && error instanceof BillingClaimsChanged) return recheck();
       check = recordIssue(error);
     }
     const state = this.store.readStockWithoutActivity();
@@ -2386,6 +2404,7 @@ export class StockAvailabilityService {
       this.recentScans.set(companyId, { until: Date.now() + 20_000, check: new WeakRef(check) });
       return issue ? `${orderResult} ${issue}` : undefined;
     } catch (error) {
+      if (retryClaims && error instanceof BillingClaimsChanged) return recheck();
       // The seller order scan succeeded even if Tally could not verify the balances.
       return `${orderResult} ${recordIssue(error).message}`;
     }
@@ -2695,6 +2714,10 @@ export class StockAvailabilityService {
     if (!coverage) throw hold(startTrackingMessage);
     const displayScope = this.store.readInventoryReservationScope(companyId);
     const to = scheduled?.cutoff(companyId) ?? nowIso();
+    // A sale or a Tally change can start its own stock check. Reuse identical
+    // shipment lookups inside this scan only, with their original observation time.
+    const orderReads =
+      scheduled ?? (mode === 'publish' ? new ScheduledOrderReadBatch() : undefined);
     const issue = coverageIssue(coverage, ctx.signature, Date.parse(to));
     if (issue) throw hold(issue);
     if (mode === 'bills' && previewFrom && previewFrom < coverage.from) coverage.from = previewFrom;
@@ -2719,14 +2742,16 @@ export class StockAvailabilityService {
     const tally = this.sources.tally(ctx.state.settings.tallyUrl);
     const identity = { externalId: companyId.slice('tally:'.length), name: ctx.company.name };
     const guards: Array<() => void> = [];
-    const archivedClaims = () => readBillingClaims(this.store, coverage, rules, to);
-    const { claims: initialHistory, version: claimsVersion } = archivedClaims();
+    const archivedClaims = (through: string) =>
+      readBillingClaims(this.store, coverage, rules, through);
+    const { claims: initialHistory, version: claimsVersion } = archivedClaims(to);
     const initialClaims = initialHistory.map(({ accountId, history }) => ({
       accountId,
       orders: history.map(({ order }) => order),
     }));
     const originalOrderCount = coverage.orders.length;
     const queueSales = mode === 'publish' || mode === 'recovery';
+    const queuedReceipts = new Set<string>();
     let boundOrders = false;
     for (const { accountId, history } of initialHistory) {
       if (!history.length) continue;
@@ -2779,12 +2804,13 @@ export class StockAvailabilityService {
         this.store.readInventoryReservationScope(companyId)?.generation !==
           displayScope?.generation ||
         current.reviewState !== ctx.reviewState ||
-        journalVersion(this.store.readStockCoverage(companyId)) !== expected ||
-        archivedClaims().version !== claimsVersion
+        journalVersion(this.store.readStockCoverage(companyId)) !== expected
       )
         throw hold(
           'Stock, orders or billing setup changed during this check. Wait for the refresh to finish, then calculate again.',
         );
+      // A newer sale can reach Order matching while a listing is waiting for dispatch.
+      if (archivedClaims(nowIso()).version !== claimsVersion) throw new BillingClaimsChanged();
       return current;
     };
     const balances = async () => {
@@ -2840,8 +2866,8 @@ export class StockAvailabilityService {
             auth.verify();
             guards.push(auth.verify);
             const reader =
-              auth.token && scheduled
-                ? scheduled.orders(
+              auth.token && orderReads
+                ? orderReads.orders(
                     this.sources.orders,
                     companyId,
                     rule.accountId,
@@ -2937,7 +2963,10 @@ export class StockAvailabilityService {
             merged.releasedItems,
           );
           expected = journalVersion(coverage);
-          if (queued) this.onPending?.(companyId, batch);
+          if (queued) {
+            queuedReceipts.add(queued);
+            this.onPending?.(companyId, batch);
+          }
         }
         if (!allowSaved && orderIssues.has(rule.accountId)) throw readFailure;
       }
@@ -3204,6 +3233,7 @@ export class StockAvailabilityService {
         }
       };
       let books: ReturnType<typeof readBooks> | undefined;
+      const scan = { queuedReceipts };
       const checked = new Map<string, CheckedStock>();
       const accountItems = new Map<string, Set<string>>();
       const uncheckedMappings = new Map<string, Map<string, string>>();
@@ -3846,6 +3876,7 @@ export class StockAvailabilityService {
           const reservedUnits = result.units;
           const fallback = fallbackReason(result);
           const value = {
+            scan,
             itemVersion: evidence.item.version,
             physical: evidence.physical,
             reservedUnits,

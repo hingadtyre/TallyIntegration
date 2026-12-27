@@ -52,7 +52,11 @@ import {
   type ListingTransport,
 } from './marketplace-publication.js';
 import { desiredStock, needsStockEvidence } from './proposals.js';
-import { StockAvailabilityService, type StockEvidencePurpose } from './stock-availability.js';
+import {
+  BillingClaimsChanged,
+  StockAvailabilityService,
+  type StockEvidencePurpose,
+} from './stock-availability.js';
 import { BillLookupService } from './bill-lookup.js';
 import { trackedBillCheckSignature, TrackedBillingService } from './tracked-billing.js';
 import { stockConfiguration } from './stock-configuration.js';
@@ -167,7 +171,11 @@ function resetCredentialChecks(
 }
 
 /** Automatic refreshes can outlast the background confirmation of an accepted write. */
-export type InventoryPublication = InventoryPublishRow & { pendingChangeId?: string };
+export type InventoryPublication = InventoryPublishRow & {
+  pendingChangeId?: string;
+  /** The sale receipt or full-sync target actually checked with saved inputs. */
+  confirmedRetry?: string | number;
+};
 
 /** Account commands serialize credentials, imports and writes within each seller account. */
 export class MarketplaceService {
@@ -294,7 +302,7 @@ export class MarketplaceService {
   }
 
   private account(id: unknown): MarketplaceAccountRecord {
-    const account = this.store.readMarketplace().accounts.find((row) => row.id === id);
+    const account = this.store.readMarketplaceCatalogue().accounts.find((row) => row.id === id);
     if (!account) throw new InputError('Choose an added marketplace account.', 404);
     return account;
   }
@@ -1123,7 +1131,7 @@ export class MarketplaceService {
     const state = this.store.read();
     const ctx = stockConfiguration(
       state,
-      this.store.readMarketplace(),
+      this.store.readMarketplaceCatalogue(),
       this.store.readBilling(),
       companyId,
     );
@@ -1284,14 +1292,14 @@ export class MarketplaceService {
     batch?: object,
     verifyReview?: () => void,
   ): Promise<InventoryPublication> {
-    return this.publishCheckedInventory(intent, batch, verifyReview, true);
+    return this.publishCheckedInventory(intent, batch, verifyReview);
   }
 
   private async publishCheckedInventory(
     intent: InventoryIntent,
     batch: object | undefined,
     verifyReview: (() => void) | undefined,
-    recheckOtherPickups: boolean,
+    recheck?: 'pickup' | 'claims',
   ): Promise<InventoryPublication> {
     const state = readPublicationStock(this.store, intent);
     const row = state.listings.find((entry) => entry.id === intent.listingId);
@@ -1314,7 +1322,7 @@ export class MarketplaceService {
       )
         throw new InputError('This automatic update is no longer current.', 409);
       const destinations = this.store
-        .readMarketplace()
+        .readMarketplaceCatalogue()
         .listings.filter((entry) => entry.accountId === row.accountId && entry.sku === row.sku);
       if (destinations.length > 1)
         throw new InputError(
@@ -1361,16 +1369,26 @@ export class MarketplaceService {
       const verifySeller = this.sellerGuard(row.accountId);
       let destination: MarketplaceListing | undefined;
       for (;;) {
+        let retry: string | number | undefined;
         const result = await this.serial(row.accountId, async () => {
           verifySeller();
           const token = await this.verifiedToken(row.accountId);
           const current = readPublicationStock(this.store, intent);
+          if (evidence && (intent.orderOnly || intent.fallbackRetry !== undefined)) {
+            // A retry can discover the next sale itself, before dispatch. Follow
+            // that receipt only for a reduction with the same item and listing versions.
+            const orderOnly = current.listings.find(
+              (listing) => listing.id === intent.listingId,
+            )?.orderSyncPending;
+            if (orderOnly && (recheck === 'claims' || evidence.scan.queuedReceipts.has(orderOnly)))
+              intent = { ...intent, orderOnly, fallbackRetry: undefined, reduceOnly: true };
+          }
           if (intent.fallbackRetry !== undefined) {
             const desired = desiredStock(current, row, 'current', evidence?.available);
             if (desired === intent.fallbackRetry) {
               if (
                 this.store
-                  .readMarketplace()
+                  .readMarketplaceForListing(row.accountId, marketplace.id)
                   .changes.some((change) => blocksListing(change, row.accountId, marketplace.id))
               )
                 throw new InputError(
@@ -1390,8 +1408,10 @@ export class MarketplaceService {
                 );
                 if (!evidence?.fallback) delete listing.fallbackSyncQuantity;
               };
-              if (evidence?.fallback) verifyTarget(current);
-              else this.store.update(verifyTarget);
+              if (evidence?.fallback) {
+                verifyTarget(current);
+                retry = desired;
+              } else this.store.update(verifyTarget);
               return { unchangedInputs: true as const };
             }
             intent = { ...intent, reduceOnly: desired < intent.fallbackRetry };
@@ -1403,6 +1423,11 @@ export class MarketplaceService {
             evidence?.available,
             'prepare',
           );
+          const fallbackTarget = evidence?.fallback
+            ? desiredStock(current, listing, 'current', evidence.available)
+            : undefined;
+          if (!intent.draft && !intent.trial && fallbackTarget !== undefined)
+            retry = intent.orderOnly ?? fallbackTarget;
           return this.publisher.apply(
             row.accountId,
             {
@@ -1414,9 +1439,8 @@ export class MarketplaceService {
             intent,
             {
               available: evidence?.available,
-              fallbackTarget: evidence?.fallback
-                ? desiredStock(current, listing, 'current', evidence.available)
-                : undefined,
+              orderScan: intent.orderOnly && batch ? evidence?.scan : undefined,
+              fallbackTarget,
               stockRecheck: { destination },
               keepBack,
               verify: () => {
@@ -1436,16 +1460,17 @@ export class MarketplaceService {
           evidence = await this.availableStock(intent.companyId, row.itemId!);
           continue;
         }
+        const verified = retry === undefined ? identity : { ...identity, confirmedRetry: retry };
         if (result && 'unchangedInputs' in result)
           return {
-            ...identity,
+            ...verified,
             status: 'unchanged',
             unchangedCalculation: true,
             message: 'The stock calculation is unchanged. No update was sent.',
           };
         if (!result)
           return {
-            ...identity,
+            ...verified,
             status: 'unchanged',
             message: intent.draft?.edited
               ? `Stock is already ${intent.draft.quantity === 0 ? 'zero' : intent.draft.quantity}. Tally sync paused for this location.`
@@ -1471,7 +1496,7 @@ export class MarketplaceService {
             ? result.change.state
             : 'uncertain';
         return {
-          ...identity,
+          ...(status === 'confirmed' ? verified : identity),
           status,
           ...(!intent.draft &&
             !intent.trial &&
@@ -1486,12 +1511,17 @@ export class MarketplaceService {
         };
       }
     } catch (error) {
-      if (error instanceof StockMappingObservationChanged) {
+      if (
+        error instanceof StockMappingObservationChanged ||
+        error instanceof BillingClaimsChanged
+      ) {
         if (batch) this.availability.discardPublicationCheck(intent.companyId, batch);
-        // A different pickup changed. Its orders decide whether this destination's
-        // stock is affected. Recheck outside the seller queue and retry once.
-        if (error.affectsOtherPickup && recheckOtherPickups)
-          return this.publishCheckedInventory(intent, batch, verifyReview, false);
+        // Both guards run before dispatch. Recalculate an automatic target once
+        // outside the seller queue. A seller's reviewed quantity still needs review.
+        if (!recheck && error instanceof BillingClaimsChanged && !intent.draft && !intent.trial)
+          return this.publishCheckedInventory(intent, batch, verifyReview, 'claims');
+        if (!recheck && error instanceof StockMappingObservationChanged && error.affectsOtherPickup)
+          return this.publishCheckedInventory(intent, batch, verifyReview, 'pickup');
       }
       if (
         error instanceof FlipkartListingReadUnavailable ||
@@ -1551,7 +1581,7 @@ export class MarketplaceService {
   async refreshInventoryCatalogues(
     accountIds?: ReadonlySet<string>,
   ): Promise<InventoryCatalogueResult[]> {
-    const data = this.store.readMarketplace();
+    const data = this.store.readMarketplaceCatalogue();
     const accounts = new Map(data.accounts.map((account) => [account.id, account]));
     const results: InventoryCatalogueResult[] = [];
     for (const accountId of accountIds ?? accounts.keys()) {

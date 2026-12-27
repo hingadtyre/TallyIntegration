@@ -34,6 +34,8 @@ import { prepareDatabase } from './storage/migrations.js';
 import {
   readMarketplace,
   readMarketplaceAttempt,
+  readMarketplaceCatalogue,
+  readMarketplaceForListing,
   writeMarketplace,
   writeMarketplaceStatus,
   type MarketplaceData,
@@ -194,6 +196,16 @@ export class Store {
 
   readMarketplace(): MarketplaceData {
     return this.readTransaction(readMarketplace);
+  }
+
+  readMarketplaceCatalogue() {
+    return this.readTransaction(readMarketplaceCatalogue);
+  }
+
+  readMarketplaceForListing(accountId: string, listingId: string) {
+    return this.readTransaction((database) =>
+      readMarketplaceForListing(database, accountId, listingId),
+    );
   }
 
   recordConnectionCheck(accountId: string, checkedAt: string, failed: boolean): void {
