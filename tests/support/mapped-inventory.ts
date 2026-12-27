@@ -58,7 +58,10 @@ export function fixture(
     return {
       status,
       save,
-      connect: save,
+      connect: async (input, verify) => {
+        await verify?.((input as { applicationId: string }).applicationId);
+        return save(input);
+      },
       check: status,
       disconnect: async () => {
         credentials.delete(id);
@@ -238,6 +241,7 @@ export async function mappedInventory(
   const ordersBySeller = new Map([['seller-a', orders]]);
   const bills: TallySalesBill[] = [];
   let failOrders = false;
+  let partialOrders = false;
   let beforeOrders: (() => Promise<void>) | undefined;
   const f = fixture(t, 'live', {
     tally: () => ({
@@ -254,7 +258,8 @@ export async function mappedInventory(
     }),
     orders: options.orderReader ?? {
       readOrders: async () => structuredClone(orders),
-      async readStockOrders(token) {
+      async readStockOrders(token, _from, _to, _invoices, _history, _follow, onIncomplete) {
+        if (partialOrders) onIncomplete?.();
         if (failOrders) throw new Error('Order read unavailable');
         const action = beforeOrders;
         beforeOrders = undefined;
@@ -330,6 +335,9 @@ export async function mappedInventory(
     orders,
     bills,
     enableCoverage,
+    setPartialOrders(value: boolean) {
+      partialOrders = value;
+    },
     onNextOrders(action: () => Promise<void>) {
       beforeOrders = action;
     },

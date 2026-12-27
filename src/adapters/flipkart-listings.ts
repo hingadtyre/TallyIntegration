@@ -144,9 +144,17 @@ export class FlipkartListingsClient {
     }
   }
 
-  async listListings(token: string, accountId: string): Promise<MarketplaceListing[]> {
+  resetSearch(accountId: string) {
+    this.standardSearchAccounts.delete(accountId);
+  }
+
+  async listListings(
+    token: string,
+    accountId: string,
+    candidate = false,
+  ): Promise<MarketplaceListing[]> {
     if (!identity(accountId)) throw new FlipkartListingError('Select a valid marketplace account.');
-    if (!this.standardSearchAccounts.has(accountId)) {
+    if (candidate || !this.standardSearchAccounts.has(accountId)) {
       try {
         return await this.productListings(token, accountId);
       } catch (error) {
@@ -154,7 +162,7 @@ export class FlipkartListingsClient {
       }
     }
     const result = await this.standardListings(token, accountId);
-    this.standardSearchAccounts.add(accountId);
+    if (!candidate) this.standardSearchAccounts.add(accountId);
     return result;
   }
 
@@ -250,7 +258,8 @@ export class FlipkartListingsClient {
           total > maximumBatchesPerState * 20 ||
           (expectedCount !== undefined && total !== expectedCount) ||
           !Array.isArray(rows) ||
-          rows.length !== Math.min(20, total - count)
+          rows.length > Math.min(20, total - count) ||
+          (rows.length === 0 && count < total)
         ) {
           throw invalidResponse();
         }
@@ -408,8 +417,16 @@ export class FlipkartListingsClient {
     const skus = new Set(listings.map((listing) => listing.sku));
     if (
       !available ||
-      Object.keys(available).length !== listings.length ||
-      Object.keys(available).some((sku) => !skus.has(sku)) ||
+      Object.keys(available).some(
+        (sku) =>
+          !skus.has(sku) &&
+          !(
+            sku === 'orders_to_be_fulfilled' &&
+            typeof available[sku] === 'number' &&
+            Number.isSafeInteger(available[sku]) &&
+            available[sku] >= 0
+          ),
+      ) ||
       ['unavailable', 'invalid'].some(
         (key) =>
           response[key] !== undefined &&
@@ -630,8 +647,8 @@ export class FlipkartListingsClient {
           );
         }
         // A 202 acknowledges processing. Only a finished HTTP 200 and the
-        // exact SKU's success response establish completion of an inventory write.
-        if (path === '/update/inventory' && response.status !== 200) {
+        // exact SKU's success response establish completion of a write.
+        if (write && response.status !== 200) {
           void response.body?.cancel().catch(() => undefined);
           throw invalidResponse(true);
         }

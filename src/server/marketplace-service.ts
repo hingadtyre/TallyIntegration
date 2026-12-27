@@ -16,6 +16,8 @@ import type {
   Snapshot,
 } from '../shared/contracts.js';
 import { checkAutomationDestination, indexAutomationCatalog } from './automation-preview.js';
+import { checkCalculationStock, saveCalculation } from './inventory-calculation.js';
+import { recentResumeReservations } from './saved-calculation.js';
 import {
   inventoryTarget,
   readPublicationStock,
@@ -33,7 +35,7 @@ import type {
 } from '../shared/marketplace-contracts.js';
 import { recordActivity } from './activity.js';
 import { BillingService, type BillingSources } from './billing-service.js';
-import { FlipkartConnection } from './flipkart-connection.js';
+import { FlipkartConnection, FlipkartConnectionError } from './flipkart-connection.js';
 import {
   cataloguesOverlap,
   findMarketplaceListing,
@@ -70,6 +72,67 @@ interface MarketplaceDependencies {
   client?: ListingTransport;
   createConnection?: (accountId: string) => AccountConnection;
   legacyConnection?: AccountConnection;
+}
+
+function validateSellerCatalogue(
+  account: MarketplaceAccountRecord,
+  listings: MarketplaceListing[],
+  data: ReturnType<Store['readMarketplace']>,
+) {
+  const sellers = new Set(listings.map((row) => row.sellerId));
+  if (sellers.size > 1 || listings.some((row) => row.accountId !== account.id))
+    throw new InputError(
+      'Flipkart returned inconsistent seller identity. No listings were imported.',
+      409,
+    );
+  const reportedSeller = listings[0]?.sellerId ?? null;
+  const sellerId = reportedSeller ?? account.sellerId;
+  if (account.sellerId && reportedSeller && reportedSeller !== account.sellerId)
+    throw new InputError(
+      'These credentials belong to a different seller. Reconnect the original seller or add a separate account.',
+      409,
+    );
+
+  const bound = data.accounts.find((row) => row.id === account.id)!;
+  // The standard API authenticates ownership of exact listing IDs but omits
+  // seller ID. Across refreshes require at least one previously owned identity.
+  // Disjoint catalogues require a new tile; shared product IDs or SKUs alone
+  // are common across sellers and cannot prove continuity.
+  const owned = data.listings.filter((row) => row.accountId === account.id);
+  const needsOverlap = !reportedSeller || !bound.sellerId;
+  if (
+    needsOverlap &&
+    (owned.length || bound.sellerId) &&
+    listings.length &&
+    !cataloguesOverlap(owned, listings)
+  ) {
+    throw new InputError(
+      'This catalogue has no listing identities in common with this account. Check the credentials or add a separate seller account.',
+      409,
+    );
+  }
+  const incoming = new Map(listings.map((row) => [row.id, row]));
+  if (
+    data.listings.some((other) => {
+      const row = incoming.get(other.id);
+      return (
+        row &&
+        other.accountId !== account.id &&
+        (!other.sellerId || !row.sellerId || other.sellerId === row.sellerId)
+      );
+    })
+  ) {
+    throw new InputError('This seller is already added. Use its existing account tile.', 409);
+  }
+  if (bound.sellerId && sellerId !== bound.sellerId)
+    throw new InputError(
+      'These credentials belong to a different seller. Reconnect the original seller or add a separate account.',
+      409,
+    );
+  if (sellerId && data.accounts.some((row) => row.id !== account.id && row.sellerId === sellerId))
+    throw new InputError('This seller is already added. Use its existing account tile.', 409);
+
+  return sellerId;
 }
 
 type CatalogueImport = { account: MarketplaceAccount };
@@ -146,9 +209,13 @@ export class MarketplaceService {
   ) {
     this.mode = store.read().mode;
     this.client = dependencies.client ?? new FlipkartListingsClient();
-    this.publisher = new MarketplacePublication(store, this.client, (companyId, itemId) =>
-      this.availableStock(companyId, itemId, undefined, 'preview'),
-    );
+    this.publisher = new MarketplacePublication(store, this.client, (companyId, itemId) => {
+      // A seller may need to correct stock while the current order scan is stalled.
+      // Require the unknown-availability override instead of queuing behind that scan.
+      if (this.pending.has('stock-evidence:' + companyId))
+        throw new InputError('An order check is already running.', 409);
+      return this.availableStock(companyId, itemId, undefined, 'preview');
+    });
     this.billing = new BillingService(store, dependencies.billingSources);
     const billingAccess = async (id: string) => {
       const verify = this.sellerGuard(id);
@@ -217,6 +284,12 @@ export class MarketplaceService {
     });
     const settled = run.catch(() => undefined);
     this.pending.set(accountId, settled);
+    if (accountId.startsWith('stock-evidence:')) {
+      const clear = () => {
+        if (this.pending.get(accountId) === settled) this.pending.delete(accountId);
+      };
+      void run.then(clear, clear);
+    }
     return run;
   }
 
@@ -393,15 +466,51 @@ export class MarketplaceService {
     this.billLookup.invalidate(accountId);
   }
 
+  private reconnect(id: string) {
+    const data = this.store.readMarketplace();
+    const account = data.accounts.find((row) => row.id === id);
+    if (!account || (!account.sellerId && !data.listings.some((row) => row.accountId === id)))
+      return;
+    const candidate: { listings?: MarketplaceListing[]; verify: (token: string) => Promise<void> } =
+      {
+        verify: async (token) => {
+          try {
+            const listings = await this.client.listListings(token, id, true);
+            if (!listings.length)
+              throw new InputError(
+                'The catalogue is empty. Seller ownership could not be verified.',
+                409,
+              );
+            validateSellerCatalogue(account, listings, this.store.readMarketplace());
+            candidate.listings = listings;
+          } catch (error) {
+            const reason =
+              error instanceof InputError
+                ? error.message
+                : 'Could not verify this seller’s catalogue. Try again later.';
+            throw new FlipkartConnectionError(reason + ' Saved access has not changed.', 409);
+          }
+        },
+      };
+    return candidate;
+  }
+
+  private resetAccess(id: string) {
+    this.client.resetSearch?.(id);
+    this.invalidate(id);
+    this.verifiedImportErrors.delete(id);
+    this.store.update((state) => markPackageCountsUnavailable(state, id));
+  }
+
   runLegacyCommand(
-    operation: () => Promise<FlipkartConnectionStatus>,
+    operation: (verify?: (token: string) => Promise<void>) => Promise<FlipkartConnectionStatus>,
     action = 'save',
   ): Promise<FlipkartConnectionStatus> {
     return this.serial('flipkart-primary', async (isLatest) => {
-      this.invalidate('flipkart-primary');
-      this.verifiedImportErrors.delete('flipkart-primary');
-      this.store.update((state) => markPackageCountsUnavailable(state, 'flipkart-primary'));
-      const result = await operation();
+      const candidate = action === 'connect' ? this.reconnect('flipkart-primary') : undefined;
+      if (!candidate) this.resetAccess('flipkart-primary');
+      const result = await operation(candidate?.verify);
+      if (candidate) this.resetAccess('flipkart-primary');
       if (action !== 'check') {
         this.store.updateMarketplace((data) => {
           const account = data.accounts.find((row) => row.id === 'flipkart-primary');
@@ -410,7 +519,11 @@ export class MarketplaceService {
       }
       if ((action === 'check' || action === 'connect') && result.state === 'verified') {
         await this.adoptLegacyAccount();
-        const account = await this.importVerifiedAccount('flipkart-primary', isLatest);
+        const account = await this.importVerifiedAccount(
+          'flipkart-primary',
+          isLatest,
+          candidate?.listings,
+        );
         return { ...result, message: account.catalogImportError ?? account.connection.message };
       }
       return result;
@@ -423,9 +536,8 @@ export class MarketplaceService {
       if (this.mode === 'demo')
         throw new InputError('Sample accounts do not use seller credentials.', 409);
       const connection = this.connection(account.id);
-      this.invalidate(account.id);
-      this.verifiedImportErrors.delete(account.id);
-      this.store.update((state) => markPackageCountsUnavailable(state, account.id));
+      const candidate = input.action === 'connect' ? this.reconnect(account.id) : undefined;
+      if (!candidate) this.resetAccess(account.id);
       let status: FlipkartConnectionStatus;
       switch (input.action) {
         case 'check':
@@ -441,10 +553,14 @@ export class MarketplaceService {
           });
           break;
         case 'connect':
-          status = await connection.connect({
-            applicationId: input.applicationId,
-            applicationSecret: input.applicationSecret,
-          });
+          status = await connection.connect(
+            {
+              applicationId: input.applicationId,
+              applicationSecret: input.applicationSecret,
+            },
+            candidate?.verify,
+          );
+          if (candidate) this.resetAccess(account.id);
           break;
         default:
           throw new InputError('Unknown account connection action.');
@@ -459,7 +575,7 @@ export class MarketplaceService {
         );
       });
       if (input.action === 'check' || input.action === 'connect')
-        return this.importVerifiedAccount(account.id, isLatest);
+        return this.importVerifiedAccount(account.id, isLatest, candidate?.listings);
       return this.publicAccount(this.account(account.id));
     });
   }
@@ -469,12 +585,13 @@ export class MarketplaceService {
   private async importVerifiedAccount(
     id: string,
     isLatest: () => boolean,
+    verifiedListings?: MarketplaceListing[],
   ): Promise<MarketplaceAccount> {
     const account = this.account(id);
     if ((await this.connection(id).status()).state !== 'verified')
       return this.publicAccount(account);
     try {
-      const reading = this.refreshAccount(account);
+      const reading = this.refreshAccount(account, verifiedListings);
       // Other callers can join this first import until another seller command is queued.
       return (await (isLatest() ? this.shareCatalogueImport(id, reading).result : reading)).account;
     } catch (error) {
@@ -513,6 +630,7 @@ export class MarketplaceService {
 
   private async refreshAccount(
     account: MarketplaceAccountRecord,
+    verifiedListings?: MarketplaceListing[],
   ): Promise<{ account: MarketplaceAccount }> {
     const quantityChanges: string[] = [];
     if (this.mode === 'demo') {
@@ -529,69 +647,15 @@ export class MarketplaceService {
     } else {
       this.invalidate(account.id);
       try {
-        const token = await this.connection(account.id).getAccessToken();
-        const listings = await this.client.listListings(token, account.id);
-        const sellers = new Set(listings.map((row) => row.sellerId));
-        if (sellers.size > 1 || listings.some((row) => row.accountId !== account.id))
-          throw new InputError(
-            'Flipkart returned inconsistent seller identity. No listings were imported.',
-            409,
-          );
+        const listings =
+          verifiedListings ??
+          (await this.client.listListings(
+            await this.connection(account.id).getAccessToken(),
+            account.id,
+          ));
         const reportedSeller = listings[0]?.sellerId ?? null;
-        const sellerId = reportedSeller ?? account.sellerId;
-        if (account.sellerId && reportedSeller && reportedSeller !== account.sellerId)
-          throw new InputError(
-            'These credentials belong to a different seller. Reconnect the original seller or add a separate account.',
-            409,
-          );
         this.store.importCatalogue(account.id, reportedSeller, (data, state) => {
-          const bound = data.accounts.find((row) => row.id === account.id)!;
-          // The standard API authenticates ownership of exact listing IDs but omits
-          // seller ID. Across refreshes require at least one previously owned identity.
-          // Disjoint catalogues require a new tile; shared product IDs or SKUs alone
-          // are common across sellers and cannot prove continuity.
-          const owned = data.listings.filter((row) => row.accountId === account.id);
-          const needsOverlap = !reportedSeller || !bound.sellerId;
-          if (
-            needsOverlap &&
-            (owned.length || bound.sellerId) &&
-            listings.length &&
-            !cataloguesOverlap(owned, listings)
-          ) {
-            throw new InputError(
-              'This catalogue has no listing identities in common with this account. Check the credentials or add a separate seller account.',
-              409,
-            );
-          }
-          const incoming = new Map(listings.map((row) => [row.id, row]));
-          if (
-            data.listings.some((other) => {
-              const row = incoming.get(other.id);
-              return (
-                row &&
-                other.accountId !== account.id &&
-                (!other.sellerId || !row.sellerId || other.sellerId === row.sellerId)
-              );
-            })
-          ) {
-            throw new InputError(
-              'This seller is already added. Use its existing account tile.',
-              409,
-            );
-          }
-          if (bound.sellerId && sellerId !== bound.sellerId)
-            throw new InputError(
-              'These credentials belong to a different seller. Reconnect the original seller or add a separate account.',
-              409,
-            );
-          if (
-            sellerId &&
-            data.accounts.some((row) => row.id !== account.id && row.sellerId === sellerId)
-          )
-            throw new InputError(
-              'This seller is already added. Use its existing account tile.',
-              409,
-            );
+          const sellerId = validateSellerCatalogue(account, listings, data);
           for (const listing of listings) {
             // Preserve a previously authenticated seller binding when the current API
             // proves catalogue continuity without repeating the provider's seller ID.
@@ -1028,6 +1092,7 @@ export class MarketplaceService {
       [
         '/api/billing/tracked-bills',
         '/api/billing/lookup-order',
+        '/api/billing/open-returns',
         '/api/billing/review-order-conflict',
         '/api/billing/pickup-count',
         '/api/billing/find-bill',
@@ -1069,6 +1134,35 @@ export class MarketplaceService {
     );
     const age = check?.complete ? Date.now() - Date.parse(check.to) : Infinity;
     return age >= 0 && age < state.settings.marketplaceSeconds * 1000;
+  }
+
+  prepareResume(initial: ListingStock, companyId: string, selected: Listing[]) {
+    const sellerDecisionCurrent = this.captureSellerDecisions(selected);
+    // Check for reusable results inside the company queue. A scheduled scan or
+    // another Resume ahead of us may have just saved the reservations we need.
+    return this.serial('stock-evidence:' + companyId, async () => {
+      const options = { explicit: 'resume' as const, sellerDecisionCurrent };
+      if (!this.store.readInventoryReservationScope(companyId))
+        return saveCalculation(this.store, initial, companyId, selected, options);
+      const current = this.store.readStockWithoutActivity();
+      const saved = recentResumeReservations(this.store, current, companyId, selected, (id) =>
+        this.catalogVerified(id),
+      );
+      const batch = {};
+      const sources = saved
+        ? undefined
+        : await checkCalculationStock(
+            initial,
+            selected,
+            (itemId) => this.availability.forItem(companyId, itemId, batch, 'resume'),
+            true,
+          );
+      return saveCalculation(this.store, initial, companyId, selected, {
+        ...options,
+        savedReservations: saved,
+        sources,
+      });
+    });
   }
 
   availableStock(
@@ -1256,8 +1350,12 @@ export class MarketplaceService {
         : undefined;
       const keepBack =
         intent.draft?.edited && intent.draft.quantity > 0 && row.location
-          ? await checkManualKeepBack(state, marketplace, row.location, (company, item) =>
-              this.availableStock(company, item, batch, 'preview'),
+          ? await checkManualKeepBack(
+              state,
+              marketplace,
+              row.location,
+              (company, item) => this.availableStock(company, item, batch, 'preview'),
+              this.store,
             )
           : null;
       const verifySeller = this.sellerGuard(row.accountId);

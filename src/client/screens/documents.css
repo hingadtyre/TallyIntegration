@@ -165,7 +165,7 @@
 .docs-item,
 .docs-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 116px 60px 80px 160px;
+  grid-template-columns: var(--docs-columns);
   align-items: center;
   gap: 16px;
   padding: 8px var(--panel-inset);
@@ -178,8 +178,17 @@
   background: #f6f8f7;
   min-height: 40px;
 }
-.docs-columns span:nth-last-child(-n + 2),
-.docs-details .docs-meta span:last-child {
+.docs-columns .stock-sort {
+  color: inherit;
+}
+.docs-columns .stock-sort[data-direction] {
+  color: var(--teal);
+}
+.docs-size-heading {
+  justify-self: end;
+}
+.docs-columns > span,
+.docs-details .docs-size {
   text-align: right;
 }
 .docs-item:is(:hover, :focus-within) {
@@ -191,6 +200,21 @@
 }
 .docs-details .docs-meta {
   display: contents;
+}
+.docs-creator {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.docs-details .docs-creator-label {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.docs-icons .docs-creator {
+  flex-basis: 100%;
+  text-align: center;
 }
 .docs-name > button:first-child {
   display: flex;
@@ -272,8 +296,32 @@
 .docs-command.docs-remove {
   color: var(--danger);
 }
-.docs-icons .docs-columns {
-  display: none;
+.docs-filters .list-view-controls {
+  min-width: 0;
+  margin: 0;
+}
+@container (width > 860px) {
+  .docs-filters[data-layout='details'] select {
+    display: none;
+  }
+}
+@container (max-width: 610px) {
+  .docs-filters .list-view-controls {
+    flex: 1;
+  }
+  .docs-filters .list-view-controls select {
+    min-width: 0;
+    flex: 1;
+    padding-inline: 8px;
+  }
+  .docs-filters .stock-columns-button {
+    flex: none;
+    width: 40px;
+    padding: 0;
+  }
+  .docs-filters .stock-columns-button > span {
+    display: none;
+  }
 }
 .docs-icons ul {
   display: grid;
@@ -304,6 +352,9 @@
 }
 .docs-name button:focus-visible .docs-filename {
   display: block;
+}
+.docs-icons .docs-actions {
+  min-height: 36px;
 }
 .docs-icons .docs-name,
 .docs-icons .docs-actions {
@@ -355,7 +406,14 @@
   padding: 0;
   list-style: none;
 }
-@container (max-width: 760px) {
+@container (max-width: 860px) {
+  .docs-details .docs-creator {
+    flex-basis: 100%;
+  }
+  .docs-details .docs-creator-label {
+    position: static;
+    clip-path: none;
+  }
   .docs-panel .search-input {
     max-width: none;
     flex-basis: 100%;
@@ -408,11 +466,6 @@
   .docs-filters {
     padding-block: 12px;
   }
-  .docs-filters select {
-    flex: 1;
-    min-width: 0;
-    padding-inline: 8px;
-  }
   .docs-layout span {
     display: none;
   }
@@ -426,11 +479,22 @@
   .docs-details .docs-meta {
     margin-left: 0;
   }
-  .docs-details .docs-meta > * {
+  .docs-details .docs-meta > :not(.docs-creator) {
     white-space: nowrap;
   }
   .docs-details .docs-actions {
     grid-row: 2;
+  }
+  .docs-details .docs-item:not(:has(.docs-meta)) .docs-name {
+    grid-column: 1;
+  }
+  .docs-details .docs-item:not(:has(.docs-meta)) .docs-actions {
+    grid-row: 1;
+  }
+}
+@container (max-width: 332px) {
+  .docs-filters .list-view-controls {
+    flex-basis: 100%;
   }
 }
 @container (max-width: 288px) {
@@ -448,7 +512,7 @@
     column-gap: 4px;
   }
   /* The format is already on the file tab. Keep the date and size together. */
-  .docs-details .docs-meta span:first-of-type,
+  .docs-details .docs-meta > .docs-type,
   .docs-details .docs-meta .docs-folder-size {
     display: none;
   }

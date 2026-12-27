@@ -86,6 +86,8 @@ function checkedObservation(value: VerifiedItemReservations): VerifiedItemReserv
   if (
     !value ||
     (value.evidenceVersion !== undefined && typeof value.evidenceVersion !== 'string') ||
+    (value.billingEvidenceVersion !== undefined &&
+      typeof value.billingEvidenceVersion !== 'string') ||
     !validUnits(value.itemVersion) ||
     !Number.isFinite(value.physical) ||
     typeof value.unit !== 'string' ||

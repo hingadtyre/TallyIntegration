@@ -8,6 +8,7 @@ import {
   billingMarketplaceStatus,
   hasUnverifiedCourierReturn,
   isBillEligible,
+  trackedSince,
   isVerifiedCancellation,
   isVerifiedSale,
 } from '../shared/stock-coverage.js';
@@ -43,12 +44,15 @@ import type { BillingData, BillingLink } from './storage/billing-records.js';
 import type { Snapshot } from '../shared/contracts.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany, requireText } from './validation.js';
+import { orderStages, type OrderStage } from '../shared/billing-contracts.js';
 import { reviewOrderConflict } from './order-conflict-review.js';
 
 const conflict = (message: string) => new InputError(message, 409);
 
 function trackedBillQuery(input: Record<string, unknown>): TrackedBillQuery {
-  const { filter = 'all', search = '', page = 1 } = input;
+  const { filter = 'all', stage = 'all', search = '', page = 1 } = input;
+  if (typeof stage !== 'string' || !Object.hasOwn(orderStages, stage))
+    throw new InputError('Choose a valid fulfilment stage.');
   if (
     filter !== 'all' &&
     filter !== 'unresolved' &&
@@ -73,7 +77,7 @@ function trackedBillQuery(input: Record<string, unknown>): TrackedBillQuery {
   const toDay = day(input.toDay);
   if (fromDay && toDay && fromDay > toDay)
     throw new InputError('Choose an end date on or after the start date.');
-  return { filter, search: search.trim(), page, fromDay, toDay };
+  return { filter, stage: stage as OrderStage, search: search.trim(), page, fromDay, toDay };
 }
 
 type Search = BillingScope & {
@@ -215,7 +219,7 @@ function trackedOrders(
     const bill = saved && vouchers.get(saved.billId);
     const stockMapping =
       !expanded ||
-      (expanded.stockCoverageFrom && order.orderDate >= expanded.stockCoverageFrom && stockGroup);
+      (expanded.stockCoverageFrom && trackedSince(order, expanded.stockCoverageFrom) && stockGroup);
     const item = itemId && ctx.items.get(itemId);
     const observed = expanded?.observed.has(order.orderItemId);
     const returnReceipt =
@@ -270,6 +274,8 @@ function trackedOrders(
       : null;
     history.orders.push({
       ...identity,
+      ...(order.outstandingFrom && { earlierShipment: true }),
+      ...(order.stockReplacement && { replacement: true }),
       billMatchContext,
       ...((!checked || uncheckedClaim || invoiceCheckIncomplete) && { billCheckIncomplete: true }),
       ...(isVerifiedCancellation(order) && { verifiedCancellation: true }),
@@ -558,8 +564,13 @@ export class BillLookupService {
       this.billing.invalidate(accountId);
       return { saved: true };
     }
-    if (path === '/api/billing/lookup-order' || path === '/api/billing/pickup-count') {
+    if (
+      path === '/api/billing/open-returns' ||
+      path === '/api/billing/lookup-order' ||
+      path === '/api/billing/pickup-count'
+    ) {
       if (!this.tracked) throw new InputError('Marketplace order lookups are unavailable.', 502);
+      if (path.endsWith('/open-returns')) return this.tracked.openReturns(scope);
       return this.tracked.lookup(scope, input, path.endsWith('/pickup-count'));
     }
     if (

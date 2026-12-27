@@ -48,11 +48,13 @@ export function readBillingOrders(
     SELECT fulfilment, evidence FROM billing_orders
     WHERE company_id = ? AND account_id = ?
       ${orderItemId === undefined ? '' : 'AND order_item_id = ?'}
-      AND julianday(json_extract(evidence, '$.orderDate')) BETWEEN julianday(?) AND julianday(?)
+      AND (julianday(json_extract(evidence, '$.orderDate')) >= julianday(?)
+        OR json_extract(evidence, '$.outstandingFrom') = ?)
+      AND julianday(json_extract(evidence, '$.orderDate')) <= julianday(?)
     ORDER BY fulfilment, order_item_id
   `,
     )
-    .all(companyId, accountId, ...(orderItemId === undefined ? [] : [orderItemId]), from, to);
+    .all(companyId, accountId, ...(orderItemId === undefined ? [] : [orderItemId]), from, from, to);
   return rows.map((row) => ({
     group: row.fulfilment as BillingFulfilment,
     order: checkedOrder(JSON.parse(String(row.evidence)), 'billing'),

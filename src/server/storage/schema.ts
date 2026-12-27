@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { createDocumentTables } from './document-schema.js';
+import { addDocumentCreator, createDocumentTables } from './document-schema.js';
 
-export const CURRENT_SCHEMA_VERSION = 29;
+export const CURRENT_SCHEMA_VERSION = 31;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -31,7 +31,9 @@ export function createSchema(
     | 26
     | 27
     | 28
-    | 29 = CURRENT_SCHEMA_VERSION,
+    | 29
+    | 30
+    | 31 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -154,6 +156,15 @@ export function createSchema(
   if (version >= 27) createQuotationTables(database);
   if (version >= 28) createDeletedQuotationNumbers(database);
   if (version >= 29) createDocumentTables(database);
+  if (version >= 30) addQuotationCreator(database);
+  if (version >= 31) addDocumentCreator(database);
+}
+
+export function addQuotationCreator(database: DatabaseSync): void {
+  database.exec(`
+    ALTER TABLE quotations ADD COLUMN created_by TEXT;
+    ALTER TABLE quotations ADD COLUMN creator_role TEXT CHECK (creator_role IN ('owner','viewer','local'));
+  `);
 }
 
 export function createQuotationTables(database: DatabaseSync): void {

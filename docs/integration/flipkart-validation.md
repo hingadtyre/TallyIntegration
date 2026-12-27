@@ -1,6 +1,36 @@
 # Flipkart connection and listing validation
 
-**Updated 2026-12-25.** Local fixtures cover all five tracked billing checks. The authenticated reads on 23 and 28 November found orders with no courier-return value before and after dispatch. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
+**Updated 2026-12-28.** Local fixtures cover all five tracked billing checks. The authenticated reads on 23 and 28 November found orders with no courier-return value before and after dispatch. Earlier read-only imports covered 217 listings, with shipping package counts on all 217 and stock locations on 137. Separate catalogue evidence established a sellable quantity for all 190 active tyres.
+
+## Contract review on 28 December 2026 (India)
+
+This review combined local tests with read-only Seller Hub and authenticated API comparisons. No seller settings, orders, prices or live quantities changed through these checks.
+
+- The [order lifecycle](https://flipkart.github.io/fk-api-platform-docs/docs/order-management-intro) requires both a released hold and a reached `dispatchAfterDate` before processing. Stockbridge groups an approved shipment with a future start under Upcoming at its last check. Processability and reserved units are independent.
+- [Returns](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/2.0.0/get-returns) can identify orders for [exact shipment lookup](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/get-shipment-details-by-internal-id). A failed later page retains discovered IDs and flags incomplete coverage. Confirming a replacement cancellation still requires a complete return check. An earlier original is supporting evidence only.
+- [Product search](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/product-search) allows up to 20 rows per batch. A short nonempty batch continues until the reported total. Duplicate identities, moving totals and missing pages reject the import. The [details example](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/get-listing-details) includes numeric `orders_to_be_fulfilled` alongside SKUs. Ignore only valid counts outside the requested SKU set. Never derive reservations from this value.
+- [Price updates](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/update-price) include both MRP and selling price. Save the expected companion for later checks. An HTTP 202 alone cannot verify either price.
+- [Self Access](https://flipkart.github.io/fk-api-platform-docs/docs/intro) grants an application token. Stockbridge separately verifies the linked seller by seller ID or existing listing identity before saving a verified replacement. Manual unverified saves remain available.
+
+## Seller Hub comparison on 28 December 2026 (India)
+
+The hosted version showed eight of nine active items. The missing shipment shared an order dated one day before tracking began. Flipkart marked its new item as an ordinary item. Looking only for replacements would still have missed it.
+
+With the same 5 December start, a fresh branch import found all nine active items and 22 of 25 completed rows. Exact shipment reads for orders identified by both return sources recovered two originals under return and one cancelled replacement. After the fix, the stock and Standard reads each returned 34 items. The comparison matched two awaiting acceptance, one held under Upcoming in Seller Hub, six in transit and 25 completed. Self-ship, Express, Smart and Fulfilment by Flipkart returned no rows. Splits and nonempty results for those programmes remain fixture coverage.
+
+A separate read of open returns matched three customer and eight courier returns. Eight original sales predated tracking. The [standard listing search](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/listing-search) and detail reads accounted for all 217 listings, including 212 active, two archived and three inactive. Seller Hub distinguished two blocked listings and one awaiting reactivation. These observations cover one seller at one point in time. They do not verify a current Tally balance or a live write.
+
+A second check covering roughly six months found a repeated courier return across two pages. One other return was absent. The adapter now splits the date range when Flipkart supplies a path cursor. It checks that overlapping records agree and every previously seen row survives. The authenticated retry found 28 distinct courier and 17 customer records. Four open records were outside the 90-day view. If an interval of one day or less still requires that cursor, treat the check as incomplete. Never use partial history to verify a cancellation.
+
+The repeat Standard read including invoice reconciliation returned the same 34 unique items with 19 invoice numbers. Those numbers still require Tally verification.
+
+## Outstanding shipments on 27 December 2026
+
+A read-only comparison of Seller Hub and a hosted pilot found two items awaiting acceptance, one held item and six in transit. Eight had corresponding tracked IDs. The missing item had an original order date one day before the company's tracking start, with a new shipment later in the period. Seller Hub also listed a return for that order. The replacement flag was not verified directly against the seller API.
+
+The tracked reads supplement dated history with [shipment searches](https://seller.flipkart.com/api-docs/order-api-docs/v3/PostShipmentSearch.html) without an order-date filter for both hold states and separate pickup-complete and shipped queues. For seller stock, [customer and courier returns](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/2.0.0/get-returns) supply candidate order IDs for additional exact forward checks. A reverse shipment cannot establish a stock quantity. Supplemental lookups can miss results. Absence does not release an existing reservation. Later exact checks follow the original item and shipment identities.
+
+Local fixtures cover discovery through return records, earlier active orders, split-item counts, and a two-unit commitment during an outage. Seller Hub stage labels are Stockbridge groupings. The next day's comparison above covers the observed stages. Larger catalogues and other seller programmes still need live validation.
 
 ## Return and replacement checks on 25 December 2026
 
@@ -15,6 +45,10 @@ On the hosted pilot, the original sale and a replacement marked ready to dispatc
 A read-only search on one seller account returned three shipments with an `updatedAt` timestamp in the sampled search. Adding a narrow `modifiedDate` range around one of those timestamps returned the expected shipment ID. A nearby range containing none of the three returned zero shipments. The check used the same order-date and shipment filters for both comparisons.
 
 This sample verifies date filtering for those shipments. Coverage across all fulfilment types, returns, cancellations and delayed invoice changes remains unverified. A Tally bill can also change independently of its Flipkart shipment. The scheduled comparison continues to check the configured tracking period against Tally and shares equivalent reads during a pass. [Shipment filter contract](https://flipkart.github.io/fk-api-platform-docs/docs/mp-api_versioned/search-pre-dispatch-shipment-post)
+
+## Seller stock searches during verification
+
+For each shipment filter in a seller stock history search, the [Flipkart reader](../../src/adapters/flipkart-billing.ts) requests the first Standard (`NORMAL`) and Self-ship (`SELF`) pages together. It waits for both responses, then processes Standard followed by Self-ship, including continuation pages. If either request fails, the pair fails. Billing history searches keep their existing order. Stockbridge continues to verify and publish each reviewed destination in turn. Seller-side latency and rate limits still need live verification.
 
 ## Stock publication with a missing quantity on 29 November 2026
 

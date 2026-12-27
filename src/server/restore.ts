@@ -492,6 +492,7 @@ function writeStage(
               'issued',
               'pdf',
               'preview_key',
+              ...(backup.schemaVersion >= 30 ? ['created_by', 'creator_role'] : []),
             ],
           ],
           ['deleted_quotation_numbers', ['company_id', 'id', 'number']],
@@ -503,7 +504,7 @@ function writeStage(
           for (const row of source.prepare(`SELECT ${columns.join(',')} FROM ${table}`).iterate())
             insert.run(...columns.map((column) => row[column]));
         }
-        if (backup.schemaVersion >= 29) restoreDocuments(source, database);
+        if (backup.schemaVersion >= 29) restoreDocuments(source, database, backup.schemaVersion);
       } finally {
         source.close();
       }

@@ -147,7 +147,7 @@ export function MarketplaceListingEditor({
     !finished &&
     !needsReconcile &&
     !lostResponse &&
-    (policy?.keepBackUnits || reviewRevision)
+    (policy?.keepBackUnits !== undefined || reviewRevision)
       ? JSON.stringify([
           listing.accountId,
           listing.id,
@@ -377,11 +377,15 @@ export function MarketplaceListingEditor({
                 className={warnOverride ? 'marketplace-policy-confirmation' : 'marketplace-help'}
               >
                 <p>
-                  <strong>{review.itemName}</strong> · Keep back from marketplaces:{' '}
-                  {review.keepBackUnits} {review.unit}.{' '}
+                  <strong>{review.itemName}</strong> ·{' '}
+                  {review.keepBackUnits > 0 && (
+                    <>
+                      Keep back from marketplaces: {review.keepBackUnits} {review.unit}.{' '}
+                    </>
+                  )}
                   {review.completePacks === null
                     ? 'Available stock could not be verified.'
-                    : `${review.completePacks} complete ${review.completePacks === 1 ? 'pack is' : 'packs are'} available after keep-back and unbilled orders.`}
+                    : `${review.completePacks} complete ${review.completePacks === 1 ? 'pack is' : 'packs are'} available after ${review.keepBackUnits ? 'keep-back and unbilled orders' : 'order reservations'}.`}
                 </p>
                 {warnOverride && (
                   <label>

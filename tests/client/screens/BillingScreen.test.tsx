@@ -95,7 +95,7 @@ function savedPage(history: TrackedBillHistory, query: TrackedBillQuery = {}) {
     const billed = order.status === 'matched' || !!(bill && !bill.shipmentId);
     if (query.filter === 'billed' && !billed) return false;
     if (
-      query.filter === 'unresolved' &&
+      query.filter === 'actionable' &&
       (billed || ['cancelled', 'received', 'accounted'].includes(order.status))
     )
       return false;
@@ -175,7 +175,7 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
       onUnmatch={assert.fail}
     />,
   );
-  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
+  fireEvent.change(screen.getByLabelText('Billing status'), { target: { value: 'billed' } });
   await screen.findByText('Fulfilment check · Incomplete');
   const trackedRefresh = screen.getByRole('button', {
     name: 'Refresh tracked orders',
@@ -222,7 +222,7 @@ test('an incomplete fulfilment check shares verified bills with Billed, retries 
   assert.equal(trackedRefresh.querySelector('time')?.dateTime, '2026-11-20T12:04:00.000Z');
   assert.equal(screen.queryByText('Unknown'), null);
   assert.equal(screen.queryByText(candidate.number), null);
-  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
+  fireEvent.change(screen.getByLabelText('Billing status'), { target: { value: 'actionable' } });
   const table = within(await screen.findByRole('table', { name: 'Tracked orders' }));
   assert.equal(table.getAllByRole('row').length, 3);
   assert.equal(table.getAllByText('Needs review').length, 2);
@@ -298,7 +298,7 @@ test('verified seller counts remain visible while another seller or an invoice c
       busy={false}
     />,
   );
-  await screen.findByText('Order counts complete');
+  await screen.findByText('Flipkart search complete');
   assert.ok(screen.getByText('Bill checks incomplete'));
   const counts = within(screen.getByLabelText('Order item counts by fulfilment type'));
   assert.ok(counts.getByText('8'));
@@ -340,8 +340,8 @@ test('empty tracked orders share the horizontal inset of the status filter', asy
       busy={false}
     />,
   );
-  const message = await screen.findByText(/No orders need your action/);
-  const filters = screen.getByLabelText('Order status').closest('.billing-filters')!;
+  const message = await screen.findByText(/No tracked order items in this date range/);
+  const filters = screen.getByLabelText('Billing status').closest('.billing-filters')!;
   const filterStyle = window.getComputedStyle(filters);
   const messageStyle = window.getComputedStyle(message);
   const inset = Number.parseFloat(filterStyle.paddingLeft);
@@ -410,7 +410,7 @@ test('a failed check cannot announce zero orders, and expired or late retries ca
   });
   const view = render(<BillingResults {...props('first')} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Retry Express orders' }));
-  assert.ok(screen.getByText(/No seller action found in the completed checks/));
+  assert.ok(screen.getByText(/No order items are available from the completed checks/));
   assert.equal(screen.queryByText('No tracked order items in this date range.'), null);
   view.rerender(<BillingResults {...props('second')} />);
   await screen.findByText('Could not check second');
@@ -431,7 +431,7 @@ test('a failed check cannot announce zero orders, and expired or late retries ca
   assert.ok(screen.getByText('Unknown'));
   fireEvent.click(screen.getByRole('button', { name: 'Refresh tracked orders' }));
   await screen.findByText('Fulfilment check · Complete');
-  assert.ok(screen.getByText(/No orders need your action/));
+  assert.ok(screen.getByText(/No tracked order items in this date range/));
 });
 
 test('all filters use the same seller history, including older Smart orders, reviewed claims and verified cancellations', async (t) => {
@@ -500,8 +500,8 @@ test('all filters use the same seller history, including older Smart orders, rev
   assert.equal(table().getAllByRole('row').length, 6);
   assert.ok(table().getByText('CANCELLED'));
   assert.equal(screen.queryByText(item.orderItemId), null);
-  const filter = screen.getByLabelText('Order status');
-  fireEvent.change(filter, { target: { value: 'unresolved' } });
+  const filter = screen.getByLabelText('Billing status');
+  fireEvent.change(filter, { target: { value: 'actionable' } });
   await waitFor(() => assert.equal(table().getAllByRole('row').length, 3));
   assert.ok(table().getByText('SMART-OLD'));
   assert.ok(table().getByText('CONFLICT'));
@@ -592,7 +592,7 @@ test('billed search covers every tracked page and excludes preview-only bills be
   await screen.findByText('Showing 1–50 of 57 tracked order items');
   const table = () => within(screen.getByRole('table', { name: 'Tracked orders' }));
   assert.equal(table().getAllByRole('row').length, 51);
-  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
+  fireEvent.change(screen.getByLabelText('Billing status'), { target: { value: 'billed' } });
   const input = screen.getByLabelText('Search by bill or order number');
   fireEvent.change(input, { target: { value: 'TALLY-56' } });
   await screen.findByText('history-56');
@@ -891,11 +891,11 @@ test('tracked orders support finding and releasing the original bill after a can
   assert.ok(history.getByText('Previously linked bill OLD-1'));
   assert.equal(history.queryByText('Bill OLD-1'), null);
   const search = screen.getByLabelText('Search by bill or order number');
-  const status = screen.getByLabelText('Order status');
+  const status = screen.getByLabelText('Billing status');
   fireEvent.change(search, { target: { value: ' old-1 ' } });
   await waitFor(() => assert.equal(screen.getAllByRole('row').length, 2));
   assert.ok(screen.getByText('previous-link'));
-  fireEvent.change(status, { target: { value: 'unresolved' } });
+  fireEvent.change(status, { target: { value: 'actionable' } });
   await screen.findByText('previous-link');
   fireEvent.change(status, { target: { value: 'billed' } });
   await waitFor(() => assert.ok(!screen.queryByText('previous-link')));
@@ -1446,14 +1446,14 @@ test('saving a billing-only date immediately checks all fulfilment types without
   assert.ok(tracked.getByText('INV-4'));
   assert.equal(previewReads, 0);
   assert.equal(screen.queryByRole('table', { name: 'Order and bill matches' }), null);
-  fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
+  fireEvent.change(screen.getByLabelText('Billing status'), { target: { value: 'billed' } });
   assert.ok(
     within(await screen.findByRole('table', { name: 'Tracked orders' })).getByText('INV-4'),
   );
   assert.deepEqual(groupReads, [scope]);
 });
 
-test('a seller saves the date, finds the sample invoice and maps an older Smart order directly from Unresolved', async (t) => {
+test('a seller saves the date, finds the sample invoice and maps an older Smart order from Needs action', async (t) => {
   const fixture = storageFixture(t);
   const store = fixture.open();
   const markets = new MarketplaceService(store, fixture.directory);
@@ -1502,12 +1502,16 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
         target: { value: fromDate },
       });
       fireEvent.click(screen.getByRole('button', { name: 'Save billing start date' }));
+      await screen.findByRole('table', { name: 'Tracked orders' }, { timeout: 5000 });
+      fireEvent.change(screen.getByLabelText('Billing status'), {
+        target: { value: 'actionable' },
+      });
       const work = within(
         await screen.findByRole('table', { name: 'Tracked orders' }, { timeout: 5000 }),
       );
       assert.equal(work.getAllByRole('row').length, 3);
       assert.equal(work.queryByText('SAMPLE-INV-1'), null);
-      fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'all' } });
+      fireEvent.change(screen.getByLabelText('Billing status'), { target: { value: 'all' } });
       const all = within(
         await screen.findByRole('table', { name: 'Tracked orders' }, { timeout: 5000 }),
       );
@@ -1522,11 +1526,13 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
         ),
       );
       assert.ok(matched.getByText('Automatic'));
-      fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'billed' } });
+      fireEvent.change(screen.getByLabelText('Billing status'), { target: { value: 'billed' } });
       const tracked = () => within(screen.getByRole('table', { name: 'Tracked orders' }));
       await waitFor(() => assert.equal(tracked().getAllByRole('row').length, 2));
       assert.ok(tracked().getByRole('row', { name: /SAMPLE-INV-1/ }));
-      fireEvent.change(screen.getByLabelText('Order status'), { target: { value: 'unresolved' } });
+      fireEvent.change(screen.getByLabelText('Billing status'), {
+        target: { value: 'actionable' },
+      });
       await waitFor(() => assert.equal(tracked().getAllByRole('row').length, 3));
       const archived = within(tracked().getByRole('row', { name: /SMART-ARCHIVED-LINE/ }));
       fireEvent.click(archived.getByRole('button', { name: 'Map listing' }));
@@ -1544,7 +1550,7 @@ test('a seller saves the date, finds the sample invoice and maps an older Smart 
         { name: /SMART-ARCHIVED-LINE.*Find Tally bill/ },
         { timeout: 5000 },
       );
-      assert.equal(screen.getByLabelText<HTMLSelectElement>('Order status').value, 'unresolved');
+      assert.equal(screen.getByLabelText<HTMLSelectElement>('Billing status').value, 'actionable');
       const saved = store.read().listings.find((row) => row.sku === listing.sku);
       assert.equal(saved?.itemId, 'item-d');
       assert.equal(saved.paused, true);

@@ -71,7 +71,7 @@ export function ItemRows({
   accounts: Map<string, SellerAccount>;
   reservations?: VerifiedItemReservations;
   blockers?: ReservationBlocker[];
-  reservationStatus?: string;
+  reservationStatus?: string | { failure: string };
   allListings: Listing[];
   demo: boolean;
   syncOn: boolean;

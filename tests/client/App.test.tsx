@@ -590,6 +590,7 @@ test('dashboard polling shows verified zeroes, retains the original stock and un
   history.issues[item.id] = 'The seller connection needs attention.';
   await act(async () => t.mock.timers.tick(15_000));
   assert.ok(screen.getByText('Available at last check'));
+  assert.ok(screen.getByText('Current availability unverified'));
   assert.ok(screen.getByText('8 tyres'));
   assert.ok(screen.getByText('5 boxes'));
   assert.ok(screen.getByText('Orders checked through ' + formatDateTime(checkedAt)));

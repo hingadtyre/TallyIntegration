@@ -44,6 +44,7 @@ async function runFlipkartCommand(
   connection: MarketplaceConnection | undefined,
   path: string,
   input: Record<string, unknown>,
+  verifySeller?: (token: string) => Promise<void>,
 ): Promise<FlipkartConnectionStatus> {
   if (!connection) throw new InputError('Flipkart connection is unavailable in this runtime.', 503);
   switch (path) {
@@ -57,7 +58,7 @@ async function runFlipkartCommand(
       };
       return path === '/api/flipkart/save'
         ? connection.save(credentials)
-        : connection.connect(credentials);
+        : connection.connect(credentials, verifySeller);
     }
     case '/api/flipkart/check':
       return connection.check();
@@ -253,7 +254,8 @@ export function createApp(
     try {
       if (!hosted && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(request.headers.host ?? ''))
         throw new InputError('Local access only.', 403);
-      path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      path = url.pathname;
       const access = hosted && (await hosted.handle(request, response, path, service));
       if (access === true) return;
       if (path.startsWith('/api/')) {
@@ -261,18 +263,19 @@ export function createApp(
           if (!marketplaces)
             throw new InputError('Marketplace management is unavailable in this runtime.', 503);
           if (request.method === 'GET' && path === '/api/marketplaces')
-            return sendJson(response, 200, await marketplaces.accounts(access === 'viewer'));
+            return sendJson(response, 200, await marketplaces.accounts(access?.role === 'viewer'));
           if (request.method === 'GET' && path === '/api/marketplaces/listings')
-            return sendJson(
-              response,
-              200,
-              marketplaces.page(new URL(request.url!, 'http://localhost').searchParams),
-            );
+            return sendJson(response, 200, marketplaces.page(url.searchParams));
         }
         if (request.method === 'GET' && path === '/api/health' && runtime)
           return sendJson(response, 200, runtime.health);
         if (request.method === 'GET' && path === '/api/state')
           return sendJson(response, 200, service.snapshot());
+        if (request.method === 'GET' && path === '/api/publish/progress') {
+          const reviewId = url.searchParams.get('reviewId');
+          if (!reviewId) throw new InputError('A review ID is required.');
+          return sendJson(response, 200, service.publicationProgress(reviewId));
+        }
         if (request.method === 'GET' && path === '/api/flipkart/connection') {
           if (!flipkart)
             throw new InputError('Flipkart connection is unavailable in this runtime.', 503);
@@ -295,14 +298,14 @@ export function createApp(
         if (path.startsWith('/api/documents/')) {
           if (path === '/api/documents/chunk') {
             if (!isDocumentChunk(request, path)) throw new InputError('Send a binary file chunk.');
-            await receiveChunk(service.store.documents, request);
+            await receiveChunk(service.store.documents, request, access);
             return sendJson(response, 200, { ok: true });
           }
           const input = await readJsonObject(request);
           return sendJson(
             response,
             200,
-            service.store.documents.command(path.slice('/api/documents/'.length), input),
+            service.store.documents.command(path.slice('/api/documents/'.length), input, access),
           );
         }
         if (path === '/api/runtime/stop' && runtime) {
@@ -317,7 +320,11 @@ export function createApp(
           return sendJson(
             response,
             200,
-            await service.store.quotations.command(action, await readJsonObject(request, limit)),
+            await service.store.quotations.command(
+              action,
+              await readJsonObject(request, limit),
+              access,
+            ),
           );
         }
         const input = await readJsonObject(request);
@@ -331,7 +338,7 @@ export function createApp(
           : path.startsWith('/api/flipkart/')
             ? marketplaces
               ? await marketplaces.runLegacyCommand(
-                  () => runFlipkartCommand(flipkart, path, input),
+                  (verify) => runFlipkartCommand(flipkart, path, input, verify),
                   path.slice('/api/flipkart/'.length),
                 )
               : await runFlipkartCommand(flipkart, path, input)

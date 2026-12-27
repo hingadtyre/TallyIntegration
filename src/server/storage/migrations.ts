@@ -7,7 +7,7 @@ import { updateInventoryObservations } from '../marketplace-catalog.js';
 import { stockConfiguration, trackedBillCheckSignature } from '../stock-configuration.js';
 import { describeStockSetup } from '../stock-setup-review.js';
 import { backupDatabase, writeBackupManifest } from './backup.js';
-import { createDocumentTables } from './document-schema.js';
+import { addDocumentCreator, createDocumentTables } from './document-schema.js';
 import { markLegacyKeepBackForReview, readSnapshot, writeSnapshot } from './records.js';
 import { readMarketplace, type MarketplaceData } from './marketplace-records.js';
 import { carrySellerReceipts } from './seller-receipts.js';
@@ -32,6 +32,7 @@ import {
   createStockCoverageSchema,
   createStockSetupDetails,
   createQuotationTables,
+  addQuotationCreator,
   createDeletedQuotationNumbers,
   addCompanyStockIssue,
   addProposalIssue,
@@ -328,6 +329,8 @@ export function prepareDatabase(
       if (version < 27) createQuotationTables(database);
       if (version < 28) createDeletedQuotationNumbers(database);
       if (version < 29) createDocumentTables(database);
+      if (version < 30) addQuotationCreator(database);
+      if (version < 31) addDocumentCreator(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     if (version >= 24) {

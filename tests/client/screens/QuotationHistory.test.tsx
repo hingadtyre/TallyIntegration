@@ -20,6 +20,87 @@ const home = {
   history: [draft, issued],
 };
 
+test('quotation sorting and visible columns persist independently without changing the available actions', async (t) => {
+  window.localStorage.clear();
+  t.after(() => window.localStorage.clear());
+  window.localStorage.setItem('stockbridge.documents.table', 'unrelated');
+  const history = [
+    { ...draft, id: 'ten', number: 10, party: 'West', createdBy: null, date: '2026-12-20' },
+    { ...draft, party: 'East', createdBy: 'ravi', date: '2026-12-22' },
+    { ...issued, party: 'North', createdBy: 'priya', date: '2026-12-21' },
+  ];
+  const calls = t.mock.method(globalThis, 'fetch', async () => response({ ...home, history }));
+  const show = () => render(<QuotationsScreen companyId="demo-a" items={[]} />);
+  const first = show();
+  const order = () =>
+    screen
+      .getAllByRole('button', { name: /^Open Q-/ })
+      .map((el) => el.getAttribute('aria-label')!.slice(-4));
+  const sort = () => screen.getByLabelText<HTMLSelectElement>('Sort by');
+  const picker = () => within(screen.getByLabelText('Quotation columns'));
+  await screen.findByRole('table');
+  assert.deepEqual(order(), ['0010', '0002', '0001']);
+  fireEvent.click(screen.getByLabelText(/^Quotation, sorted descending/));
+  assert.deepEqual(order(), ['0001', '0002', '0010']);
+  fireEvent.click(screen.getByLabelText(/^Prepared for\. Sort/));
+  assert.deepEqual(order(), ['0002', '0001', '0010']);
+  fireEvent.click(screen.getByLabelText(/^Created by\. Sort/));
+  assert.deepEqual(order(), ['0001', '0002', '0010']);
+  assert.equal(
+    screen.getByRole('columnheader', { name: 'Created by' }).getAttribute('aria-sort'),
+    'ascending',
+  );
+  fireEvent.click(screen.getByLabelText(/^Created by, sorted ascending/));
+  assert.deepEqual(order(), ['0002', '0001', '0010']);
+  fireEvent.click(picker().getByLabelText('Prepared for'));
+  assert.equal(screen.queryByText('West'), null);
+  assert.equal(calls.mock.callCount(), 1);
+  first.unmount();
+  show();
+  await screen.findByRole('table');
+  assert.equal(screen.queryByText('West'), null);
+  assert.equal(sort().selectedOptions[0].textContent, 'Created by Z–A');
+  fireEvent.click(picker().getByLabelText('Created by'));
+  assert.deepEqual(order(), ['0010', '0002', '0001']);
+  fireEvent.change(sort(), { target: { value: 'date' } });
+  assert.deepEqual(order(), ['0002', '0001', '0010']);
+  fireEvent.change(sort(), { target: { value: 'status-reverse' } });
+  assert.deepEqual(order(), ['0001', '0010', '0002']);
+  for (const field of ['Date', 'Status']) fireEvent.click(picker().getByLabelText(field));
+  assert.equal(sort().options.length, 2);
+  assert.ok(screen.getByLabelText('Delete draft Q-0010'));
+  fireEvent.click(picker().getByText('Reset'));
+  assert.equal(sort().options.length, 10);
+  assert.ok(screen.getByText('West'));
+  assert.equal(window.localStorage.getItem('stockbridge.documents.table'), 'unrelated');
+  assert.equal(calls.mock.callCount(), 2);
+});
+
+test('invalid saved choices cannot hide the quotation number or force sorting by a hidden field', async (t) => {
+  const key = 'stockbridge.quotations.table';
+  window.localStorage.setItem(
+    key,
+    JSON.stringify({
+      column: 'date',
+      direction: 'ascending',
+      hidden: ['date', 'number', 'unknown'],
+    }),
+  );
+  t.after(() => window.localStorage.clear());
+  t.mock.method(globalThis, 'fetch', async () => response(home));
+  render(
+    <ViewerContext.Provider value>
+      <QuotationsScreen companyId="demo-a" items={[]} />
+    </ViewerContext.Provider>,
+  );
+  await screen.findByLabelText(/^Quotation, sorted descending/);
+  assert.ok(screen.getByLabelText('Open Q-0002'));
+  assert.equal(screen.queryByRole('columnheader', { name: 'Date' }), null);
+  fireEvent.click(within(screen.getByLabelText('Quotation columns')).getByText('Reset'));
+  assert.ok(screen.getByRole('columnheader', { name: 'Date' }));
+  assert.equal(screen.queryByRole('button', { name: /Delete draft/ }), null);
+});
+
 test('a deleted draft ID can end a retry without blocking the next new quotation', async (t) => {
   const ids: string[] = [];
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
@@ -101,6 +182,7 @@ test('viewers can see pending amounts and the same subtotal but cannot delete dr
     </ViewerContext.Provider>,
   );
   const open = await screen.findByRole('button', { name: 'Open Q-0002' });
+  assert.equal(screen.getAllByText('Not recorded').length, 2);
   assert.equal(screen.queryByRole('button', { name: /Delete draft/ }), null);
   fireEvent.click(open);
   assert.match((await screen.findByText(/Subtotal excluding shipping/)).textContent!, /20,000/);

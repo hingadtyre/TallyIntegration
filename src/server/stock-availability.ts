@@ -34,6 +34,7 @@ import {
 import {
   hasUnverifiedCourierReturn,
   isBillEligible,
+  trackedSince,
   isActiveReplacement,
   isVerifiedCancellation,
   isVerifiedReturn,
@@ -154,6 +155,7 @@ const cancelledReturnIssue =
   'The return was cancelled. This item needs confirmation of the original Tally stock deduction. Stockbridge will check again automatically.';
 type CompanyCheck = {
   ordersComplete: boolean;
+  replacementCheckIncomplete: boolean;
   checkedSetup: () => Promise<{
     coverage: StockSyncCoverage;
     unverifiedItems: Set<string>;
@@ -535,6 +537,7 @@ function mergeShipmentHistory(
   const statusSource = priorStatus ? prior : order;
   const status = {
     marketplaceStatus: statusSource.marketplaceStatus,
+    dispatchAfterDate: statusSource.dispatchAfterDate,
     statusVerifiedAt: statusSource.statusVerifiedAt,
     marketplaceHold: priorStatus
       ? (prior.marketplaceHold ?? order.marketplaceHold)
@@ -594,6 +597,7 @@ function mergeShipmentHistory(
       !preservesConflictHistory(order, conflict)
     )
       conflict.stockReconciliationRequired = true;
+    delete conflict.stockReplacementCancellationPending;
     return conflict;
   } else {
     // A skipped invoice read has no bearing on earlier evidence. A positively
@@ -646,6 +650,14 @@ function mergeShipmentHistory(
       !order.stockReturnConflict;
     const needsReview =
       (prior?.stockReconciliationRequired &&
+        !(
+          prior.stockReplacementCancellationPending &&
+          sameShipment &&
+          order.stockReplacementCancelled &&
+          !prior.stockDispatchObserved &&
+          !prior.stockReturnObserved &&
+          !prior.stockReturnConflict
+        ) &&
         !resolvedLegacy &&
         !confirmedReturn &&
         !cancelledReturn) ||
@@ -681,6 +693,27 @@ function mergeShipmentHistory(
         eligibilityUnverified: true,
       }),
     };
+    // A later search can repeat the same cancellation while the exact
+    // shipment lookup is down. Preserve the evidence needed for another retry.
+    if (
+      prior?.stockReplacementCancellationPending &&
+      sameShipment &&
+      order.stockReplacement &&
+      order.marketplaceHold === false &&
+      order.marketplaceStatus === 'CANCELLED' &&
+      order.stockDisposition === 'uncertain' &&
+      !order.stockReconciliationRequired &&
+      !order.stockReplacementCancelled
+    )
+      current.stockReplacementCancellationPending = true;
+    if (
+      current.marketplaceStatus !== 'CANCELLED' ||
+      current.marketplaceHold ||
+      current.stockDispatchObserved ||
+      current.stockReturnObserved ||
+      current.stockReturnConflict
+    )
+      delete current.stockReplacementCancellationPending;
     if (needsReview && prior?.stockCancelledReturn) current.stockReturnObserved = true;
     // An invoice response can be newer than the shipment status it accompanied.
     const invoiceLookup = invoiceNeedsRetry ? 'failed' : order.invoiceLookup;
@@ -934,7 +967,10 @@ function supersedesArchivedStatus(current: StockCoverageOrder, old: StockCoverag
     !old.stockDispatchObserved &&
     !old.stockReturnObserved &&
     !old.stockReturnConflict &&
-    !old.stockReconciliationRequired &&
+    (!old.stockReconciliationRequired ||
+      (old.stockReplacementCancellationPending &&
+        current.stockReplacementCancelled &&
+        isVerifiedCancellation(current))) &&
     !isVerifiedCancellation(old)
   );
 }
@@ -1054,6 +1090,28 @@ export function bindHistoricalStockOrders(
 
 function orderVersion({ accountId, order }: StockSyncCoverage['orders'][number]) {
   return JSON.stringify([accountId, order.orderItemId, orderEvidence(order)]);
+}
+
+/** Order matching can discover a sale or a competing bill claim before the stock search. */
+export function readBillingClaims(
+  store: Store,
+  coverage: StockSyncCoverage,
+  rules: ReturnType<typeof stockConfiguration>['rules'],
+  to: string,
+) {
+  const claims = rules.map(({ accountId }) => ({
+    accountId,
+    history: store.readBillingOrders(coverage.companyId, accountId, coverage.from, to),
+  }));
+  const version = claims.some(({ history }) => history.length)
+    ? fingerprint(
+        claims.map(({ accountId, history }) => [
+          accountId,
+          history.map(({ group, order }) => [group, order.orderItemId, orderEvidence(order)]),
+        ]),
+      )
+    : undefined;
+  return { claims, version };
 }
 
 /** A sale can reopen or lose a bill after the last check, even with the same ID and cutoff. */
@@ -2060,7 +2118,7 @@ export class StockAvailabilityService {
       if (
         saved &&
         saved.signature !== ctx.signature &&
-        saved.orders.some((e) => e.order.orderDate >= from)
+        saved.orders.some((e) => trackedSince(e.order, from))
       )
         throw hold(
           coverageIssue(saved, saved.signature, Date.now())
@@ -2073,7 +2131,7 @@ export class StockAvailabilityService {
           from,
           signature: ctx.signature,
           checkedThrough: null,
-          orders: saved?.orders.filter((e) => e.order.orderDate >= from) ?? [],
+          orders: saved?.orders.filter((e) => trackedSince(e.order, from)) ?? [],
         };
         const items = new Set(
           ctx.state.items.filter((item) => item.companyId === companyId).map((item) => item.id),
@@ -2317,9 +2375,11 @@ export class StockAvailabilityService {
       saveCalculation(this.store, state, companyId, selected, { sources, refreshStale: true });
     }
     if (check instanceof InputError) throw check;
-    const orderResult = check.ordersComplete
-      ? 'Checked marketplace orders for stock reservations.'
-      : 'Marketplace order check incomplete. Check the seller connection.';
+    const orderResult = check.replacementCheckIncomplete
+      ? 'The extra Flipkart order check was incomplete.'
+      : check.ordersComplete
+        ? 'Checked marketplace orders for stock reservations.'
+        : 'Marketplace order check incomplete. Check the seller connection.';
     try {
       // Reuse the order scan and any bills already read for its calculated proposals.
       const { issue } = await check.inventoryBalances(true, hardBlocks);
@@ -2520,7 +2580,7 @@ export class StockAvailabilityService {
       }
       if (
         checked.stockCoverageFrom &&
-        order.orderDate >= checked.stockCoverageFrom &&
+        trackedSince(order, checked.stockCoverageFrom) &&
         [...groups].every((group) => group === 'standard' || group === 'selfShip') &&
         mappedSaleItem(ctx, accountId, order) &&
         needsStockCheck
@@ -2646,6 +2706,11 @@ export class StockAvailabilityService {
     const savedInputs =
       allowSaved || persistOrders ? this.store.readReservationInputs(companyId) : {};
     const orderIssues = new Map<string, string>();
+    // A supplemental outage leaves the main search and Tally checks usable.
+    let replacementCheckIncomplete = false;
+    const warnIncomplete = () => {
+      replacementCheckIncomplete = true;
+    };
     const ledgerIssues = new Map<string, string>();
     let tallyIssue: string | undefined;
     let tallyReadAt: string | undefined;
@@ -2654,19 +2719,8 @@ export class StockAvailabilityService {
     const tally = this.sources.tally(ctx.state.settings.tallyUrl);
     const identity = { externalId: companyId.slice('tally:'.length), name: ctx.company.name };
     const guards: Array<() => void> = [];
-    const archivedClaims = () =>
-      rules.map(({ accountId }) => ({
-        accountId,
-        history: this.store.readBillingOrders(companyId, accountId, coverage.from, to),
-      }));
-    const versionOfClaims = (claims: ReturnType<typeof archivedClaims>) =>
-      fingerprint(
-        claims.map(({ accountId, history }) => [
-          accountId,
-          history.map(({ group, order }) => [group, orderEvidence(order)]),
-        ]),
-      );
-    const initialHistory = archivedClaims();
+    const archivedClaims = () => readBillingClaims(this.store, coverage, rules, to);
+    const { claims: initialHistory, version: claimsVersion } = archivedClaims();
     const initialClaims = initialHistory.map(({ accountId, history }) => ({
       accountId,
       orders: history.map(({ order }) => order),
@@ -2717,7 +2771,6 @@ export class StockAvailabilityService {
       rules.some(canMatchWithoutCourierReturn) ||
       coverage.orders.some(({ order }) => hasAutomaticBillReceipt(order)) ||
       initialClaims.some(({ orders }) => orders.some(hasAutomaticBillReceipt));
-    const claimsVersion = versionOfClaims(initialHistory);
     const verify = () => {
       for (const guard of guards) guard();
       const current = configuration(this.store, companyId);
@@ -2727,7 +2780,7 @@ export class StockAvailabilityService {
           displayScope?.generation ||
         current.reviewState !== ctx.reviewState ||
         journalVersion(this.store.readStockCoverage(companyId)) !== expected ||
-        versionOfClaims(archivedClaims()) !== claimsVersion
+        archivedClaims().version !== claimsVersion
       )
         throw hold(
           'Stock, orders or billing setup changed during this check. Wait for the refresh to finish, then calculate again.',
@@ -2799,23 +2852,26 @@ export class StockAvailabilityService {
             if (!auth.token || !reader.readStockOrders)
               throw hold('Verify each participating seller account and its shipment access.');
             const requireInvoices = requireInspectedInvoices || usesInvoiceNumber(rule);
+            const previous = [...coverage.orders, ...archived]
+              .filter((entry) => entry.accountId === rule.accountId)
+              .map((entry) => entry.order);
             orders = await reader.readStockOrders(
               auth.token,
               coverage.from,
               to,
               requireInvoices || checkCompetingInvoices,
               !requireInvoices && checkCompetingInvoices,
+              previous.filter((order) => order.outstandingFrom === coverage.from),
+              warnIncomplete,
             );
             if (reader.reconcileStockOrders) {
-              const previous = [...coverage.orders, ...archived]
-                .filter((entry) => entry.accountId === rule.accountId)
-                .map((entry) => entry.order);
               orders = await reader.reconcileStockOrders(
                 auth.token,
                 orders,
                 previous,
                 requireInvoices || checkCompetingInvoices,
                 { from: coverage.from, to },
+                warnIncomplete,
               );
             }
           } catch (error) {
@@ -2888,7 +2944,8 @@ export class StockAvailabilityService {
       verify();
       // This watermark describes a complete order scan. Publication additionally
       // checks the bills and balances below even if every receipt is familiar.
-      const ordersComplete = rules.length === ctx.rules.length && !orderIssues.size;
+      const ordersComplete =
+        rules.length === ctx.rules.length && !orderIssues.size && !replacementCheckIncomplete;
       if (ordersComplete) {
         coverage.checkedThrough = to;
         if (persistOrders) this.store.saveStockCoverage(coverage);
@@ -3435,6 +3492,7 @@ export class StockAvailabilityService {
           versions ??= reservationVersions(ctx, coverage!);
           const version = versions.get(item.id);
           if (version) result.evidenceVersion = version;
+          if (claimsVersion && sellers.length) result.billingEvidenceVersion = claimsVersion;
         }
         if (tallyIssue || sellers.some((seller) => seller.issue)) {
           result.sources = {
@@ -3514,6 +3572,7 @@ export class StockAvailabilityService {
       }
       return {
         ordersComplete,
+        replacementCheckIncomplete,
         checkedSetup: async () => {
           const { before, after } = await (books ??= readBooks());
           const unverifiedItems = new Set<string>();
@@ -3666,7 +3725,9 @@ export class StockAvailabilityService {
           // its edit preview. The dashboard retains only a fully verified stock balance.
           requireCurrentCutoff();
           const affected = Object.keys(issues);
-          const incomplete = Boolean(orderIssues.size || ledgerIssues.size || tallyIssue);
+          const incomplete = Boolean(
+            orderIssues.size || ledgerIssues.size || tallyIssue || replacementCheckIncomplete,
+          );
           // Keep successful fallback calculations out of the count of blocked items.
           // The order scan and the Tally checks are independent.
           const usable = (id: string) =>
@@ -3696,6 +3757,10 @@ export class StockAvailabilityService {
             for (const id of Object.keys(blockers)) hardBlocks.set(id, issues[id]);
           if (!affected.length && !incomplete) return { items };
           const notes: string[] = [];
+          if (replacementCheckIncomplete)
+            notes.push(
+              'Flipkart could not verify all returns and replacements. Available stock may be too high. Check Seller Hub and refresh orders.',
+            );
           if (tallyIssue) notes.push('Tally stock unavailable.');
           if (ledgerIssues.size) notes.push('Tally bill checks incomplete.');
           if (saved)

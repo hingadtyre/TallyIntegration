@@ -14,14 +14,21 @@ export type CheckedAvailability = (
   itemId: string,
 ) => Promise<{ physical: number; reservedUnits: number; available: number; verify: () => void }>;
 
-export function keepBackSource(state: ListingStock, listing: MarketplaceListing, location: string) {
+type ReservationSetup = { hasStockCoverage(companyId: string): boolean };
+
+export function keepBackSource(
+  state: ListingStock,
+  listing: MarketplaceListing,
+  location: string,
+  setup?: ReservationSetup,
+) {
   const mappings = state.listings.filter(
     (row) =>
       row.accountId === listing.accountId && row.sku === listing.sku && row.location === location,
   );
   for (const row of mappings) {
     const item = state.items.find((entry) => entry.id === row.itemId);
-    if (!item?.keepBackUnits) continue;
+    if (!item || (!item.keepBackUnits && !setup?.hasStockCoverage(item.companyId))) continue;
     if (item.keepBackPreviousUnit !== undefined) throw new InputError(keepBackUnitIssue, 409);
     if (mappings.length !== 1)
       throw new InputError(
@@ -53,8 +60,9 @@ export async function checkManualKeepBack(
   listing: MarketplaceListing,
   location: string,
   availableStock?: CheckedAvailability,
+  setup?: ReservationSetup,
 ) {
-  const source = keepBackSource(state, listing, location);
+  const source = keepBackSource(state, listing, location, setup);
   if (!source) return null;
   const { item, row } = source;
   let packs: number | null = null;

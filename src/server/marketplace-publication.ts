@@ -5,7 +5,7 @@ import {
   FlipkartListingReadUnavailable,
   type FlipkartListingsClient,
 } from '../adapters/flipkart-listings.js';
-import type { Snapshot } from '../shared/contracts.js';
+import type { ListingStock, Snapshot } from '../shared/contracts.js';
 import {
   isKnownMarketplaceLocationStatus,
   marketplaceEditLimits,
@@ -38,7 +38,7 @@ import {
   type InventoryIntent,
 } from './inventory-publication.js';
 
-function publicationDestination(state: Snapshot, change: MarketplaceChange) {
+function publicationDestination(state: Pick<Snapshot, 'accounts'>, change: MarketplaceChange) {
   const seller = state.accounts.find((account) => account.id === change.accountId);
   return [
     marketplaceName(seller?.marketplace),
@@ -53,7 +53,8 @@ function publicationDestination(state: Snapshot, change: MarketplaceChange) {
 export type ListingTransport = Pick<
   FlipkartListingsClient,
   'listListings' | 'getListing' | 'updatePrice' | 'updateStock'
->;
+> &
+  Partial<Pick<FlipkartListingsClient, 'resetSearch'>>;
 
 type PendingStockSync = {
   listingId: string;
@@ -156,7 +157,7 @@ function parseEdit(input: unknown): MarketplaceEdit {
   throw new InputError('Choose a stock or price edit.');
 }
 
-function policyRows(state: Snapshot, listing: MarketplaceListing, locationId: string) {
+function policyRows(state: ListingStock, listing: MarketplaceListing, locationId: string) {
   return state.listings.filter(
     (row) =>
       row.accountId === listing.accountId && row.sku === listing.sku && row.location === locationId,
@@ -172,7 +173,7 @@ function captureStockMapping(state: Snapshot, destinations: Snapshot['listings']
 }
 
 function validateStockPolicy(
-  state: Snapshot,
+  state: ListingStock,
   listing: MarketplaceListing,
   edit: MarketplaceEdit,
 ): void {
@@ -220,7 +221,9 @@ function expectedListing(listing: MarketplaceListing, edit: MarketplaceEdit): Ma
 function matchesEdit(listing: MarketplaceListing, edit: MarketplaceEdit): boolean {
   return edit.kind === 'stock'
     ? listing.locations.find((row) => row.id === edit.locationId)?.quantity === edit.quantity
-    : listing[edit.field] === edit.value;
+    : listing[edit.field] === edit.value &&
+        (edit.companionPrice === undefined ||
+          listing[edit.field === 'mrp' ? 'sellingPrice' : 'mrp'] === edit.companionPrice);
 }
 
 function sameBaseline(
@@ -294,8 +297,8 @@ export class MarketplacePublication {
       requireText(input.listingId, 'Listing'),
     );
     const location = requireText(input.locationId, 'Location');
-    const state = this.store.read();
-    if (!keepBackSource(state, listing, location)) return null;
+    const state = this.store.readStockWithoutActivity();
+    if (!keepBackSource(state, listing, location, this.store)) return null;
     if (
       listing.version !== input.version ||
       !listing.locations.some((entry) => entry.id === location)
@@ -304,7 +307,7 @@ export class MarketplacePublication {
         'This listing has changed. Refresh the seller’s listings and reopen this stock editor.',
         409,
       );
-    return checkManualKeepBack(state, listing, location, this.availableStock);
+    return checkManualKeepBack(state, listing, location, this.availableStock, this.store);
   }
 
   checkDirectEdit(accountId: string, input: Record<string, unknown>) {
@@ -363,15 +366,32 @@ export class MarketplacePublication {
     rejectedWork: PendingStockSync[] = [],
     finality?: 'completed',
   ): MarketplaceChange {
-    return this.store.updateMarketplace((data, state) => {
-      const change = data.changes.find((row) => row.id === id)!;
+    const updateStatus = (
+      change: MarketplaceChange,
+      state: Pick<Snapshot, 'accounts' | 'activity'>,
+    ) => {
       if (status === 'uncertain' && change.state === status && change.message === message)
-        return { ...change };
+        return false;
       change.state = status;
       if (change.edit.kind === 'stock' && status === 'sending') delete change.stockRequestFinality;
       if (change.edit.kind === 'stock' && finality) change.stockRequestFinality = finality;
       change.message = message;
       change.updatedAt = new Date().toISOString();
+      recordActivity(
+        state,
+        `marketplace-${status}`,
+        `${publicationDestination(state, change)}: ${message}`,
+        {
+          ...(change.edit.kind === 'stock' && change.edit.inventoryMapping),
+          level: status === 'failed' || status === 'uncertain' ? 'warning' : 'info',
+        },
+      );
+      return true;
+    };
+    if (!rejectedWork.length) return this.store.updateMarketplaceStatus(id, updateStatus);
+    return this.store.updateMarketplace((data, state) => {
+      const change = data.changes.find((row) => row.id === id)!;
+      updateStatus(change, state);
       for (const work of rejectedWork) {
         // A rejected stock edit cannot supersede work for the same Tally balance.
         // A subsequent mapping, pause or newer balance takes precedence.
@@ -395,15 +415,6 @@ export class MarketplacePublication {
           else row.fallbackSyncQuantity = work.fallbackQuantity;
         }
       }
-      recordActivity(
-        state,
-        `marketplace-${status}`,
-        `${publicationDestination(state, change)}: ${message}`,
-        {
-          ...(change.edit.kind === 'stock' && change.edit.inventoryMapping),
-          level: status === 'failed' || status === 'uncertain' ? 'warning' : 'info',
-        },
-      );
       return { ...change };
     });
   }
@@ -453,7 +464,7 @@ export class MarketplacePublication {
     if (listing.version !== version || !listing.observedAt)
       throw new InputError('This listing has changed. Refresh and review the current value.', 409);
     const edit = parseEdit(input.edit);
-    if (!intent) validateStockPolicy(this.store.read(), listing, edit);
+    if (!intent) validateStockPolicy(this.store.readStockWithoutActivity(), listing, edit);
     const requestId = input.requestId;
     if (
       requestId !== undefined &&
@@ -483,10 +494,11 @@ export class MarketplacePublication {
     const keepBack =
       manualPositive && evidence?.keepBack === undefined
         ? await checkManualKeepBack(
-            this.store.read(),
+            this.store.readStockWithoutActivity(),
             listing,
             edit.locationId,
             this.availableStock,
+            this.store,
           )
         : evidence?.keepBack;
     const readListing = async () => {
@@ -566,7 +578,7 @@ export class MarketplacePublication {
             'The current stock quantity for this location is unavailable. Refresh and review.',
             409,
           );
-        if (policyRows(this.store.read(), before, edit.locationId).length !== 1)
+        if (policyRows(this.store.readStockWithoutActivity(), before, edit.locationId).length !== 1)
           throw new InputError(
             'Check the conflicting stock mappings for this pickup in Inventory.',
             409,
@@ -675,7 +687,9 @@ export class MarketplacePublication {
         confirmation.quantity !== edit.quantity
       )
         throw new InputError(
-          'Review the current Keep back from marketplaces warning and confirm this quantity before applying.',
+          keepBack.review.keepBackUnits
+            ? 'Review the current Keep back from marketplaces warning and confirm this quantity before applying.'
+            : 'Review available stock after order reservations and confirm this quantity before applying.',
           409,
         );
     }
@@ -686,7 +700,13 @@ export class MarketplacePublication {
       accountId,
       listingId: listing.id,
       sku: listing.sku,
-      edit,
+      edit:
+        edit.kind === 'stock'
+          ? edit
+          : {
+              ...edit,
+              companionPrice: edit.field === 'mrp' ? expected.sellingPrice! : expected.mrp!,
+            },
       state: 'pending',
       ...(edit.kind === 'stock' && { stockRequestFinality: 'not-sent' as const }),
       message: 'Update prepared.',
@@ -718,7 +738,7 @@ export class MarketplacePublication {
       if (
         manualPositive &&
         edit.kind === 'stock' &&
-        keepBackSource(state, latest, edit.locationId)?.version !== keepBack?.version
+        keepBackSource(state, latest, edit.locationId, this.store)?.version !== keepBack?.version
       )
         throw new InputError(
           'The keep-back setting or stock mapping changed. Review the current stock before applying.',
@@ -841,6 +861,18 @@ export class MarketplacePublication {
           return null;
         }
       }
+      if (edit.kind === 'price' && matchesEdit(before, change.edit)) {
+        // Sending the same value cannot distinguish a queued update from success.
+        change.state = 'confirmed';
+        change.message = 'Both prices already match. No price update was sent.';
+        current.changes.unshift(change);
+        recordActivity(
+          state,
+          'marketplace-confirmed',
+          `${publicationDestination(state, change)}: ${change.message}`,
+        );
+        return null;
+      }
       current.changes.unshift(change);
       recordActivity(
         state,
@@ -864,7 +896,7 @@ export class MarketplacePublication {
         change,
         listing: listingView(
           findMarketplaceListing(this.store.readMarketplace(), accountId, listing.id),
-          this.store.read(),
+          this.store.readStockWithoutActivity(),
         ),
       };
     }
@@ -902,7 +934,7 @@ export class MarketplacePublication {
           change: failed,
           listing: listingView(
             findMarketplaceListing(this.store.readMarketplace(), accountId, before.id),
-            this.store.read(),
+            this.store.readStockWithoutActivity(),
           ),
         };
       }
@@ -973,7 +1005,10 @@ export class MarketplacePublication {
         saved.state !== change.state ||
         saved.updatedAt !== change.updatedAt)
     )
-      return { change: saved, listing: listingView(current, this.store.read()) };
+      return {
+        change: saved,
+        listing: listingView(current, this.store.readStockWithoutActivity()),
+      };
     const confirmed =
       !readProblem &&
       !!listing &&
@@ -999,6 +1034,19 @@ export class MarketplacePublication {
     if (change.edit.kind === 'price') {
       const field = change.edit.field === 'mrp' ? 'MRP' : 'selling price';
       const actual = listing?.[change.edit.field];
+      const companion = change.edit.field === 'mrp' ? 'sellingPrice' : 'mrp';
+      const companionMismatch =
+        listing &&
+        change.edit.companionPrice !== undefined &&
+        listing[companion] !== change.edit.companionPrice
+          ? ' Expected ' +
+            (companion === 'mrp' ? 'MRP' : 'selling price') +
+            ' ₹' +
+            change.edit.companionPrice +
+            ', received ' +
+            (listing[companion] == null ? 'no value' : '₹' + listing[companion]) +
+            '.'
+          : '';
       pendingMessage =
         'Requested ' +
         field +
@@ -1009,6 +1057,7 @@ export class MarketplacePublication {
           (actual == null
             ? 'Flipkart did not verify this price.'
             : 'Flipkart returned ₹' + actual + '.')) +
+        companionMismatch +
         ' Stock and price updates for this listing are on hold. Choose Check result. If the price still differs, verify it in Seller Hub and contact seller support.';
     } else {
       const edit = change.edit;
@@ -1046,7 +1095,7 @@ export class MarketplacePublication {
       ...(waitingForStockReadback && { waitingForStockReadback: true }),
       listing: listingView(
         findMarketplaceListing(this.store.readMarketplace(), change.accountId, change.listingId),
-        this.store.read(),
+        this.store.readStockWithoutActivity(),
       ),
     };
   }
@@ -1151,7 +1200,7 @@ export class MarketplacePublication {
     if (!decision.replacement)
       return {
         change: decision.original,
-        listing: listingView(decision.observed, this.store.read()),
+        listing: listingView(decision.observed, this.store.readStockWithoutActivity()),
       };
     return this.dispatch(
       decision.replacement,
@@ -1176,7 +1225,7 @@ export class MarketplacePublication {
         change,
         listing: listingView(
           findMarketplaceListing(data, accountId, change.listingId),
-          this.store.read(),
+          this.store.readStockWithoutActivity(),
         ),
       };
     return this.observe(

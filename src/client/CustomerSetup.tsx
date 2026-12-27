@@ -74,9 +74,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Application Secret under Marketplaces → Add account → Flipkart. Give each account a name.
           If Flipkart approval is pending, save credentials for later without verifying. After
           approval, use Check connection in its account row. Verify and save and Check connection
-          both attempt a listing import after access is verified. Open listings shows the imported
-          catalogue. No hosted Stockbridge authentication service is used. Sample mode does not
-          accept credentials or contact Flipkart.
+          both attempt a listing import after access is verified. When updating a linked seller,
+          Verify and save checks seller ownership before replacing the saved credentials. Open
+          listings shows the imported catalogue. No hosted Stockbridge authentication service is
+          used. Sample mode does not accept credentials or contact Flipkart.
         </p>
         <p>
           Flipkart restricts Self Access to the seller's own use. Confirm this arrangement is
@@ -154,7 +155,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           item's listings, then applies each listing's Set of and tyre advertising rules. Enter zero
           to release the stock. If Inventory asks you to confirm a saved amount, enter the quantity
           you want to keep back in the unit beside the field and choose Save. Eligible listings
-          update on the next sync.
+          update on the next sync. For tracked stock, confirm a manual override if you enter more
+          packs than remain after orders, even with nothing kept back.
         </p>
         <p>
           Before enabling company sync, review the seller accounts, locations and expected
@@ -203,7 +205,9 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           uses your selection, or all filtered pages when nothing is selected. Paused listings keep
           their drafts. To prepare a resume, choose Resume sync on one row or select paused listings
           and use Resume sync in the toolbar. The proposal includes the calculated stock and the
-          request to resume.
+          request to resume. Stockbridge waits for a stock check already in progress. It can reuse
+          verified reservations from today in India if they still apply to every selected item and
+          fall within the Marketplace orders interval. Otherwise it runs the usual checks.
         </p>
         <p>
           To propose zero stock, check the mapped listings at the pickup locations you want to
@@ -214,13 +218,15 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           In Review changes, check the quantity and the sync action for each pickup location.
-          Publishing a manual quantity pauses sync there. Publishing a verified resume proposal
-          resumes that location, even if its stock already matches. A matching active listing needs
-          no update. Discard clears that row’s saved proposal. Closing review keeps the other
-          drafts. If the calculation changes before Publish, review the new quantity before sending
-          it. Other eligible listings can still publish. Calculate groups blocked listings by
-          reason. Expand the affected listings to see their SKUs and pickup locations. For a changed
-          package count, choose Fix Set of beside the listing.
+          Publish checks again. Publishing 2 of 5 means Stockbridge is working on the second
+          eligible listing. Check the results for each pickup. Publishing a manual quantity pauses
+          sync there. A pickup stays paused until you successfully publish its resume proposal, even
+          if its stock already matches. A matching active listing needs no update. Discard clears
+          that row’s saved proposal. Closing review keeps the other drafts. If the calculation
+          changes before Publish, review the new quantity before sending it. Other eligible listings
+          can still publish. Calculate groups blocked listings by reason. Expand the affected
+          listings to see their SKUs and pickup locations. For a changed package count, choose Fix
+          Set of beside the listing.
         </p>
         <p>
           For a Tally stock change or a reviewed calculation on an unpaused listing, Flipkart can
@@ -253,16 +259,26 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           Tracked orders opens the saved results for the selected seller. The Marketplace orders
-          timer checks orders and bills while Stockbridge is running, even with stock sync off.
-          Owners start in Needs action. Waiting includes orders awaiting further checks. Previous
-          bills are historical until verified again. All and Billed open on the last 30 days. Needs
-          action, Waiting, Unresolved and number searches include older tracked orders. Choose
-          Custom range to browse by order date in India, or use the page buttons to browse 50 items
-          at a time. Search by order, order item, shipment, Flipkart invoice or Tally bill number.
-          Each row separates the last known marketplace status from the bill result. In a partial
-          check, Unknown marks a missing fulfilment count. Saved order item means the item was seen
-          earlier. A numeric count beside a warning means some bill checks still need attention. Use
-          the retry beside the warning.
+          timer checks orders and bills while Stockbridge is running, even with stock sync off. All
+          stages and billing statuses are selected at first. Each order item counts once, under the
+          earliest unfinished stage for split shipments. Upcoming means processing starts later. A
+          hold takes priority. Both still reserve seller stock. If the extra order check fails,
+          compare orders against Seller Hub and refresh. All and Billed include active shipments and
+          the last 30 days of other items. Older active shipments can still reserve stock. Check
+          Tally for bills before the tracking date. A shared order ID can refer to the original
+          sale. Use Find Tally bill to confirm the bill for an earlier shipment. Needs action,
+          Waiting and number searches cover all tracked dates. Choose Custom range to browse by
+          order date in India, or use the page buttons to browse 50 items at a time. Search by
+          order, order item, shipment, Flipkart invoice or Tally bill number. Each row separates the
+          last known marketplace status from the bill result. In a partial check, Unknown marks a
+          missing fulfilment count. Saved order item means the item was seen earlier. If the extra
+          Flipkart check fails, a count can miss orders even when it shows a number. If only Tally
+          fails, some bills still need checking.
+        </p>
+        <p>
+          Open returns shows customer and courier returns started in the last 90 days, even for
+          sales before tracking began. It leaves stock and bills unchanged. Choose Refresh returns
+          to check both return types again.
         </p>
         <p>
           Above the Tracked orders section, Saved billing setup shows the selected seller’s sales
@@ -298,8 +314,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           bill for each one. In Find Tally bill, choose the entire item for one bill covering all
           units, or select the shipment covered by a separate bill. With invoice-number matching,
           Stockbridge can link each shipment automatically when its verified Flipkart invoice and
-          the outward quantity agree with one Tally voucher. The item stays under Unresolved until
-          all units are billed or verified as cancelled before dispatch.
+          the outward quantity agree with one Tally voucher. Use All to find the item until all
+          units are billed or verified as cancelled before dispatch.
         </p>
         <p>
           Choose Set starting stock if verified Standard or Self-ship sales should reserve units
@@ -352,20 +368,34 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           formatting or when a preview is unavailable.
         </p>
         <p>
-          The owner can create folders, upload several files, rename and move items, and permanently
-          delete files or empty folders after confirmation. On narrow screens, use More (three dots)
-          beside an item to rename, move or delete it. Duplicate uploads keep both copies. All
-          folders share 500 MB. One file can use the remaining space. Keep workspace backups private
-          because they include your documents.
+          Choose Columns to hide fields in both layouts. Select a heading twice to reverse the
+          order. In Large icons or on a phone, use the sort menu. Reset shows every field and
+          restores newest first, with folders above files.
+        </p>
+        <p>
+          Everyone can create folders and upload files. Created by shows who added each file or
+          folder. Only the owner can rename, move or delete saved items. On narrow screens, use More
+          (three dots) beside an item to rename, move or delete it. Duplicate uploads keep both
+          copies. All folders share 500 MB. One file can use the remaining space. Keep workspace
+          backups private because they include your documents.
         </p>
       </details>
       <details>
         <summary>Prepare a quotation PDF</summary>
         <p>
-          Open Quotations, select the company and save its business details. Start a quotation with
-          saved Tally items or a manual row. Enter prices including tax. Select Price to be
-          confirmed to clear an unknown price, or enter 0 for a free item. A blank price without
-          this selection prevents preview.
+          The owner saves the company's business details in Quotations. Viewers can prepare and
+          issue their own quotations. Created by shows the original login in history, even after
+          owner edits. Only the owner can delete drafts or change business details.
+        </p>
+        <p>
+          Sort history by a heading or use the sort menu on a phone. Choose Columns to hide fields.
+          This browser remembers your choices separately for Quotations and Documents. Reset shows
+          every field and puts the highest quotation number first.
+        </p>
+        <p>
+          Start a quotation with saved Tally items or a manual row. Enter prices including tax.
+          Select Price to be confirmed to clear an unknown price, or enter 0 for a free item. A
+          blank price without this selection prevents preview.
         </p>
         <p>
           Pending prices leave a subtotal for the priced items. If all prices are pending, you can

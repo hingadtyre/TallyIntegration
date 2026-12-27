@@ -12,10 +12,71 @@
   justify-content: space-between;
   flex-wrap: wrap;
 }
+.quote-panel-heading {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.quote-panel-heading h2 {
+  overflow-wrap: anywhere;
+}
+.quote-panel-heading .list-view-controls select {
+  display: none;
+}
+.quote-history th {
+  vertical-align: middle;
+  padding-block: 8px;
+  white-space: nowrap;
+}
+.quote-history .stock-sort:not([data-direction]) {
+  color: inherit;
+}
+@media (max-width: 960px) {
+  .quote-history thead {
+    display: none;
+  }
+  .quote-panel-heading .list-view-controls {
+    margin: 0;
+    max-width: 100%;
+  }
+  .quote-panel-heading .list-view-controls select {
+    display: block;
+    min-width: 0;
+    min-height: 40px;
+    font-size: var(--font-control);
+  }
+}
+@media (max-width: 610px) {
+  .quote-panel-heading .list-view-controls {
+    width: 100%;
+  }
+  .quote-panel-heading .list-view-controls select {
+    flex: 1;
+  }
+  .quote-panel-heading .stock-columns-button {
+    flex: none;
+    width: 40px;
+    padding: 0;
+  }
+  .quote-panel-heading .stock-columns-button > span {
+    display: none;
+  }
+}
+.quote-business {
+  margin: 0 var(--panel-inset, 20px) 16px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.quote-business summary {
+  cursor: pointer;
+}
+.quotations td[data-label='Quotation'],
+.quotations td[data-label='Date'] {
+  font-variant-numeric: tabular-nums;
+}
 .quote-history-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 20px;
+  gap: 12px 20px;
 }
 .quote-history-actions .text-button {
   white-space: nowrap;

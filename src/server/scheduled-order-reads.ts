@@ -37,20 +37,41 @@ export class ScheduledOrderReadBatch {
     const sourceReader =
       source instanceof FlipkartBillingClient ? source.forOrderCheck(token) : source;
     const readGroup = sourceReader.readFulfilmentOrders?.bind(sourceReader);
-    const groups = new Map<string, Promise<FlipkartBillingOrder[]>>();
+    const groups = new Map<
+      string,
+      Promise<{ orders: FlipkartBillingOrder[]; incomplete: boolean }>
+    >();
     const reader: OrderReader = {
       readStockOrders: sourceReader.readStockOrders?.bind(sourceReader),
       reconcileStockOrders: sourceReader.reconcileStockOrders?.bind(sourceReader),
       readFulfilmentOrders:
         readGroup &&
-        ((access, from, to, group, invoices = false) => {
-          if (access !== token) return readGroup(access, from, to, group, invoices);
-          const query = JSON.stringify([from, to, group, invoices]);
-          const existing = groups.get(query);
-          if (existing) return existing;
-          const read = readGroup(access, from, to, group, invoices);
-          groups.set(query, read);
-          return read;
+        (async (access, from, to, group, invoices = false, follow, onIncomplete) => {
+          if (access !== token)
+            return readGroup(access, from, to, group, invoices, follow, onIncomplete);
+          const query = JSON.stringify([
+            from,
+            to,
+            group,
+            invoices,
+            follow?.map((o) => [
+              o.orderId,
+              o.orderItemId,
+              o.stockShipmentId,
+              o.shipments?.map((part) => part.shipmentId),
+            ]),
+          ]);
+          let read = groups.get(query);
+          if (!read) {
+            let incomplete = false;
+            read = readGroup(access, from, to, group, invoices, follow, () => {
+              incomplete = true;
+            }).then((orders) => ({ orders, incomplete }));
+            groups.set(query, read);
+          }
+          const result = await read;
+          if (result.incomplete) onIncomplete?.();
+          return result.orders;
         }),
     };
     this.sellers.set(key, { token, revision, reader });

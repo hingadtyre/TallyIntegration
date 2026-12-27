@@ -29,6 +29,7 @@ export interface QuotationDetails {
 }
 
 export interface QuotationSummary {
+  createdBy?: string | null;
   id: string;
   number: number;
   party: string;
@@ -38,6 +39,7 @@ export interface QuotationSummary {
 }
 
 export interface Quotation extends QuotationSummary {
+  isCreator?: boolean;
   details: QuotationDetails;
 }
 

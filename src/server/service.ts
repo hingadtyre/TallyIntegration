@@ -13,6 +13,7 @@ import type {
   CalculationResult,
   Listing,
   ListingStock,
+  InventoryPublishProgress,
   InventoryPublishResult,
   InventoryRefreshProgress,
   InventoryRefreshResult,
@@ -21,7 +22,7 @@ import type {
   Snapshot,
 } from '../shared/contracts.js';
 import type { InventoryPublication, MarketplaceService } from './marketplace-service.js';
-import { isVerifiedSale } from '../shared/stock-coverage.js';
+import { isVerifiedSale, trackedSince } from '../shared/stock-coverage.js';
 import { canMapOrderForBilling } from './billing-matcher.js';
 import { savedReservations } from './saved-calculation.js';
 import { coverageIssue } from './stock-availability.js';
@@ -247,7 +248,7 @@ export class InventoryService {
     string,
     {
       review: Review;
-      publishing?: boolean;
+      publishing?: InventoryPublishProgress;
       drafts: Map<string, Proposal>;
       calculated: Map<string, CalculatedReview>;
     }
@@ -447,7 +448,7 @@ export class InventoryService {
     action: 'calculate' | 'resume' = 'calculate',
     listingVersion?: unknown,
   ): Promise<CalculationResult> {
-    const state = this.store.read();
+    const state = this.store.readStockWithoutActivity();
     const listings = requireListings(state, companyId, ids);
     if (action === 'resume') verifyPauseVersion(listings, listingVersion);
     const selected = listings.filter((row) => row.paused === (action === 'resume'));
@@ -484,30 +485,20 @@ export class InventoryService {
             : undefined,
       });
     }
-    const batch = {};
     const marketplaces = this.marketplaces;
-    const sellerDecisionCurrent =
-      options.explicit && marketplaces?.captureSellerDecisions(selected);
+    if (options.explicit === 'resume' && marketplaces)
+      return marketplaces.prepareResume(state, companyId, selected);
+    const batch = {};
     const sources =
-      marketplaces && this.store.readStockCoverage(companyId)
-        ? await checkCalculationStock(
-            state,
-            selected,
-            (itemId) =>
-              marketplaces.availableStock(
-                companyId,
-                itemId,
-                batch,
-                options.explicit ? 'resume' : 'preview',
-              ),
-            !!options.explicit,
+      marketplaces && this.store.readInventoryReservationScope(companyId)
+        ? await checkCalculationStock(state, selected, (itemId) =>
+            marketplaces.availableStock(companyId, itemId, batch, 'preview'),
           )
         : undefined;
     return saveCalculation(this.store, state, companyId, selected, {
       sources,
       refreshStale: options.refreshStale,
       explicit: options.explicit,
-      sellerDecisionCurrent,
     });
   }
 
@@ -918,12 +909,15 @@ export class InventoryService {
     const batch = {};
     for (const row of manualRows) {
       const mapped = state.listings.find((listing) => listing.id === row.listingId);
-      if (!mapped || !state.items.find((item) => item.id === mapped.itemId)?.keepBackUnits)
-        continue;
+      if (!mapped) continue;
       const [destination] = catalog.listingsFor(mapped);
       if (!destination || row.quantity === null) continue;
-      const checked = await checkManualKeepBack(state, destination, row.location, (company, item) =>
-        marketplaces.availableStock(company, item, batch, 'preview'),
+      const checked = await checkManualKeepBack(
+        state,
+        destination,
+        row.location,
+        (company, item) => marketplaces.availableStock(company, item, batch, 'preview'),
+        this.store,
       );
       if (
         checked &&
@@ -1000,6 +994,11 @@ export class InventoryService {
     return { review, snapshot: this.snapshot() };
   }
 
+  publicationProgress(reviewId: string): InventoryPublishProgress | null {
+    const progress = this.reviews.get(reviewId)?.publishing;
+    return progress ? { ...progress } : null;
+  }
+
   async publish(
     reviewId: unknown,
     keepBackOverrides: unknown = [],
@@ -1008,11 +1007,23 @@ export class InventoryService {
       throw new InputError('Inventory publishing is unavailable in this runtime.', 409);
     const captured = this.capturedReview(reviewId);
     const confirmed = new Set(Array.isArray(keepBackOverrides) ? keepBackOverrides : []);
-    captured.publishing = true;
+    // Keep the total stable even if another tab replaces a draft during publication.
+    const eligible = new Set(
+      captured.review.rows
+        .filter(
+          (row) =>
+            !row.problem &&
+            captured.drafts.has(row.listingId) &&
+            (!row.keepBackWarning || confirmed.has(row.listingId)),
+        )
+        .map((row) => row.listingId),
+    );
+    captured.publishing = { current: 0, total: eligible.size };
     try {
       const rows: InventoryPublishResult['rows'] = [];
       const batch = {};
       for (const row of captured.review.rows) {
+        if (eligible.has(row.listingId)) captured.publishing.current++;
         const draft = captured.drafts.get(row.listingId);
         let problem = row.problem;
         if (!problem && row.keepBackWarning && !confirmed.has(row.listingId))
@@ -1135,7 +1146,7 @@ export class InventoryService {
             (entry) =>
               entry.accountId === listing.accountId &&
               entry.order.orderItemId === orderItemId &&
-              entry.order.orderDate >= from,
+              trackedSince(entry.order, from),
           );
           const orders = [
             ...saved.map((entry) => entry.order),
@@ -1159,7 +1170,7 @@ export class InventoryService {
             !billingOnly &&
             (!baseline?.current ||
               !stock ||
-              orders.some((o) => o.orderDate < stock.from) ||
+              orders.some((o) => !trackedSince(o, stock.from)) ||
               saved.some((entry) => entry.group !== 'standard' && entry.group !== 'selfShip') ||
               coverageIssue(stock, stock.signature, Date.now()))
           )

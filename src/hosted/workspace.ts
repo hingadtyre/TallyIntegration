@@ -34,6 +34,19 @@ const viewerPost = new Set([
   '/api/quotations/issued-pdf',
 ]);
 
+// The services check who started each upload or draft before changing it.
+const viewerWrites = new Set([
+  '/api/documents/folder',
+  '/api/documents/start',
+  '/api/documents/chunk',
+  '/api/documents/finish',
+  '/api/documents/cancel',
+  '/api/quotations/new',
+  '/api/quotations/save',
+  '/api/quotations/preview',
+  '/api/quotations/issue',
+]);
+
 export class HostedWorkspace {
   readonly origin: URL;
   readonly readOnly = process.env.STOCKBRIDGE_READ_ONLY === '1';
@@ -130,8 +143,8 @@ export class HostedWorkspace {
       sendJson(res, 200, { ok: true });
       return true;
     }
-    const role = this.login.role(req.headers.cookie);
-    if (!role) {
+    const session = this.login.session(req.headers.cookie);
+    if (!session) {
       if (req.method === 'GET' && path === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(signInPage());
@@ -148,6 +161,7 @@ export class HostedWorkspace {
           !isDocumentChunk(req, path)))
     )
       throw new InputError('Use the signed-in dashboard.', 403);
+    const { role } = session;
     if (role === 'viewer') {
       if (path === '/api/state' && req.method === 'GET') {
         sendJson(res, 200, { ...service.snapshot(), viewer: true, publishingEnabled: false });
@@ -156,9 +170,9 @@ export class HostedWorkspace {
       if (
         (path.startsWith('/api/') || path.startsWith('/hosted/')) &&
         !(req.method === 'GET' && viewerGet.has(path)) &&
-        !(req.method === 'POST' && viewerPost.has(path))
+        !(req.method === 'POST' && (viewerPost.has(path) || viewerWrites.has(path)))
       )
-        throw new InputError('This workspace login has read-only access.', 403);
+        throw new InputError('Only the workspace owner can do this.', 403);
     }
     if (path === '/api/runtime/stop') throw new InputError('Provider access required.', 403);
     if (path === '/hosted/connector.zip' && req.method === 'GET') {
@@ -217,7 +231,7 @@ export class HostedWorkspace {
     }
     if (
       req.method === 'POST' &&
-      role !== 'viewer' &&
+      (role !== 'viewer' || viewerWrites.has(path)) &&
       service.store.cutoverManifest() &&
       ![
         '/api/refresh',
@@ -233,7 +247,7 @@ export class HostedWorkspace {
         'Finish the hosted migration review before editing this workspace.',
         409,
       );
-    return role === 'viewer' ? 'viewer' : false;
+    return session;
   }
 }
 export function hostedFromEnvironment(directory: string, appRoot: string) {

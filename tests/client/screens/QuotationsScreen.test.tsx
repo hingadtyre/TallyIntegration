@@ -90,6 +90,62 @@ test('a viewer sees combined totals or individual option prices when opening sav
   assert.equal(screen.queryByText(/Grand total/), null);
 });
 
+test('a Viewer needs the owner to set up business details first', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    response({ profile: emptyProfile, profileVersion: 0, history: [] }),
+  );
+  render(
+    <ViewerContext.Provider value>
+      <QuotationsScreen companyId="demo-a" items={[]} />
+    </ViewerContext.Provider>,
+  );
+  await screen.findByText(/Ask the owner to save business details/);
+  assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: 'New quotation' }).disabled);
+  assert.equal(screen.queryByRole('button', { name: 'Edit business details' }), null);
+});
+
+test('a Viewer can reopen, issue and duplicate their draft and see the original login in history', async (t) => {
+  const f = serverFixture(t);
+  const companyId = 'demo-a';
+  await f.store.quotations.command('profile', {
+    companyId,
+    version: 0,
+    profile: { ...emptyProfile, name: 'Shop' },
+  });
+  const user = { role: 'viewer', username: 'priya' } as const;
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) =>
+    response(
+      await f.store.quotations.command(
+        path.split('/').at(-1)!,
+        JSON.parse(String(init.body)),
+        user,
+      ),
+    ),
+  );
+  render(
+    <ViewerContext.Provider value>
+      <QuotationsScreen companyId={companyId} items={[]} />
+    </ViewerContext.Provider>,
+  );
+  await click('New quotation');
+  await click('Add a manual row');
+  fireEvent.change(screen.getByLabelText('description for row 1'), {
+    target: { value: 'Alignment' },
+  });
+  fireEvent.change(screen.getByLabelText('price for row 1'), { target: { value: '250' } });
+  await click('Save and close');
+  assert.ok(await screen.findByRole('columnheader', { name: 'Created by' }));
+  assert.ok(screen.getByText('priya'));
+  assert.equal(screen.queryByRole('button', { name: /Delete draft|Edit business details/ }), null);
+  await click('Open Q-0001');
+  await click('Preview PDF');
+  await click('Issue quotation');
+  await click('Duplicate as draft');
+  await screen.findByText(/Q-0002 · Draft/);
+  await click('Save and close');
+  assert.equal(screen.getAllByText('priya').length, 2);
+});
+
 async function click(name: string) {
   const button = await screen.findByRole('button', { name }, { timeout: 5000 });
   await act(async () => {

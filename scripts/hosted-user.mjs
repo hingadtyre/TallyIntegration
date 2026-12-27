@@ -30,7 +30,7 @@ try {
     try {
       role = (
         await prompt.question(
-          'Login role (viewer = read-only, owner = full access and replaces existing owner): ',
+          'Login role (viewer = uploads, folders and own quotations, owner = full access and replaces existing owner): ',
         )
       )
         .trim()

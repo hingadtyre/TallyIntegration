@@ -40,11 +40,12 @@ const click = (name: string) => fireEvent.click(button(name));
 const closed = () => waitFor(() => assert.equal(screen.queryAllByRole('dialog').length, 0));
 const list = '/api/documents/library';
 
-test('Viewers can browse all folders, find files by name, preview and download, with no editing controls', async (t) => {
+test('Viewers can add to shared folders and browse files without management actions', async (t) => {
   const urls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (path: string) => {
     urls.push(path);
-    if (path === list) return library([folder, child, { ...file, parentId: child.id }]);
+    if (path === list)
+      return library([folder, child, { ...file, createdBy: 'priya', parentId: child.id }]);
     return new Response('Four tyres');
   });
   render(
@@ -61,11 +62,13 @@ test('Viewers can browse all folders, find files by name, preview and download, 
   assert.equal((search as HTMLInputElement).value, '');
   assert.ok(button('Accounts'));
   assert.ok(button('2026'));
-  assert.equal(
-    screen.queryByRole('button', { name: /^(New folder|Upload|Rename|Move|Delete|More actions)/ }),
-    null,
-  );
-  assert.equal(screen.queryByLabelText('Choose files'), null);
+  assert.equal(screen.queryByRole('button', { name: /^(Rename|Move|Delete|More actions)/ }), null);
+  assert.ok(button('Upload files'));
+  assert.ok(screen.getByLabelText('Choose files'));
+  assert.ok(screen.getByText('priya'));
+  click('Large icons');
+  assert.ok(screen.getByText('priya'));
+  click('Details');
   const link = screen.getByRole('link', { name: 'Download Invoice.txt' });
   assert.equal(link.getAttribute('download'), file.name);
   assert.equal(link.getAttribute('href'), '/api/documents/download?id=bill');
@@ -74,10 +77,34 @@ test('Viewers can browse all folders, find files by name, preview and download, 
   click('Close');
   click('Accounts');
   assert.ok(button('Open 2026'));
-  fireEvent.drop(button('Open 2026'), {
-    dataTransfer: { files: [new File(['ignored'], 'private.txt')] },
-  });
+  assert.ok(screen.getByText('Not recorded'));
+  click('New folder');
+  assert.ok(screen.getByLabelText('Folder name'));
+  click('Cancel');
   assert.deepEqual(urls, [list, '/api/documents/download?id=bill']);
+});
+
+test('a Viewer creates a subfolder and sees the creator after refresh', async (t) => {
+  const entries = [folder];
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === list) return library(entries);
+    assert.equal(path, '/api/documents/folder');
+    assert.deepEqual(JSON.parse(String(init.body)), { name: child.name, parentId: folder.id });
+    entries.push({ ...child, createdBy: 'ravi' });
+    return response({ id: child.id });
+  });
+  render(
+    <ViewerContext.Provider value>
+      <DocumentsScreen />
+    </ViewerContext.Provider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Accounts' }));
+  click('New folder');
+  fireEvent.change(screen.getByLabelText('Folder name'), { target: { value: child.name } });
+  click('Create folder');
+  await screen.findByText('ravi');
+  assert.ok(button('Open 2026'));
+  assert.equal(screen.queryByRole('button', { name: /^(Rename|Move|Delete|More actions)/ }), null);
 });
 
 test('More identifies the full name and opens the same owner actions without changing a file on dismissal', async (t) => {
@@ -112,6 +139,64 @@ test('More identifies the full name and opens the same owner actions without cha
   assert.ok(screen.getByRole('link', { name: 'Download ' + long.name }));
   assert.deepEqual(calls, [list]);
   click('Details');
+});
+
+test('Viewers sort the whole document library and keep column choices across layouts and visits', async (t) => {
+  window.localStorage.clear();
+  t.after(() => window.localStorage.clear());
+  const files = Array.from({ length: 62 }, (_, i) => ({
+    ...file,
+    id: 'doc-' + i,
+    name: 'Bill ' + (i + 1) + '.txt',
+    size: i + 1,
+    createdBy: i === 61 ? 'anita' : i === 60 ? 'zoya' : null,
+  }));
+  const calls = t.mock.method(globalThis, 'fetch', async () => library([...files, folder]));
+  const show = () =>
+    render(
+      <ViewerContext.Provider value>
+        <DocumentsScreen />
+      </ViewerContext.Provider>,
+    );
+  const first = show();
+  const rows = () =>
+    Array.from(
+      screen.getByRole('list', { name: 'Files and folders' }).querySelectorAll('.docs-filename'),
+      (el) => el.textContent,
+    );
+  const picker = () => within(screen.getByLabelText('Document columns'));
+  const sort = () => screen.getByLabelText<HTMLSelectElement>('Sort by');
+  await screen.findByText('Bill 1.txt');
+  assert.equal(rows().length, 60);
+  assert.equal(sort().selectedOptions[0].textContent, 'Newest');
+  fireEvent.click(screen.getByLabelText(/^Created by\. Sort ascending/));
+  assert.deepEqual(rows().slice(0, 4), ['Accounts', 'Bill 62.txt', 'Bill 61.txt', 'Bill 1.txt']);
+  fireEvent.click(screen.getByLabelText(/^Created by, sorted ascending/));
+  assert.deepEqual(rows().slice(0, 4), ['Accounts', 'Bill 61.txt', 'Bill 62.txt', 'Bill 1.txt']);
+  fireEvent.click(picker().getByLabelText('Date added'));
+  click('Large icons');
+  assert.equal(sort().selectedOptions[0].textContent, 'Created by Z–A');
+  assert.equal(screen.queryByText('5 Nov 2026'), null);
+  assert.equal(calls.mock.callCount(), 1);
+  first.unmount();
+  show();
+  await screen.findByText('Bill 61.txt');
+  assert.equal(sort().selectedOptions[0].textContent, 'Created by Z–A');
+  assert.equal(picker().getByLabelText<HTMLInputElement>('Date added').checked, false);
+  fireEvent.click(picker().getByLabelText('Created by'));
+  assert.equal(sort().selectedOptions[0].textContent, 'Name A–Z');
+  assert.equal(screen.queryByText('anita'), null);
+  assert.equal(sort().options.length, 6);
+  fireEvent.change(sort(), { target: { value: 'size' } });
+  assert.deepEqual(rows().slice(0, 3), ['Accounts', 'Bill 62.txt', 'Bill 61.txt']);
+  for (const label of ['Size', 'Type']) fireEvent.click(picker().getByLabelText(label));
+  assert.equal(sort().options.length, 2);
+  assert.ok(screen.getByLabelText('Download Bill 1.txt'));
+  click('Details');
+  fireEvent.click(picker().getByText('Reset'));
+  assert.equal(sort().options.length, 10);
+  assert.equal(sort().selectedOptions[0].textContent, 'Newest');
+  assert.equal(calls.mock.callCount(), 2);
 });
 
 test('layout choice persists, folders precede files, sorting and search work across both layouts', async (t) => {
@@ -228,7 +313,7 @@ test('rename preserves the file extension, failed operations stay visible and de
   ]);
 });
 
-test('multiple files upload in chunks to the open folder and the receipt reports both renames and failures', async (t) => {
+test('a Viewer uploads multiple files in chunks to the open folder and the receipt reports both renames and failures', async (t) => {
   const starts: unknown[] = [];
   const offsets: string[] = [];
   const size = DOCUMENT_CHUNK_SIZE + 8;
@@ -249,7 +334,11 @@ test('multiple files upload in chunks to the open folder and the receipt reports
     entries.push(saved);
     return response(saved);
   });
-  render(<DocumentsScreen />);
+  render(
+    <ViewerContext.Provider value>
+      <DocumentsScreen />
+    </ViewerContext.Provider>,
+  );
   fireEvent.click(await screen.findByRole('button', { name: 'Open Accounts' }));
   const files = [new File([new Uint8Array(size)], file.name), new File(['test'], 'extra.pdf')];
   fireEvent.change(screen.getByLabelText('Choose files'), { target: { files } });
@@ -286,7 +375,11 @@ test('failed library load retries and cancelling a drop stops the batch and rele
       });
     return response({ ok: true });
   });
-  render(<DocumentsScreen />);
+  render(
+    <ViewerContext.Provider value>
+      <DocumentsScreen />
+    </ViewerContext.Provider>,
+  );
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
   fireEvent.drop(await screen.findByText('No documents yet'), {
     dataTransfer: { files: [new File(['1'], 'A.txt'), new File(['2'], 'B.txt')] },

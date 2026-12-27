@@ -445,6 +445,77 @@ test('a replacement shares an order ID but reserves its own pack until its verif
   assert.equal((await s.available()).reservedUnits, 0);
 });
 
+test('a pending replacement cancellation survives restart until later verified on the same shipment', async (t) => {
+  const { s, sale, seller } = billedDelivery(t);
+  const replacement: FlipkartBillingOrder = {
+    ...sale,
+    orderItemId: 'retry',
+    stockShipmentId: 'child-box',
+    invoiceNumber: null,
+    postDispatchWithoutCourierReturn: undefined,
+    marketplaceStatus: 'READY_TO_DISPATCH',
+    stockReplacement: true,
+    stockReplacementVerified: true,
+    billingPreDispatchWithoutCourierReturn: true,
+  };
+  delete replacement.stockDispatchObserved;
+  s.orders.set(seller, [sale, replacement]);
+  await s.track();
+  assert.equal((await s.available()).reservedUnits, 1);
+  const cancelled: FlipkartBillingOrder = {
+    ...replacement,
+    marketplaceStatus: 'CANCELLED',
+    stockReplacementVerified: undefined,
+    billingPreDispatchWithoutCourierReturn: undefined,
+    statusVerifiedAt: new Date().toISOString(),
+  };
+  const pending: FlipkartBillingOrder = {
+    ...cancelled,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    stockReconciliationRequired: true,
+    stockReplacementCancellationPending: true,
+  };
+  s.orders.set(seller, [sale, pending]);
+  await s.scan();
+  await s.track();
+  s.restoreService();
+  const child = () =>
+    s.f.store
+      .readStockCoverage(s.companyId)!
+      .orders.find((row) => row.order.orderItemId === 'retry')!.order;
+  assert.equal(child().stockReplacementCancellationPending, true);
+  // A second outage leaves only the ordinary cancellation search available.
+  s.orders.set(seller, [
+    sale,
+    {
+      ...cancelled,
+      statusVerifiedAt: new Date().toISOString(),
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    },
+  ]);
+  await s.scan();
+  s.restoreService();
+  assert.equal(child().stockReplacementCancellationPending, true);
+  assert.equal(child().stockReconciliationRequired, true);
+  assert.equal(child().stockReplacementCancelled, undefined);
+  s.orders.set(seller, [
+    sale,
+    {
+      ...cancelled,
+      statusVerifiedAt: new Date().toISOString(),
+      stockDisposition: 'cancelled',
+      stockReplacementCancelled: true,
+      eligibilityUnverified: undefined,
+    },
+  ]);
+  assert.equal((await s.available()).reservedUnits, 0);
+  assert.equal(child().stockReplacementCancellationPending, undefined);
+  s.restoreService();
+  assert.equal((await s.available()).reservedUnits, 0);
+});
+
 test('an omitted replacement is observed by the stock scan and tracked review and needs a separate deduction', async (t) => {
   const { s, sale, seller, voucher } = billedDelivery(t);
   assert.equal((await s.available()).reservedUnits, 0);
@@ -4361,4 +4432,82 @@ test('a verified cancellation alone needs no mapping and remains in the journal 
   assert.equal(conflict.result.status, 'review');
   assert.match(conflict.result.reason, /does not reserve stock/);
   assert.equal((await s.available()).reservedUnits, 0);
+});
+
+test('an older active pair survives an offline bill check, repeat polls and restart without double counting', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-27T10:00:00Z') });
+  let visible = false;
+  const reader = new FlipkartBillingClient({
+    request: async (input, options) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/returns'))
+        return Response.json({ returnItems: [], hasMore: false });
+      if (url.pathname.endsWith('/shipments')) return Response.json({ shipments: [] });
+      const { filter } = JSON.parse(String(options?.body));
+      const found =
+        visible &&
+        !filter.orderDate &&
+        filter.type === 'preDispatch' &&
+        !filter.hold &&
+        filter.shipmentTypes[0] === 'NORMAL' &&
+        filter.serviceProfiles[0] === 'NON_FBF';
+      return Response.json({
+        hasMore: false,
+        shipments: found
+          ? [
+              {
+                shipmentId: 'new-box',
+                dispatchAfterDate: '2026-12-28T10:00:00Z',
+                locationId: 'warehouse-1',
+                shipmentType: 'NORMAL',
+                hold: false,
+                orderItems: [
+                  {
+                    ...older,
+                    status: 'APPROVED',
+                    serviceProfile: 'NON_FBF',
+                    is_replacement: true,
+                    courierReturn: false,
+                  },
+                ],
+              },
+            ]
+          : [],
+      });
+    },
+  });
+  const s = setup(t, [2], reader);
+  s.setStock(5);
+  const seller = 'seller-0';
+  const older = {
+    ...s.orders.get(seller)![0],
+    orderDate: '2026-12-04T06:17:00.000Z',
+    orderItemId: 'replacement',
+  };
+  s.confirm('2026-12-05');
+  assert.equal((await s.available()).available, 5);
+  const start = s.f.store.readBillingTrackingStart(s.companyId)!;
+  t.mock.timers.tick(60000);
+  visible = true;
+  s.source.unavailableLedger = seller;
+  s.source.stockRead = () => {
+    throw new ConnectorUnavailableError('offline');
+  };
+  const tracked = await s.track();
+  assert.ok(tracked.observed.has('replacement'));
+  assert.equal(tracked.check.replacementCheckIncomplete, true);
+  assert.equal(tracked.check.from, start);
+  assert.match((await s.scan()) ?? '', /returns and replacements/);
+  assert.equal(
+    s.f.store.readBillingOrders(s.companyId, seller, start, new Date().toISOString()).length,
+    1,
+  );
+  for (const missing of [false, true]) {
+    visible = !missing;
+    t.mock.timers.tick(60000);
+    const balance = await s.available();
+    assert.deepEqual([balance.reservedUnits, balance.available], [2, 3]);
+    s.restoreService();
+  }
+  assert.equal((await s.available()).available, 3);
 });

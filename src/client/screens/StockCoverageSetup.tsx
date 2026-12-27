@@ -353,8 +353,8 @@ export function StockCoverageSetup({
               )}
               {editing === 'stock' && status.from && fromDate > savedDate && (
                 <p role="status">
-                  Orders before {formatIndiaDay(fromDate)} will stop reserving stock. Check that
-                  those sales before this date are recorded in Tally before confirming.
+                  Check that sales before {formatIndiaDay(fromDate)} are recorded in Tally. Older
+                  active shipments can still reserve stock.
                 </p>
               )}
               {editing === 'stock' && (

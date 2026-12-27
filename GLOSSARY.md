@@ -20,8 +20,11 @@ The collection of uploaded files and folders shared across one **Stockbridge wor
 **Uploaded document**:
 An original file a shop adds to its **document library**. An uploaded copy of an **issued quotation** is independent of the record in Quotations.
 
+**Document creator**:
+The person who uploaded a file or created a folder in the **document library**. Renaming or moving it leaves its creator unchanged.
+
 **Viewer**:
-A staff member with read-only access to the saved information across their **Stockbridge workspace**.
+A staff member who can upload files, create folders and prepare and issue their own **quotations**. They have read-only access elsewhere in their **Stockbridge workspace**.
 
 **Designated Tally computer**:
 The computer a **Stockbridge customer** selects to supply Tally records to their hosted **Stockbridge workspace**. The customer can open the workspace on other devices while this computer remains the source for its connected companies.
@@ -62,6 +65,9 @@ _Avoid_: Tally listing
 
 **Quotation**:
 A seller's numbered offer of goods or services for a **Tally company**. It can be addressed to a named party or issued as a general quotation.
+
+**Quotation creator**:
+The person who started a **quotation**. When someone duplicates an **issued quotation**, they become the creator of the new draft. Editing or issuing a draft leaves its creator unchanged.
 
 **Quotation draft**:
 An editable **quotation** that the seller has yet to issue. Its company-specific number belongs to that draft even if the seller deletes it.
@@ -122,11 +128,26 @@ Goods sent back to the seller because delivery to the marketplace buyer was unsu
 **Customer return**:
 Goods sent back after the marketplace buyer received them and requested a return.
 
+**Open return**:
+A customer or courier return that Flipkart still reports as open. It may concern a sale from before the **order tracking start date**. It gives no assurance that the goods are back in the shop or fit for sale.
+
 **Cancelled return**:
 A withdrawn return request. The original sale remains in place and the seller expects no goods back from that request.
 
 **Replacement order item**:
 A separate commitment to supply goods in exchange for an original order item. It can reserve stock independently of the original sale without using another unit of the **sales allowance**.
+
+**Outstanding shipment**:
+A shipment awaiting seller acceptance, packing, dispatch or delivery. Its original order can predate the **order tracking start date**, including when a buyer is waiting for a replacement.
+
+**Fulfilment stage**:
+Where a Flipkart order item is in its journey from a hold or seller acceptance through packing, dispatch and delivery. A cancellation or return can end that journey.
+
+**Upcoming**:
+An approved shipment that Flipkart has scheduled for a later processing time. A hold takes priority. The seller still needs stock for the shipment.
+
+**Billing status**:
+The state of an order item's comparison with Tally sales bills. An item can already be billed while awaiting dispatch, or still need a bill check after delivery.
 
 **Physical receipt**:
 The seller's confirmation that an individual returned package has arrived and has been checked. The seller assesses whether the goods inside are fit to sell again.
@@ -202,4 +223,4 @@ A Tally stock item with no associated listing in the marketplace account current
 A seller’s marketplace listing whose stock source at a particular pickup location has yet to be linked to a Tally stock item. Several orders for that listing and location can wait for one stock mapping.
 
 **Order tracking start date**:
-The first Indian calendar day included when a **Tally company** checks orders by the date they were placed with its participating Flipkart sellers. A seller can save this date for bill matching alone or also confirm starting stock to establish that earlier relevant sales were recorded in Tally and identify which orders can reserve units.
+The first Indian calendar day included when a **Tally company** checks orders by the date they were placed with its participating Flipkart sellers. A seller can save this date for bill matching alone or also confirm starting stock to establish that earlier relevant sales were recorded in Tally and identify which orders can reserve units. An **outstanding shipment** can still commit stock when the original sale predates this day.

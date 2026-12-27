@@ -55,7 +55,7 @@ export function readPublicationStock(store: Store, intent: InventoryIntent): Lis
     intent.trial ||
     intent.calculatedReview ||
     intent.fallbackRetry !== undefined
-    ? store.read()
+    ? store.readStockWithoutActivity()
     : store.readMappedStock();
 }
 

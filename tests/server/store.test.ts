@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { queryFile, storageFixture as fixture } from '../support/server-fixture.js';
+import { marketplaceData } from '../support/marketplace-fixture.js';
 import type { StockSyncCoverage } from '../../src/shared/stock-coverage.js';
 import { readPublicationStock } from '../../src/server/inventory-publication.js';
 import { recordActivity } from '../../src/server/activity.js';
@@ -84,7 +85,62 @@ test('listing reads preserve every mapping and its source across companies witho
     fallbackRetry: 0,
   });
   assert.deepEqual(retry.items, full.items);
+  assert.equal('activity' in retry, false);
   assert.deepEqual(store.read().activity, full.activity);
+});
+
+test('marketplace status updates retain ordered history without loading inventory or other attempts', (t) => {
+  const f = fixture(t);
+  const store = f.open();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const cutoff = now - 90 * 86400_000;
+  const event = (id: string, at: string) => ({
+    id,
+    at,
+    level: 'info' as const,
+    operation: 'test',
+    message: id,
+  });
+  const retained = [
+    event('cutoff', new Date(cutoff).toISOString()),
+    event('offset', new Date(cutoff - 3600_000).toISOString().replace('Z', '-01:00')),
+  ];
+  const other = store.updateMarketplace((market, state) => {
+    const data = marketplaceData(state.accounts[0].id);
+    const second = { ...data.changes[0], id: 'other' };
+    data.changes.push(second);
+    Object.assign(market, data);
+    state.activity = [
+      event('old', new Date(cutoff - 1).toISOString()),
+      ...retained,
+      event('old-offset', new Date(cutoff).toISOString().replace('Z', '+01:00')),
+    ];
+    return second;
+  });
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const updated = store.updateMarketplaceStatus('change-1', (change, state) => {
+    change.state = 'sending';
+    recordActivity(state, 'marketplace-sending', 'Sending');
+    return true;
+  });
+  const queries = prepare.mock.calls.map(({ arguments: [sql] }) => sql).join('\n');
+  prepare.mock.restore();
+  assert.doesNotMatch(queries, /FROM (stock_items|marketplace_listings)\b/i);
+  assert.doesNotMatch(queries, /FROM (activity|marketplace_changes) ORDER BY/i);
+  assert.equal(updated.state, 'sending');
+  assert.throws(
+    () =>
+      store.updateMarketplaceStatus('change-1', (change) => {
+        change.id = other.id;
+        return true;
+      }),
+    /request ID cannot be changed/,
+  );
+  assert.deepEqual(store.readMarketplace().changes, [updated, other]);
+  const [newest, ...history] = store.read().activity;
+  assert.equal(newest.operation, 'marketplace-sending');
+  assert.deepEqual(history, retained);
 });
 
 test('restart retains the last Tally stock failure while requiring fresh verification for every company', (t) => {

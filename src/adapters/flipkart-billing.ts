@@ -2,8 +2,14 @@ import {
   billingFulfilments,
   type BillingFulfilment,
   type MarketplaceOrderLookup,
+  type OpenReturns,
 } from '../shared/billing-contracts.js';
-import { reconcileStockEvidence, type ExactStockLine } from './flipkart-stock-orders.js';
+import {
+  returnOrderItems,
+  readReturns,
+  reconcileStockEvidence,
+  type ExactStockLine,
+} from './flipkart-stock-orders.js';
 
 interface BillingShipmentEvidence {
   invoiceNumber: string | null;
@@ -12,6 +18,7 @@ interface BillingShipmentEvidence {
   quantity: number;
   marketplaceStatus?: string;
   marketplaceHold?: boolean;
+  dispatchAfterDate?: string;
   /** Local time when Flipkart supplied this order-item status. */
   statusVerifiedAt?: string;
   eligibilityUnverified?: true;
@@ -43,6 +50,8 @@ interface BillingShipmentEvidence {
   stockCancelledReturn?: true;
   /** Exact shipment details verified cancellation of a replacement before pickup. */
   stockReplacementCancelled?: true;
+  /** Clean pre-pickup evidence retained while a cancellation awaits the return history. */
+  stockReplacementCancellationPending?: true;
   /** Exact shipment and reverse shipment evidence agree on this return. */
   stockConfirmedReturn?: true;
 }
@@ -59,6 +68,8 @@ export interface FlipkartBillingOrder extends BillingShipmentEvidence {
   sku: string;
   locationId: string;
   orderDate: string;
+  /** An active shipment first tracked outside the normal placement window. */
+  outstandingFrom?: string;
   /** Exact shipment on an individual stock search observation. */
   stockShipmentId?: string;
   /** Seller fulfilment confirmed by the supplemental exact shipment lookup. */
@@ -112,6 +123,7 @@ export function shipmentEvidence(
     'invoiceLookup',
     'marketplaceStatus',
     'marketplaceHold',
+    'dispatchAfterDate',
     'statusVerifiedAt',
     'eligibilityUnverified',
     'preDispatchWithoutCourierReturn',
@@ -128,6 +140,7 @@ export function shipmentEvidence(
     'stockReplacementVerified',
     'stockCancelledReturn',
     'stockReplacementCancelled',
+    'stockReplacementCancellationPending',
     'stockConfirmedReturn',
   ] as const) {
     if (order[key] !== undefined) Object.assign(part, { [key]: order[key] });
@@ -177,6 +190,7 @@ export function summarizeShipments(
     locationId,
     orderDate,
     quantity,
+    ...(identity.outstandingFrom && { outstandingFrom: identity.outstandingFrom }),
     shipments,
     invoiceNumber: sameInvoice ? first.invoiceNumber : null,
     ...(unavailable.length && {
@@ -294,13 +308,25 @@ interface ShipmentFilter {
   cancellationType?: 'buyerCancellation' | 'sellerCancellation' | 'marketplaceCancellation';
 }
 
+type HistoryFilter = Omit<ShipmentFilter, 'shipmentTypes' | 'serviceProfiles'>;
+
+interface ShipmentPage {
+  shipments: unknown[];
+  hasMore: boolean;
+  nextPageUrl: unknown;
+  observedAt: string;
+}
+
 function verifyToken(token: string): void {
   if (typeof token !== 'string' || !/^[\x21-\x7e]{1,16384}$/u.test(token))
     throw new FlipkartBillingError('Verify the selected Flipkart account before reading orders.');
 }
 
-function incomplete(): never {
-  throw new FlipkartBillingError(
+class InvalidShipmentEvidence extends FlipkartBillingError {}
+class ConflictingShipment extends InvalidShipmentEvidence {}
+function incomplete(conflicting = false): never {
+  const Problem = conflicting ? ConflictingShipment : InvalidShipmentEvidence;
+  throw new Problem(
     'Flipkart returned incomplete or inconsistent order evidence. Refresh the review.',
   );
 }
@@ -412,12 +438,13 @@ function scopedItems(
     const id = identifier(item.orderItemId);
     const previous = scope.identities.get(id);
     if (!membership) {
-      if (foreign || previous?.foreign || (type && !requestedTypes.includes(type))) incomplete();
+      if (foreign || previous?.foreign || (type && !requestedTypes.includes(type)))
+        incomplete(true);
       scope.unclassified.add(id);
       return true;
     }
     // A row retained with unknown membership cannot also be confirmed outside this programme.
-    if (foreign && scope.unclassified.has(id)) incomplete();
+    if (foreign && scope.unclassified.has(id)) incomplete(true);
     const identity = JSON.stringify([
       membership,
       type,
@@ -426,7 +453,7 @@ function scopedItems(
       identifier(item.sku),
       sellerTimestamp(item.orderDate),
     ]);
-    if (previous && previous.identity !== identity) incomplete();
+    if (previous && previous.identity !== identity) incomplete(true);
     const entry = previous ?? {
       identity,
       foreign: !!foreign,
@@ -435,7 +462,7 @@ function scopedItems(
     const shipmentId = identifier(shipment.shipmentId);
     const quantity = orderQuantity(item.quantity);
     if (entry.quantities.has(shipmentId) && entry.quantities.get(shipmentId) !== quantity)
-      incomplete();
+      incomplete(true);
     entry.quantities.set(shipmentId, quantity);
     scope.identities.set(id, entry);
     return !foreign;
@@ -449,6 +476,17 @@ function sellerTimestamp(value: unknown): number {
   const date = Date.parse(localTime ? time + '+05:30' : time);
   if (!Number.isFinite(date)) incomplete();
   return date;
+}
+
+// An optional processing time is display evidence only. It never changes eligibility.
+function processingTime(shipment: Record<string, unknown>) {
+  const value = shipment.dispatchAfterDate;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u.test(value)) return {};
+  try {
+    return { dispatchAfterDate: new Date(sellerTimestamp(value)).toISOString() };
+  } catch {
+    return {};
+  }
 }
 
 function hasReturnAddOn(item: Record<string, unknown>): boolean | undefined {
@@ -664,6 +702,7 @@ function collectShipment(
       locationId,
       quantity,
       orderDate: new Date(date).toISOString(),
+      ...processingTime(shipment),
       ...(status && { marketplaceStatus: status, statusVerifiedAt: observedAt }),
       ...(typeof shipment.hold === 'boolean' && { marketplaceHold: shipment.hold }),
       ...(preDispatchWithoutCourierReturn && { preDispatchWithoutCourierReturn: true }),
@@ -707,6 +746,14 @@ function rememberLine(
   includeExceptions: boolean,
   previous = lines.get(shipmentLineKey(line.shipmentId, line.order.orderItemId)),
 ): void {
+  // A paired search can echo the same shipment. Apply lifecycle checks in
+  // observation order even when the SELF page arrived before NORMAL.
+  if (
+    previous?.order.statusVerifiedAt &&
+    line.order.statusVerifiedAt &&
+    previous.order.statusVerifiedAt > line.order.statusVerifiedAt
+  )
+    [line, previous] = [previous, line];
   const { order, shipmentId } = line;
   if (
     previous &&
@@ -718,7 +765,7 @@ function rememberLine(
       previous.order.locationId !== order.locationId ||
       previous.order.orderDate !== order.orderDate)
   )
-    incomplete();
+    incomplete(true);
   if (
     preDispatch.includes(order.marketplaceStatus ?? '') &&
     (previous?.dispatchObserved || previous?.order.stockDisposition === 'cancelled')
@@ -784,6 +831,7 @@ function rememberLine(
   if (!order.marketplaceStatus && previous?.order.marketplaceStatus) {
     order.marketplaceStatus = previous.order.marketplaceStatus;
     order.statusVerifiedAt = previous.order.statusVerifiedAt;
+    order.dispatchAfterDate = previous.order.dispatchAfterDate;
   }
   line.invoiceEligible =
     (order.stockReturnVerified ||
@@ -900,6 +948,47 @@ export class FlipkartBillingClient {
     return orders;
   }
 
+  async readOpenReturns(token: string): Promise<OpenReturns> {
+    verifyToken(token);
+    const now = (this.options.now ?? Date.now)();
+    const day = 86_400_000;
+    const indiaOffset = 330 * 60_000;
+    const start = (Math.floor((now + indiaOffset) / day) - 89) * day - indiaOffset;
+    const checkedAt = new Date(now).toISOString();
+    const items: OpenReturns['items'] = [];
+    // Use the reverse shipment's creation date, independent of bill tracking.
+    const returns = await readReturns(
+      async (url) => (await this.observedRequest(token, url)).data,
+      new Date(start).toISOString(),
+      checkedAt,
+    );
+    for (const group of returns.values())
+      for (const row of group) {
+        if (row.status === 'completed' || row.status === 'cancelled') continue;
+        if (
+          row.status !== 'created' ||
+          (row.type !== 'customer_return' && row.type !== 'courier_return')
+        )
+          incomplete();
+        const created = sellerTimestamp(row.createdDate);
+        if (created < start || created > now) continue;
+        items.push({
+          returnId: identifier(row.returnId),
+          orderItemId: identifier(row.orderItemId),
+          orderId: identifier(row.orderId),
+          quantity: orderQuantity(row.quantity),
+          type: row.type,
+          createdDate: new Date(created).toISOString(),
+          orderDate: new Date(sellerTimestamp(row.orderDate)).toISOString(),
+          shipmentStatus: identifier(row.shipmentStatus),
+        });
+      }
+    items.sort(
+      (a, b) => b.createdDate.localeCompare(a.createdDate) || a.returnId.localeCompare(b.returnId),
+    );
+    return { checkedAt, items };
+  }
+
   async readExactOrder(token: string, orderId: string): Promise<MarketplaceOrderLookup> {
     verifyToken(token);
     if (typeof orderId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(orderId))
@@ -929,6 +1018,7 @@ export class FlipkartBillingClient {
           quantity: orderQuantity(item.quantity),
           locationId: shipment.locationId == null ? null : identifier(shipment.locationId),
           marketplaceStatus: item.status == null ? null : identifier(item.status),
+          ...processingTime(shipment),
           ...(typeof shipment.hold === 'boolean' && { marketplaceHold: shipment.hold }),
           ...(fulfilment && { fulfilment }),
         };
@@ -1044,6 +1134,8 @@ export class FlipkartBillingClient {
     to: string,
     includeInvoices = false,
     optionalInvoices = false,
+    follow?: FlipkartBillingOrder[],
+    onIncomplete?: () => void,
   ): Promise<FlipkartBillingOrder[]> {
     return this.readHistory(
       token,
@@ -1053,6 +1145,8 @@ export class FlipkartBillingClient {
       includeInvoices,
       'stock',
       optionalInvoices,
+      follow,
+      onIncomplete,
     );
   }
 
@@ -1063,6 +1157,7 @@ export class FlipkartBillingClient {
     previous: FlipkartBillingOrder[],
     includeInvoices = false,
     coverage?: { from: string; to: string },
+    onIncomplete?: () => void,
   ): Promise<FlipkartBillingOrder[]> {
     verifyToken(token);
     const reconciled = await reconcileStockEvidence(
@@ -1072,6 +1167,7 @@ export class FlipkartBillingClient {
       async (url) => (await this.observedRequest(token, url)).data,
       (ids) => this.exactStockLines(token, ids),
       coverage,
+      onIncomplete,
     );
     if (!includeInvoices || reconciled === orders) return reconciled;
     const unchanged = new Set(orders);
@@ -1153,6 +1249,7 @@ export class FlipkartBillingClient {
             invoiceNumber: null,
             marketplaceStatus: status,
             marketplaceHold: shipment.hold,
+            ...processingTime(shipment),
             statusVerifiedAt: observedAt,
             ...(replacement && { stockReplacement: true }),
           },
@@ -1172,6 +1269,8 @@ export class FlipkartBillingClient {
     to: string,
     fulfilment: BillingFulfilment,
     includeInvoices = false,
+    follow?: FlipkartBillingOrder[],
+    onIncomplete?: () => void,
   ): Promise<FlipkartBillingOrder[]> {
     return this.readHistory(
       token,
@@ -1180,6 +1279,9 @@ export class FlipkartBillingClient {
       billingScopes[fulfilment],
       includeInvoices,
       'billingHistory',
+      true,
+      follow,
+      onIncomplete,
     );
   }
 
@@ -1191,6 +1293,8 @@ export class FlipkartBillingClient {
     includeInvoices: boolean,
     mode: 'stock' | 'billingHistory',
     optionalInvoices = mode === 'billingHistory',
+    follow?: FlipkartBillingOrder[],
+    onIncomplete?: () => void,
   ): Promise<FlipkartBillingOrder[]> {
     verifyToken(token);
     const earliest = Date.parse(from);
@@ -1199,43 +1303,278 @@ export class FlipkartBillingClient {
       throw new FlipkartBillingError('Choose a valid Flipkart order history period.');
     const lines = new Map<string, ShipmentLine>();
     const searchScope: SearchScope = { ...scope, identities: new Map(), unclassified: new Set() };
+    const filters: HistoryFilter[] = [
+      { type: 'preDispatch', states: preDispatch, hold: true },
+      { type: 'preDispatch', states: preDispatch, hold: false },
+      ...postDispatchSearchStates.map((state) => ({
+        type: 'postDispatch' as const,
+        states: [state],
+      })),
+    ];
+    for (const cancellationType of [
+      'buyerCancellation',
+      'sellerCancellation',
+      'marketplaceCancellation',
+    ] as const)
+      filters.push({ type: 'cancelled', states: ['CANCELLED'], cancellationType });
+
     // Adjacent windows overlap at the exact cutoff. Exact order-item IDs remove duplicates.
     let start = earliest;
     for (;;) {
       const end = Math.min(latest, start + maximumWindow);
-      for (const shipmentType of scope.shipmentTypes) {
-        const shipmentTypes = [shipmentType];
-        const serviceProfiles: [ServiceProfile] = [scope.serviceProfile];
-        const filters: ShipmentFilter[] = [
-          { type: 'preDispatch', states: preDispatch, shipmentTypes, serviceProfiles, hold: true },
-          { type: 'preDispatch', states: preDispatch, shipmentTypes, serviceProfiles, hold: false },
-          ...postDispatchSearchStates.map((state) => ({
-            type: 'postDispatch' as const,
-            states: [state],
-            shipmentTypes,
-            serviceProfiles,
-          })),
-        ];
-        for (const cancellationType of [
-          'buyerCancellation',
-          'sellerCancellation',
-          'marketplaceCancellation',
-        ] as const)
-          filters.push({
-            type: 'cancelled',
-            states: ['CANCELLED'],
-            shipmentTypes,
-            serviceProfiles,
-            cancellationType,
-          });
-        for (const filter of filters)
-          await this.readHistoryWindow(token, filter, start, end, lines, mode, searchScope);
-      }
+      const searches = this.historySearches(token, scope, filters, mode, start, end);
+      for await (const { filter, firstPage } of searches)
+        await this.readHistoryWindow(
+          token,
+          filter,
+          start,
+          end,
+          lines,
+          mode,
+          searchScope,
+          firstPage,
+        );
       if (end === latest) break;
       start = end;
     }
+    if (follow)
+      await this.readOutstanding(token, from, to, searchScope, lines, mode, follow, onIncomplete);
     if (includeInvoices) await this.addInvoiceNumbers(token, lines, optionalInvoices);
-    return this.finishOrders(token, lines);
+    const orders = await this.finishOrders(token, lines);
+    for (const order of orders) {
+      if (Date.parse(order.orderDate) < earliest) order.outstandingFrom = from;
+    }
+    return orders;
+  }
+
+  /** Forward work is independent of the date on the buyer's original sale.
+   * Keep the dated history intact. Never use an undated completed-order search. */
+  private async readOutstanding(
+    token: string,
+    from: string,
+    to: string,
+    scope: SearchScope,
+    lines: Map<string, ShipmentLine>,
+    mode: 'stock' | 'billingHistory',
+    follow: FlipkartBillingOrder[],
+    onIncomplete?: () => void,
+  ) {
+    const cutoff = Date.parse(to);
+    const pending = new Map<string, ShipmentLine>();
+    const excluded = new Set<string>();
+    const active = (status: unknown) =>
+      typeof status === 'string' &&
+      (preDispatch.includes(status) || status === 'PICKUP_COMPLETE' || status === 'SHIPPED');
+    const filters: HistoryFilter[] = [
+      { type: 'preDispatch', states: preDispatch, hold: false },
+      { type: 'preDispatch', states: preDispatch, hold: true },
+      { type: 'postDispatch', states: ['PICKUP_COMPLETE'] },
+      { type: 'postDispatch', states: ['SHIPPED'] },
+    ];
+    // Keep the dated reads and other queues if an extra search is unavailable.
+    // Identity conflicts still invalidate a scan.
+    const searches = this.historySearches(
+      token,
+      scope,
+      filters,
+      mode,
+      undefined,
+      cutoff,
+      onIncomplete,
+    );
+    for await (const { filter, firstPage } of searches) {
+      try {
+        const shipments = this.search(token, filter, undefined, cutoff, scope, firstPage);
+        for await (const evidence of shipments) {
+          collectShipment(evidence, -Infinity, cutoff, pending, excluded, filter, mode);
+        }
+      } catch (error) {
+        if (!(error instanceof FlipkartBillingError) || error instanceof ConflictingShipment)
+          throw error;
+        onIncomplete?.();
+      }
+    }
+
+    const retained = new Set(follow.map((o) => o.orderItemId));
+    const start = Date.parse(from);
+    const targets = new Set(follow.map((o) => o.orderId));
+    for (const line of pending.values()) {
+      if (!active(line.order.marketplaceStatus)) continue;
+      retained.add(line.order.orderItemId);
+      if (Date.parse(line.order.orderDate) < start) targets.add(line.order.orderId);
+    }
+    for (const line of pending.values()) {
+      if (retained.has(line.order.orderItemId)) rememberLine(lines, line, true);
+    }
+
+    // A replacement can be absent even from an undated shipment search.
+    // Both customer and courier returns can lead to another forward shipment.
+    // They supply identities, never quantities or release evidence.
+    let returnedItems = new Map<string, Set<string>>();
+    if (
+      scope.serviceProfile === 'NON_FBF' &&
+      scope.shipmentTypes.some((t) => t === 'NORMAL' || t === 'SELF')
+    ) {
+      returnedItems = await returnOrderItems(
+        async (url) => (await this.observedRequest(token, url, url)).data,
+        from,
+        to,
+        onIncomplete,
+      );
+      for (const id of returnedItems.keys()) targets.add(id);
+    }
+    const ids = [...targets].filter((id) => /^[A-Za-z0-9_-]{1,128}$/u.test(id));
+    if (ids.length !== targets.size) onIncomplete?.();
+    for (let i = 0; i < ids.length; i += 25) {
+      const batch = ids.slice(i, i + 25);
+      const url = new URL('https://api.flipkart.net/sellers/v3/shipments');
+      url.searchParams.set('orderIds', batch.join(','));
+      const observation = await this.observedRequest(token, url.href, url.href).catch(
+        () => undefined,
+      );
+      if (!observation) {
+        onIncomplete?.();
+        continue;
+      }
+      if (
+        !observation.data ||
+        typeof observation.data !== 'object' ||
+        Array.isArray(observation.data)
+      ) {
+        onIncomplete?.();
+        continue;
+      }
+      const result = record(observation.data);
+      if (
+        !Array.isArray(result.shipments) ||
+        result.hasMore ||
+        result.nextPageUrl ||
+        result.shipments.length > 100
+      ) {
+        onIncomplete?.();
+        continue;
+      }
+      const missing = new Set(batch);
+      const candidates = new Map<string, ShipmentLine>();
+      for (const value of result.shipments) {
+        try {
+          const shipment = record(value);
+          const shipmentType = identifier(shipment.shipmentType);
+          // A response can contain a sibling from another programme. Check each
+          // expected return item before filtering the shipment to this programme.
+          if (Array.isArray(shipment.orderItems))
+            for (const raw of shipment.orderItems) {
+              const item = record(raw);
+              const orderId = identifier(item.orderId);
+              if (!batch.includes(orderId)) incomplete();
+              if (!fulfilmentFor(item.serviceProfile, shipmentType)) continue;
+              const expected = returnedItems.get(orderId);
+              expected?.delete(identifier(item.orderItemId));
+              if (!expected?.size) missing.delete(orderId);
+            }
+          if (!scope.shipmentTypes.includes(shipmentType)) continue;
+          for (const item of scopedItems(shipment, scope, [shipmentType])) {
+            const id = identifier(item.orderItemId);
+            if (!batch.includes(identifier(item.orderId))) incomplete();
+            const status = identifier(item.status);
+            // Keep every part until the whole family is known. An active sibling
+            // can be missing from search even when it is an original shipment.
+            if (!fulfilmentFor(item.serviceProfile, shipmentType)) {
+              onIncomplete?.();
+              continue;
+            }
+            const filter: ShipmentFilter = {
+              type: preDispatch.includes(status)
+                ? 'preDispatch'
+                : status === 'CANCELLED'
+                  ? 'cancelled'
+                  : 'postDispatch',
+              states: [status],
+              serviceProfiles: [scope.serviceProfile],
+              shipmentTypes: [shipmentType],
+            };
+            collectShipment(
+              { shipment: { ...shipment, orderItems: [item] }, observedAt: observation.observedAt },
+              -Infinity,
+              cutoff,
+              candidates,
+              excluded,
+              filter,
+              mode,
+            );
+            if (active(status) || sellerTimestamp(item.orderDate) >= start) retained.add(id);
+          }
+        } catch (error) {
+          if (!(error instanceof InvalidShipmentEvidence) || error instanceof ConflictingShipment)
+            throw error;
+          onIncomplete?.();
+        }
+      }
+      if (missing.size) onIncomplete?.();
+      for (const line of candidates.values()) {
+        if (retained.has(line.order.orderItemId)) rememberLine(lines, line, true);
+      }
+    }
+    // A different item on the same buyer order cannot confirm a carried
+    // commitment. Verify every previously known part against this scan.
+    for (const order of follow) {
+      const parts = order.shipments?.map((part) => part.shipmentId) ?? [order.stockShipmentId];
+      if (
+        parts.some(
+          (id) =>
+            !id ||
+            lines.get(shipmentLineKey(id, order.orderItemId))?.order.orderId !== order.orderId,
+        )
+      ) {
+        onIncomplete?.();
+        break;
+      }
+    }
+  }
+
+  private async *historySearches(
+    token: string,
+    scope: ShipmentScope,
+    filters: HistoryFilter[],
+    mode: 'stock' | 'billingHistory',
+    earliest: number | undefined,
+    latest: number,
+    onIncomplete?: () => void,
+  ) {
+    const forType = (filter: HistoryFilter, type: string): ShipmentFilter => ({
+      ...filter,
+      shipmentTypes: [type],
+      serviceProfiles: [scope.serviceProfile],
+    });
+    if (mode === 'billingHistory') {
+      for (const type of scope.shipmentTypes)
+        for (const filter of filters) yield { filter: forType(filter, type), firstPage: undefined };
+      return;
+    }
+
+    // Only the two seller queues overlap. Finish both requests before failing or
+    // checking identities, then consume all pages in NORMAL, SELF order per state.
+    for (const criteria of filters) {
+      const pair = await Promise.allSettled(
+        scope.shipmentTypes.map(async (type) => {
+          const filter = forType(criteria, type);
+          const firstPage = await this.searchPage(token, filter, earliest, latest);
+          return { filter, firstPage };
+        }),
+      );
+      // A primary failure must stop the pair before either queue paginates.
+      for (const result of pair) {
+        if (result.status !== 'rejected') continue;
+        if (
+          earliest !== undefined ||
+          !(result.reason instanceof FlipkartBillingError) ||
+          result.reason instanceof ConflictingShipment
+        )
+          throw result.reason;
+        onIncomplete?.();
+      }
+      for (const result of pair) if (result.status === 'fulfilled') yield result.value;
+    }
   }
 
   private async readHistoryWindow(
@@ -1246,11 +1585,12 @@ export class FlipkartBillingClient {
     collected: Map<string, ShipmentLine>,
     mode: 'stock' | 'billingHistory',
     scope: SearchScope,
+    firstPage?: ShipmentPage,
   ): Promise<void> {
     const lines = new Map<string, ShipmentLine>();
     const excluded = new Set<string>();
     try {
-      for await (const evidence of this.search(token, filter, earliest, latest, scope))
+      for await (const evidence of this.search(token, filter, earliest, latest, scope, firstPage))
         collectShipment(evidence, earliest, latest, lines, excluded, filter, mode);
     } catch (error) {
       if (!(error instanceof ShipmentSearchLimit)) throw error;
@@ -1286,46 +1626,58 @@ export class FlipkartBillingClient {
     for (const line of lines.values()) rememberLine(collected, line, true);
   }
 
+  private async searchPage(
+    token: string,
+    filter: ShipmentFilter,
+    earliest: number | undefined,
+    latest: number,
+    url = searchUrl,
+  ): Promise<ShipmentPage> {
+    const orderDate =
+      earliest === undefined
+        ? undefined
+        : { from: new Date(earliest).toISOString(), to: new Date(latest).toISOString() };
+    const body =
+      url === searchUrl
+        ? { filter: { ...filter, orderDate }, pagination: { pageSize: 20 } }
+        : undefined;
+    // A stock read validates NORMAL and SELF together, while billing validates each
+    // programme independently. Share the original response and its observation time.
+    const sharePage =
+      this.sharedReads?.token === token &&
+      filter.serviceProfiles[0] === 'NON_FBF' &&
+      ['NORMAL', 'SELF'].includes(filter.shipmentTypes[0]);
+    const key = sharePage ? JSON.stringify([filter, orderDate, url]) : undefined;
+    const { data, observedAt } = await this.observedRequest(token, url, key, body);
+    const page = record(data);
+    if (
+      typeof page.hasMore !== 'boolean' ||
+      !Array.isArray(page.shipments) ||
+      page.shipments.length > 20 ||
+      (page.hasMore && !page.shipments.length)
+    )
+      incomplete();
+    return {
+      shipments: page.shipments,
+      hasMore: page.hasMore,
+      nextPageUrl: page.nextPageUrl,
+      observedAt,
+    };
+  }
+
   private async *search(
     token: string,
     filter: ShipmentFilter,
-    earliest: number,
+    earliest: number | undefined,
     latest: number,
     scope: SearchScope,
+    firstPage?: ShipmentPage,
   ): AsyncGenerator<ShipmentEvidence> {
-    const orderDate = {
-      from: new Date(earliest).toISOString(),
-      to: new Date(latest).toISOString(),
-    };
-    let url = searchUrl;
+    let page = firstPage ?? (await this.searchPage(token, filter, earliest, latest));
     let pageCount = 0;
     let shipmentCount = 0;
     const seen = new Set<string>();
     for (;;) {
-      const body =
-        pageCount === 0
-          ? {
-              filter: { ...filter, orderDate },
-              pagination: { pageSize: 20 },
-            }
-          : undefined;
-      // A stock read validates NORMAL and SELF together, while billing validates each
-      // programme independently. Share the original response and its observation time.
-      const sharePage =
-        this.sharedReads?.token === token &&
-        filter.serviceProfiles[0] === 'NON_FBF' &&
-        ['NORMAL', 'SELF'].includes(filter.shipmentTypes[0]);
-      const key = sharePage ? JSON.stringify([filter, orderDate, url]) : undefined;
-      const { data, observedAt } = await this.observedRequest(token, url, key, body);
-      const page = record(data);
-      if (
-        !page ||
-        typeof page.hasMore !== 'boolean' ||
-        !Array.isArray(page.shipments) ||
-        page.shipments.length > 20 ||
-        (page.hasMore && !page.shipments.length)
-      )
-        incomplete();
       shipmentCount += page.shipments.length;
       pageCount++;
       for (const value of page.shipments) {
@@ -1337,13 +1689,14 @@ export class FlipkartBillingClient {
           shipment.locationId == null
             ? await this.withDispatchLocation(token, matched, filter)
             : { shipment: matched };
-        yield { ...evidence, observedAt };
+        yield { ...evidence, observedAt: page.observedAt };
       }
       if (shipmentCount >= 5000 || pageCount > 250)
         throw new ShipmentSearchLimit(
           'This Flipkart search reached its result limit. Choose a shorter review period.',
         );
       if (!page.hasMore) break;
+      let url: string;
       try {
         url = nextPage(page.nextPageUrl);
       } catch {
@@ -1351,6 +1704,7 @@ export class FlipkartBillingClient {
       }
       if (seen.has(url)) incomplete();
       seen.add(url);
+      page = await this.searchPage(token, filter, earliest, latest, url);
     }
   }
 

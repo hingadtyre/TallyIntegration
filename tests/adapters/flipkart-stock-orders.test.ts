@@ -475,7 +475,143 @@ test('an exact replacement with an unproven cancellation supersedes a search can
     assert.equal(child.billingPreDispatchWithoutCourierReturn, undefined);
     assert.equal(child.stockDisposition, 'uncertain');
     assert.equal(child.stockReconciliationRequired, true);
+    assert.equal(child.stockReplacementCancellationPending, true);
+    for (const moved of [false, true]) {
+      const retry = fixture(
+        [exact(original, 'DELIVERED'), exact(held, 'CANCELLED', true)],
+        page(cancelled),
+      );
+      const [, saved] = await retry.client.reconcileStockOrders(
+        token,
+        [delivered],
+        [moved ? { ...child, stockDispatchObserved: true } : child],
+      );
+      assert.equal(!!saved.stockReplacementCancelled, !moved);
+      assert.equal(saved.stockReplacementCancellationPending, undefined);
+    }
   }
+});
+
+test('open returns use 90 India dates across both sources and do not expose private fields', async () => {
+  const customer = {
+    ...returning,
+    type: 'customer_return',
+    returnId: 'customer',
+    createdDate: '2026-12-24T12:30:00',
+  };
+  const courier = {
+    ...returning,
+    createdDate: '2026-09-26T18:30:00Z',
+    orderDate: '2026-08-01T00:00:00Z',
+  };
+  const s = fixture(
+    [],
+    page(customer, cancelled),
+    page(
+      { ...courier, returnId: 'courier' },
+      { ...courier, returnId: 'done', status: 'completed' },
+    ),
+  );
+  const result = await s.client.readOpenReturns(token);
+  assert.deepEqual(
+    result.items.map((item) => item.returnId),
+    ['customer', 'courier'],
+  );
+  assert.equal(result.items[0].createdDate, '2026-12-24T07:00:00.000Z');
+  assert.equal(s.calls.length, 2);
+  assert.ok(
+    s.calls.every((url) => url.searchParams.get('createdAfter') === '2026-09-26T18:30:00.000Z'),
+  );
+  assert.doesNotMatch(JSON.stringify(result), /comments|private details/);
+  await assert.rejects(
+    fixture([], page(customer), new Response(null, { status: 503 })).client.readOpenReturns(token),
+  );
+  await assert.rejects(fixture([], page(customer, customer)).client.readOpenReturns(token));
+});
+
+test('opaque return pages are recovered using complete shorter windows and matching overlap', async () => {
+  const edge = { ...returning, createdDate: '2026-11-10T03:30:00Z' };
+  const newest = { ...edge, returnId: 'omitted', createdDate: '2026-12-24T12:30:00Z' };
+  let conflict = false;
+  const client = new FlipkartBillingClient({
+    now: () => Date.parse(now),
+    request: async (input) => {
+      const url = new URL(String(input));
+      assert.equal(url.pathname, '/sellers/v2/returns');
+      if (url.searchParams.get('source') === 'customer_return') return Response.json(empty);
+      const start = Date.parse(url.searchParams.get('createdAfter')!);
+      const end = Date.parse(url.searchParams.get('createdBefore')!);
+      if (end - start > 50 * 86_400_000)
+        return Response.json({ ...page(edge), hasMore: true, nextUrl: '/returns/search/opaque' });
+      return Response.json(
+        end === Date.parse(now)
+          ? page({ ...edge, quantity: conflict ? 2 : 1 }, newest)
+          : page(edge),
+      );
+    },
+  });
+  assert.deepEqual(
+    (await client.readOpenReturns(token)).items.map((o) => o.returnId),
+    ['omitted', 'reverse'],
+  );
+  conflict = true;
+  await assert.rejects(client.readOpenReturns(token));
+});
+
+test('a fresh import finds completed siblings through either return feed and keeps older completed sales outside tracking', async () => {
+  const from = '2026-12-05T00:00:00Z';
+  const older = {
+    ...original,
+    orderDate: '2026-12-04T12:00:00Z',
+    orderItemId: 'earlier',
+    stockShipmentId: 'earlier-box',
+  };
+  const second = {
+    ...original,
+    orderId: 'courier-order',
+    orderItemId: 'courier-item',
+    stockShipmentId: 'courier-box',
+  };
+  const client = new FlipkartBillingClient({
+    request: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/filter')) return Response.json({ shipments: [], hasMore: false });
+      if (url.pathname.endsWith('/returns'))
+        return Response.json(
+          url.searchParams.get('source') === 'customer_return'
+            ? page({ ...returning, type: 'customer_return' })
+            : page({
+                ...returning,
+                orderId: second.orderId,
+                orderItemId: second.orderItemId,
+                returnId: 'courier',
+              }),
+        );
+      assert.deepEqual(url.searchParams.get('orderIds')?.split(',').sort(), [
+        'courier-order',
+        'order',
+      ]);
+      return Response.json({
+        shipments: [
+          exact(original, 'RETURN_REQUESTED'),
+          exact(held, 'CANCELLED', true),
+          exact(older, 'DELIVERED'),
+          exact(second, 'RETURN_REQUESTED'),
+        ],
+      });
+    },
+  });
+  let partial = false;
+  const stock = await client.readStockOrders(token, from, now, false, false, [], () => {
+    partial = true;
+  });
+  const billing = await client.readFulfilmentOrders(token, from, now, 'standard', false, [], () => {
+    partial = true;
+  });
+  assert.equal(partial, false);
+  for (const rows of [stock, billing])
+    assert.deepEqual(rows.map((o) => o.orderItemId).sort(), ['courier-item', 'item', 'other']);
+  assert.equal(stock.find((o) => o.orderItemId === 'other')?.stockDisposition, 'uncertain');
 });
 
 test('exact lookups route each seller shipment to its own fulfilment and exclude out-of-window siblings before billing', async () => {
@@ -519,4 +655,259 @@ test('exact lookups route each seller shipment to its own fulfilment and exclude
     ['standard', 'selfShip'],
   );
   assert.equal(s.calls.filter((url) => url.pathname.endsWith('/invoices')).length, 1);
+});
+
+test('a customer return finds an older replacement missing from both searches without reopening the old sale', async () => {
+  const from = '2026-12-10T00:00:00.000Z';
+  let status = 'APPROVED';
+  let reportReturn = true;
+  const client = new FlipkartBillingClient({
+    now: () => Date.parse(now),
+    request: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/filter')) return Response.json({ shipments: [], hasMore: false });
+      if (url.pathname.endsWith('/returns'))
+        return Response.json(
+          reportReturn && url.searchParams.get('source') === 'customer_return'
+            ? page({ ...returning, type: 'customer_return' })
+            : empty,
+        );
+      assert.equal(url.searchParams.get('orderIds'), 'order');
+      return Response.json({
+        shipments: [exact(original, 'DELIVERED'), exact(held, status, true)],
+      });
+    },
+  });
+  const stock = await client.readStockOrders(token, from, now, false, false, []);
+  const billing = await client.readFulfilmentOrders(token, from, now, 'standard', false, []);
+  assert.deepEqual(stock, billing);
+  assert.deepEqual(
+    stock.map((row) => row.orderItemId),
+    ['other'],
+  );
+  assert.equal(stock[0].outstandingFrom, from);
+  const verified = await client.reconcileStockOrders(token, stock, [], false, { from, to: now });
+  assert.equal(verified[0].stockReplacementVerified, true);
+  assert.equal(verified[0].outstandingFrom, from);
+  reportReturn = false;
+  status = 'DELIVERED';
+  const later = await client.readStockOrders(token, from, now, false, false, verified);
+  assert.deepEqual(
+    later.map((o) => [o.orderItemId, o.marketplaceStatus]),
+    [['other', 'DELIVERED']],
+  );
+  assert.deepEqual(await client.readStockOrders(token, from, now, false, false, []), []);
+});
+
+test('a pre-tracking parent supports only a verified replacement cancellation', async () => {
+  const from = '2026-12-10T00:00:00.000Z';
+  const active = {
+    ...held,
+    marketplaceHold: false,
+    stockReplacement: true as const,
+    outstandingFrom: from,
+  };
+  for (const rows of [page(cancelled), empty, page({ ...cancelled, quantity: 2 })]) {
+    const s = fixture([exact(original, 'DELIVERED'), exact(held, 'CANCELLED', true)], rows);
+    const result = await s.client.reconcileStockOrders(token, [], [active], false, {
+      from,
+      to: now,
+    });
+    assert.deepEqual(
+      result.map((o) => o.orderItemId),
+      ['other'],
+    );
+    assert.equal(!!result[0].stockReplacementCancelled, rows.returnItems[0] === cancelled);
+  }
+});
+
+test('a completed sibling alone cannot verify a missing carried shipment or a returned item', async () => {
+  const from = '2026-12-10T00:00:00.000Z';
+  const carried = { ...held, marketplaceHold: false, outstandingFrom: from };
+  for (const source of ['carried', 'return']) {
+    for (const detail of ['missing', 'wrong-shipment', 'complete']) {
+      const client = new FlipkartBillingClient({
+        now: () => Date.parse(now),
+        request: async (input) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith('/filter'))
+            return Response.json({ shipments: [], hasMore: false });
+          if (url.pathname.endsWith('/returns'))
+            return Response.json(
+              source === 'return' && url.searchParams.get('source') === 'courier_return'
+                ? page({ ...returning, orderItemId: held.orderItemId })
+                : empty,
+            );
+          const shipments = [exact(original, 'DELIVERED')];
+          if (detail !== 'missing')
+            shipments.push(
+              exact(
+                {
+                  ...held,
+                  stockShipmentId: detail === 'complete' ? held.stockShipmentId : 'new-shipment',
+                },
+                'SHIPPED',
+              ),
+            );
+          return Response.json({ shipments });
+        },
+      });
+      const previous = source === 'carried' ? [carried] : [];
+      const expected =
+        detail === 'missing' || (source === 'carried' && detail === 'wrong-shipment');
+      let stockPartial = false;
+      const stock = await client.readStockOrders(token, from, now, false, false, previous, () => {
+        stockPartial = true;
+      });
+      let billingPartial = false;
+      const billing = await client.readFulfilmentOrders(
+        token,
+        from,
+        now,
+        'standard',
+        false,
+        previous,
+        () => {
+          billingPartial = true;
+        },
+      );
+      assert.equal(stockPartial, expected, source + ' ' + detail);
+      assert.equal(billingPartial, expected, source + ' ' + detail);
+      assert.deepEqual(stock, billing);
+      assert.deepEqual(
+        stock.map((row) => row.orderItemId),
+        detail === 'missing' ? [] : [held.orderItemId],
+      );
+    }
+  }
+});
+
+test('an exact family lookup keeps an active older sibling and excludes its completed original', async () => {
+  const from = '2026-12-10T00:00:00.000Z';
+  const client = new FlipkartBillingClient({
+    now: () => Date.parse(now),
+    request: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/filter')) return Response.json({ shipments: [], hasMore: false });
+      if (url.pathname.endsWith('/returns'))
+        return Response.json(page({ ...returning, type: 'customer_return' }));
+      return Response.json({ shipments: [exact(original, 'DELIVERED'), exact(held, 'SHIPPED')] });
+    },
+  });
+  const result = await client.readStockOrders(token, from, now, false, false, []);
+  assert.deepEqual(
+    result.map((row) => [row.orderItemId, row.outstandingFrom]),
+    [['other', from]],
+  );
+});
+
+test('a failed next page still discovers replacements, flags partial counts and preserves the processing time', async () => {
+  const from = '2026-12-10T00:00:00.000Z';
+  const client = new FlipkartBillingClient({
+    now: () => Date.parse(now),
+    request: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/filter')) return Response.json({ shipments: [], hasMore: false });
+      if (url.pathname.endsWith('/returns')) {
+        if (url.searchParams.has('pageToken')) return new Response(null, { status: 503 });
+        return Response.json({
+          ...page({ ...returning, type: 'customer_return' }),
+          hasMore: true,
+          nextUrl: '/sellers/v2/returns?pageToken=next',
+        });
+      }
+      return Response.json({
+        shipments: [{ ...exact(held, 'APPROVED', true), dispatchAfterDate: '2026-12-26T10:00:00' }],
+      });
+    },
+  });
+  let warned = false;
+  const orders = await client.readStockOrders(token, from, now, false, false, [], () => {
+    warned = true;
+  });
+  assert.equal(warned, true);
+  assert.deepEqual(
+    orders.map((o) => o.orderItemId),
+    ['other'],
+  );
+  assert.equal(orders[0].dispatchAfterDate, '2026-12-26T04:30:00.000Z');
+});
+
+test('a failed undated queue or invalid extra shipment warns without losing a dated sale', async () => {
+  const from = '2026-12-05T00:00:00Z';
+  for (const failure of ['queue', 'malformed', 'conflict']) {
+    const client = new FlipkartBillingClient({
+      request: async (input, options) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/returns'))
+          return Response.json(
+            url.searchParams.get('source') === 'courier_return' ? page(returning) : empty,
+          );
+        const sale = exact(original, 'APPROVED');
+        if (url.pathname.endsWith('/shipments')) {
+          const extra = exact(failure === 'conflict' ? original : held, 'APPROVED');
+          extra.orderItems[0].quantity = failure === 'conflict' ? 2 : 0;
+          return Response.json({ shipments: failure === 'queue' ? [sale] : [sale, extra] });
+        }
+        const { filter } = JSON.parse(String(options?.body));
+        const match =
+          filter.type === 'preDispatch' && !filter.hold && filter.shipmentTypes[0] === 'NORMAL';
+        if (match && !filter.orderDate && failure === 'queue')
+          return new Response(null, { status: 503 });
+        return Response.json({
+          shipments: match && filter.orderDate ? [sale] : [],
+          hasMore: false,
+        });
+      },
+    });
+    let warned = false;
+    const scan = () =>
+      client.readStockOrders(token, from, now, false, false, [], () => {
+        warned = true;
+      });
+    if (failure === 'conflict') await assert.rejects(scan());
+    else {
+      assert.deepEqual(
+        (await scan()).map((row) => row.orderItemId),
+        ['item'],
+      );
+      assert.equal(warned, true);
+    }
+  }
+});
+
+test('older held, approved and shipped items are read once without a placement filter and never via the billing preview', async () => {
+  const from = '2026-12-10T00:00:00.000Z';
+  const observed = new Set<string>();
+  const client = new FlipkartBillingClient({
+    request: async (input, options) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/returns')) return Response.json(empty);
+      if (url.pathname.endsWith('/shipments')) return Response.json({ shipments: [] });
+      const { filter } = JSON.parse(String(options?.body));
+      const shipments = [];
+      if (!filter.orderDate && filter.shipmentTypes[0] === 'NORMAL') {
+        observed.add(filter.type + String(filter.hold ?? filter.states[0]));
+        const status = filter.type === 'preDispatch' ? 'APPROVED' : filter.states[0];
+        const id = filter.hold ? 'held' : status;
+        shipments.push({
+          ...exact({ ...original, orderItemId: id, stockShipmentId: id }, status),
+          hold: !!filter.hold,
+        });
+        if (filter.type === 'postDispatch')
+          shipments.push(exact({ ...original, orderItemId: 'ended' }, 'DELIVERED'));
+      }
+      return Response.json({ shipments, hasMore: false });
+    },
+  });
+  const rows = await client.readStockOrders(token, from, now, false, false, []);
+  assert.deepEqual(rows.map((o) => o.orderItemId).sort(), [
+    'APPROVED',
+    'PICKUP_COMPLETE',
+    'SHIPPED',
+    'held',
+  ]);
+  assert.equal(observed.size, 4);
+  assert.equal(rows.find((o) => o.orderItemId === 'held')?.marketplaceHold, true);
+  assert.deepEqual(await client.readOrders(token, from, now), []);
 });

@@ -85,7 +85,9 @@ export function MarketplaceAccountForm({
           <p>
             {demo
               ? 'Create a sample account. No credentials or external connection are used.'
-              : 'Use this seller’s own Flipkart Self Access credentials. Verify and save also imports its listings.'}
+              : account
+                ? 'Verify and save checks the catalogue before replacing access for a linked seller. Save without verification replaces the saved credentials immediately.'
+                : 'Use this seller’s own Flipkart Self Access credentials. Verify and save also imports its listings.'}
           </p>
           <fieldset disabled={pending}>
             {!account && (

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { FlipkartBillingOrder as Order } from './flipkart-billing.js';
 
 export interface ExactStockLine {
@@ -25,11 +26,22 @@ function record(value: unknown): ReturnRecord {
 
 // Return shipments have their own shipment IDs and dates. Read both sources to
 // completion and join by the forward order item, never by a tracking number.
-async function readReturns(read: Read, from: string, to: string, wanted: Set<string>) {
+export async function readReturns(
+  read: Read,
+  from: string,
+  to: string,
+  wanted?: Set<string>,
+  discover?: (row: ReturnRecord) => void,
+  sources = ['customer_return', 'courier_return'],
+) {
   const results = new Map<string, ReturnRecord[]>();
   const seen = new Set<string>();
-  const returnIds = new Set<string>();
-  for (const source of ['customer_return', 'courier_return']) {
+  async function readRange(
+    source: string,
+    from: string,
+    to: string,
+  ): Promise<Map<string, ReturnRecord>> {
+    const rows = new Map<string, ReturnRecord>();
     let url = new URL(returnsUrl);
     url.searchParams.set('source', source);
     url.searchParams.set('createdAfter', from);
@@ -49,20 +61,32 @@ async function readReturns(read: Read, from: string, to: string, wanted: Set<str
         const row = record(value);
         const id = row.orderItemId;
         if (typeof id !== 'string' || !id.trim() || row.type !== source) invalid();
-        if (typeof row.returnId === 'string') {
-          if (returnIds.has(row.returnId)) invalid();
-          returnIds.add(row.returnId);
-        }
-        if (!wanted.has(id)) continue;
-        const rows = results.get(id) ?? [];
-        rows.push(row);
-        results.set(id, rows);
+        discover?.(row);
+        if (typeof row.returnId !== 'string' || !row.returnId.trim() || rows.has(row.returnId))
+          invalid();
+        rows.set(row.returnId, row);
       }
       if (!page.hasMore) {
         if (page.nextUrl) invalid();
         break;
       }
       if (typeof page.nextUrl !== 'string' || page.nextUrl.length > 4096) invalid();
+      // Flipkart's path cursor can repeat a row while skipping a different one.
+      // Re-query overlapping date ranges. Never use the cursor as a destination.
+      if (/^\/returns\/search\/[A-Za-z0-9_+=/-]+$/u.test(page.nextUrl)) {
+        const start = Date.parse(from);
+        const end = Date.parse(to);
+        if (end - start <= 86_400_000) invalid();
+        const middle = new Date(Math.floor((start + end) / 2)).toISOString();
+        const older = await readRange(source, from, middle);
+        const newer = await readRange(source, middle, to);
+        for (const [key, row] of older) {
+          if (newer.has(key) && !isDeepStrictEqual(newer.get(key), row)) invalid();
+          newer.set(key, row);
+        }
+        for (const [key, row] of rows) if (!isDeepStrictEqual(newer.get(key), row)) invalid();
+        return newer;
+      }
       url = new URL(page.nextUrl, returnsUrl);
       if (
         url.origin !== 'https://api.flipkart.net' ||
@@ -83,8 +107,55 @@ async function readReturns(read: Read, from: string, to: string, wanted: Set<str
       )
         invalid();
     }
+    return rows;
+  }
+  const seenIds = new Set<string>();
+  for (const source of sources) {
+    for (const [returnId, row] of await readRange(source, from, to)) {
+      if (seenIds.has(returnId)) invalid();
+      seenIds.add(returnId);
+      const id = row.orderItemId as string;
+      if (discover || (wanted && !wanted.has(id))) continue;
+      const rows = results.get(id) ?? [];
+      rows.push(row);
+      results.set(id, rows);
+    }
   }
   return results;
+}
+
+// Return records identify candidate families. Only a forward shipment can commit stock.
+export async function returnOrderItems(
+  read: Read,
+  from: string,
+  to: string,
+  onIncomplete?: () => void,
+) {
+  const items = new Map<string, Set<string>>();
+  // IDs from earlier pages can still locate commitments. Only reconciliation
+  // below may use complete return records to establish a cancellation.
+  for (const source of ['customer_return', 'courier_return'])
+    await readReturns(
+      read,
+      from,
+      to,
+      undefined,
+      (row) => {
+        if (
+          typeof row.orderId !== 'string' ||
+          !/^[A-Za-z0-9_-]{1,128}$/u.test(row.orderId) ||
+          typeof row.orderItemId !== 'string'
+        ) {
+          onIncomplete?.();
+          return;
+        }
+        const ids = items.get(row.orderId) ?? new Set<string>();
+        ids.add(row.orderItemId);
+        items.set(row.orderId, ids);
+      },
+      [source],
+    ).catch(() => onIncomplete?.());
+  return items;
 }
 
 function sameDestination(a: Order, b: Order) {
@@ -177,13 +248,19 @@ export async function reconcileStockEvidence(
   read: Read,
   details: (ids: string[]) => Promise<ExactStockLine[]>,
   coverage?: { from: string; to: string },
+  onIncomplete?: () => void,
 ) {
   const current = new Map(orders.map((order) => [order.orderItemId, order]));
   const from = coverage ? Date.parse(coverage.from) : -Infinity;
   const to = coverage ? Date.parse(coverage.to) : Infinity;
+  const carried = new Set(
+    [...previous, ...orders]
+      .filter((o) => coverage && o.outstandingFrom === coverage.from)
+      .map((o) => o.orderItemId),
+  );
   const inPeriod = (order: Order) => {
     const date = Date.parse(order.orderDate);
-    return date >= from && date <= to;
+    return (date >= from || carried.has(order.orderItemId)) && date <= to;
   };
   const known = [...previous, ...orders].filter(inPeriod);
   const targets = new Set(
@@ -198,18 +275,37 @@ export async function reconcileStockEvidence(
   if (!targets.size) return orders;
   const ids = [...targets];
   const exact = new Map<string, ExactStockLine[]>();
+  const carriedReplacements = known.filter((o) => carried.has(o.orderItemId) && o.stockReplacement);
+  const supporting = new Set<ExactStockLine>();
   for (let i = 0; i < ids.length; i += 25) {
     try {
       for (const line of await details(ids.slice(i, i + 25))) {
-        if (!inPeriod(line.order)) continue;
+        if (!inPeriod(line.order)) {
+          // A pre-tracking original can corroborate a carried replacement's
+          // cancellation. Never add that sale to the tracked or reserved items.
+          if (
+            Date.parse(line.order.orderDate) >= from ||
+            line.order.stockReplacement ||
+            line.order.marketplaceStatus !== 'DELIVERED' ||
+            !carriedReplacements.some(
+              (o) =>
+                sameDestination(o, line.order) && o.stockShipmentId !== line.order.stockShipmentId,
+            )
+          )
+            continue;
+          supporting.add(line);
+        }
+        if (coverage && carried.has(line.order.orderItemId))
+          line.order.outstandingFrom = coverage.from;
         const group = exact.get(line.order.orderId) ?? [];
         group.push(line);
         exact.set(line.order.orderId, group);
       }
     } catch {
-      // Supplemental reads cannot invalidate the complete seller search.
+      onIncomplete?.();
     }
   }
+  if (ids.some((id) => !exact.has(id))) onIncomplete?.();
   const wanted = new Set<string>();
   const owners = new Map<string, string>();
   const invalidGroups = new Set<string>();
@@ -233,6 +329,7 @@ export async function reconcileStockEvidence(
         return detail ? !agreesWithExact(order, detail) : order.orderId === id;
       })
     ) {
+      onIncomplete?.();
       exact.delete(id);
       continue;
     }
@@ -248,7 +345,10 @@ export async function reconcileStockEvidence(
     new Date(earliest - 1).toISOString(),
     new Date(cutoff).toISOString(),
     wanted,
-  ).catch(() => undefined);
+  ).catch(() => {
+    onIncomplete?.();
+    return undefined;
+  });
   const result = new Map(current);
   for (const [orderId, group] of exact) {
     const history = known.filter((o) => o.orderId === orderId);
@@ -260,7 +360,12 @@ export async function reconcileStockEvidence(
     const confirmedReturns = new Set<string>();
     for (const line of group) {
       const id = line.order.orderItemId;
-      if (!knownIds.has(id) && !(knownOriginal && line.order.stockReplacement)) continue;
+      if (
+        !supporting.has(line) &&
+        !knownIds.has(id) &&
+        !(knownOriginal && line.order.stockReplacement)
+      )
+        continue;
       const outcome = returnOutcome(line, reverse?.get(id) ?? []);
       if (!outcome) continue;
       const order = withInvoice(line.order, current.get(id));
@@ -279,6 +384,7 @@ export async function reconcileStockEvidence(
         )
           continue;
         cancelled.push(order);
+        if (supporting.has(line)) continue;
         result.set(id, {
           ...order,
           stockCancelledReturn: true,
@@ -290,6 +396,7 @@ export async function reconcileStockEvidence(
           }),
         });
       } else {
+        if (supporting.has(line)) continue;
         confirmedReturns.add(id);
         result.set(id, {
           ...order,
@@ -335,17 +442,22 @@ export async function reconcileStockEvidence(
         (dispatched && !line.dispatched) ||
         prior.some(
           (o) =>
-            o.stockReconciliationRequired ||
+            (o.stockReconciliationRequired &&
+              !(isCancelled && o.stockReplacementCancellationPending)) ||
             o.stockReturnConflict ||
             (!isCancelled && o.marketplaceStatus === 'CANCELLED'),
         );
       const clean = reverse && !conflict && !order.marketplaceHold && !observed?.marketplaceHold;
-      if (
+      const prePickupCancellation =
         isCancelled &&
-        clean &&
+        !conflict &&
+        !dispatched &&
+        !order.marketplaceHold &&
+        !observed?.marketplaceHold &&
         (!observed || observed.marketplaceStatus === 'CANCELLED') &&
         prior.some(
           (o) =>
+            o.stockReplacementCancellationPending ||
             o.stockReplacementCancelled ||
             ((o.marketplaceHold || o.stockReplacement) &&
               [
@@ -355,7 +467,10 @@ export async function reconcileStockEvidence(
                 'FORM_FAILED',
                 'READY_TO_DISPATCH',
               ].includes(o.marketplaceStatus ?? '')),
-        ) &&
+        );
+      if (
+        prePickupCancellation &&
+        clean &&
         cancelled.filter(
           (o) => o.stockShipmentId !== order.stockShipmentId && sameDestination(o, order),
         ).length === 1
@@ -376,6 +491,7 @@ export async function reconcileStockEvidence(
         stockDisposition: 'uncertain',
         eligibilityUnverified: true,
         ...((conflict || !active) && { stockReconciliationRequired: true }),
+        ...(prePickupCancellation && !reverse && { stockReplacementCancellationPending: true }),
         ...(returned && { stockReturnObserved: true }),
         ...(dispatched && { stockDispatchObserved: true }),
         ...(prior.some((o) => o.stockReturnConflict) && { stockReturnConflict: true }),

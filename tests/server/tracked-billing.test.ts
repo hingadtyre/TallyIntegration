@@ -695,6 +695,8 @@ test('a shipment survives Flipkart invoice access denial and only a verified inv
           ],
         });
       }
+      if (new URL(String(url)).pathname === '/sellers/v2/returns')
+        return Response.json({ returnItems: [], hasMore: false });
       assert.ok(String(url).endsWith('/shipments/filter'));
       const { filter } = JSON.parse(String(init?.body));
       const scope = [filter.serviceProfiles[0], filter.shipmentTypes[0]].join('/');
@@ -1121,6 +1123,8 @@ test('Flipkart split shipments automatically match posted Tally vouchers through
   f.sources.orders = new FlipkartBillingClient({
     request: async (url, options) => {
       const { pathname, searchParams } = new URL(String(url));
+      if (pathname === '/sellers/v2/returns')
+        return Response.json({ returnItems: [], hasMore: false });
       if (pathname === '/sellers/v2/orders/') {
         assert.equal(searchParams.get('orderItemIds'), sale.orderItemId);
         return Response.json({ orderItems: [{ ...item, quantity: 2 }] });
@@ -1760,6 +1764,34 @@ test('saved bill matches survive another company losing a pickup or disputing it
   assert.equal((await page()).hasSnapshot, false);
 });
 
+test('a supplemental outage flags saved counts without discarding the primary order search', async (t) => {
+  const f = fixture(t);
+  const read = f.sources.orders.readFulfilmentOrders!;
+  const now = Date.now();
+  f.orders.set('standard', [
+    {
+      ...f.sale('next'),
+      marketplaceStatus: 'APPROVED',
+      marketplaceHold: false,
+      statusVerifiedAt: new Date(now).toISOString(),
+      dispatchAfterDate: new Date(now + 60000).toISOString(),
+    },
+  ]);
+  f.sources.orders.readFulfilmentOrders = async (...args) => {
+    if (args[3] === 'standard') args[6]?.();
+    return read(...args);
+  };
+  const partial = await f.history();
+  assert.equal(partial.check?.replacementCheckIncomplete, true);
+  assert.equal(partial.check?.complete, false);
+  assert.equal(partial.check?.groups.find((row) => row.group === 'standard')?.count, 1);
+  assert.equal(partial.orders[0].dispatchAfterDate, new Date(now + 60000).toISOString());
+  f.sources.orders.readFulfilmentOrders = read;
+  const refreshed = await f.history();
+  assert.equal(refreshed.check?.replacementCheckIncomplete, undefined);
+  assert.equal(refreshed.check?.complete, true);
+});
+
 test('a failed shipment refresh retains the last verified status and the last complete check across restart', async (t) => {
   const f = fixture(t);
   const original = {
@@ -2287,6 +2319,41 @@ for (const reference of ['orderItemId', 'invoiceNumber'] as const) {
     assert.equal(partial.billed[0]?.bill.number, 'SALE-42');
   });
 }
+
+test('open returns stay seller scoped and do not write to stock or billing history', async (t) => {
+  const f = fixture(t);
+  const before = f.store.readStockCoverage(f.companyId);
+  const sale = f.sale('original', 'old');
+  const result = {
+    checkedAt: sale.orderDate,
+    items: [
+      {
+        returnId: 'return',
+        orderItemId: sale.orderItemId,
+        orderId: sale.orderId,
+        orderDate: sale.orderDate,
+        quantity: 1,
+        type: 'courier_return' as const,
+        createdDate: sale.orderDate,
+        shipmentStatus: 'in_transit',
+      },
+    ],
+  };
+  f.sources.orders.readOpenReturns = async (token) => {
+    assert.equal(token, f.accountId);
+    return result;
+  };
+  assert.deepEqual(await f.command('open-returns', {}), result);
+  f.sources.orders.readOpenReturns = async () => {
+    throw Error('private');
+  };
+  await assert.rejects(f.command('open-returns', {}), /Could not check all/);
+  assert.deepEqual(f.store.readStockCoverage(f.companyId), before);
+  assert.deepEqual(
+    f.store.readBillingOrders(f.companyId, f.accountId, sale.orderDate, sale.orderDate),
+    [],
+  );
+});
 
 test('exact order and handover diagnostics stay within the seller and verified pickup location and never journal stock', async (t) => {
   const f = fixture(t);

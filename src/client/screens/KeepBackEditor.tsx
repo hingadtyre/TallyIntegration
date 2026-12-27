@@ -36,7 +36,7 @@ export function KeepBackEditor({
   item: StockItem;
   reservations?: VerifiedItemReservations;
   blockers?: ReservationBlocker[];
-  reservationStatus?: string;
+  reservationStatus?: string | { failure: string };
   accounts: Map<string, SellerAccount>;
   busy: boolean;
   syncOn: boolean;
@@ -45,6 +45,8 @@ export function KeepBackEditor({
   onDirty: (id: string, dirty: boolean) => void;
   onSave: (quantity: number, version: number) => Promise<ActionResult<unknown>>;
 }) {
+  const failed = typeof reservationStatus === 'object';
+  const statusText = failed ? reservationStatus.failure : reservationStatus;
   const id = useId();
   const [draft, setDraft] = useState<{ text: string; version: number } | null>(null);
   const [preview, setPreview] = useState<{
@@ -212,12 +214,13 @@ export function KeepBackEditor({
                     : undefined
                 }
               >
-                {reservations.sources && !inputsChanged
+                {reservations.sources && !inputsChanged && !failed
                   ? 'Available using saved inputs'
                   : inputsChanged || reservationStatus
                     ? 'Available at last check'
                     : 'Available for marketplaces'}
               </span>
+              {failed && <span className="text-amber">Current availability unverified</span>}
               <strong>
                 {formatQuantity(displayAmount)} {reservations.unit || 'units'}
               </strong>
@@ -230,7 +233,7 @@ export function KeepBackEditor({
                 <small>Orders checked through {formatDateTime(reservations.checkedAt)}</small>
               )}
               {inputsChanged && <small>Stock item or keep-back changed since this check.</small>}
-              {reservationStatus && <small>{reservationStatus}</small>}
+              {statusText && <small>{statusText}</small>}
             </div>
           </>
         ) : !editing && blockers?.length ? (
@@ -238,20 +241,21 @@ export function KeepBackEditor({
             <div className="available-amount">Available stock unverified</div>
             <div className="reservation-info">
               <ReservationDetails blockers={blockers} accounts={accounts} />
-              {reservationStatus && <small>{reservationStatus}</small>}
+              {statusText && <small>{statusText}</small>}
             </div>
           </>
         ) : !editing && needsUnitReview ? null : (
           <>
             <div className="available-amount">
               <span>After keep-back</span>
+              {failed && <span className="text-amber">Current availability unverified</span>}
               <strong>
                 {displayAmount === null ? '-' : `${formatQuantity(displayAmount)} ${unit}`}
               </strong>
             </div>
             {!editing && (
               <div className="reservation-info">
-                <small>{reservationStatus || 'Reservation check needed'}</small>
+                <small>{statusText || 'Reservation check needed'}</small>
               </div>
             )}
           </>

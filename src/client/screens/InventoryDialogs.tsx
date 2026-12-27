@@ -1,14 +1,15 @@
 import { MarketplaceSeller } from '../MarketplaceSeller.js';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   Activity,
+  InventoryPublishProgress,
   InventoryPublishResult,
   Listing,
   Review,
   SellerAccount,
   Snapshot,
 } from '../../shared/contracts.js';
-import type { ActionResult } from '../api.js';
+import { requestJson, type ActionResult } from '../api.js';
 import { ActivityList, Icon, Modal } from '../components.js';
 import { formatDateTime, formatQuantity, formatStockMatches, formatStockWait } from '../format.js';
 
@@ -35,6 +36,31 @@ function publicationSummary(result: InventoryPublishResult) {
     .filter(([, count]) => count > 0)
     .map(([status, count]) => `${count} ${status}`)
     .join(' · ');
+}
+
+function PublishingLabel({ reviewId }: { reviewId: string }) {
+  const [progress, setProgress] = useState<InventoryPublishProgress | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const path = '/publish/progress?reviewId=' + encodeURIComponent(reviewId);
+    async function poll() {
+      // Only the original Publish request determines the outcome.
+      const next = await requestJson<InventoryPublishProgress | null>(
+        path,
+        undefined,
+        controller.signal,
+      ).catch(() => null);
+      if (controller.signal.aborted) return;
+      setProgress(next);
+      timer = setTimeout(poll, 2_000);
+    }
+    let timer = setTimeout(poll, 500);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [reviewId]);
+  return progress ? `Publishing ${progress.current} of ${progress.total}` : 'Publishing…';
 }
 
 export function ReviewDialog({
@@ -282,7 +308,9 @@ export function ReviewDialog({
         <fieldset className="pack-fields" disabled={!!pending || !!error}>
           <legend>Confirm manual stock override</legend>
           {warnings.map(({ row, warning }) => {
-            const held = formatQuantity(warning.keepBackUnits) + ' ' + warning.unit;
+            const basis = warning.keepBackUnits
+              ? 'keeping back ' + formatQuantity(warning.keepBackUnits) + ' ' + warning.unit
+              : 'order reservations';
             return (
               <label key={row.listingId} className="checkbox-label">
                 <input
@@ -301,9 +329,9 @@ export function ReviewDialog({
                     Publish {formatQuantity(row.quantity)} for {row.sku} at {row.location}.
                   </strong>{' '}
                   {warning.completePacks === null
-                    ? 'Available packs could not be verified after keeping back ' + held + '.'
-                    : 'After keeping back ' +
-                      held +
+                    ? 'Available packs could not be verified after ' + basis + '.'
+                    : 'After ' +
+                      basis +
                       ', this listing has ' +
                       formatQuantity(warning.completePacks) +
                       ' complete ' +
@@ -333,12 +361,20 @@ export function ReviewDialog({
           Back to inventory
         </button>
         {!result && (
-          <button className="button primary" disabled={!canPublish} onClick={() => void publish()}>
-            {pending === 'publish'
-              ? 'Publishing…'
-              : !review.publishingEnabled
-                ? 'Publish unavailable'
-                : `Publish ${eligible.length} eligible ${eligible.length === 1 ? 'listing' : 'listings'}`}
+          <button
+            className="button primary"
+            disabled={!canPublish}
+            onClick={() => void publish()}
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            {pending === 'publish' ? (
+              <PublishingLabel reviewId={review.id} />
+            ) : !review.publishingEnabled ? (
+              'Publish unavailable'
+            ) : (
+              `Publish ${eligible.length} eligible ${eligible.length === 1 ? 'listing' : 'listings'}`
+            )}
           </button>
         )}
         {changed.length > 0 && (

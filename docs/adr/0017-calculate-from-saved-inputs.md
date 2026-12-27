@@ -1,5 +1,7 @@
 # Prepare Inventory drafts from saved inputs
 
+[ADR 0020](0020-reuse-recent-reservations-for-resume.md) supersedes the requirement for a new check on every Resume sync request. The Calculate and Publish decisions below still apply.
+
 Calculate used to repeat a company order scan and Tally checks even immediately after Refresh inventory. A long marketplace operation could delay a draft and a calculation could discover a sale. Reserve those reads for refresh, scheduled checks and actions that require verification, including Resume sync and Publish.
 
 Calculate prepares drafts locally using the last verified Tally balance, current stock rules and compatible verified reservations for the shared item. A successful zero counts as a seller check. A current balance that already proves zero sellable packs can still produce a zero draft without checking orders. Preserve [the fallback rules for failed reads](0010-reuse-stock-inputs-after-a-failed-refresh.md). Block affected rows when required evidence is absent, invalidated or incompatible.

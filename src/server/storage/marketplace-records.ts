@@ -7,7 +7,7 @@ import type {
   MarketplaceListing,
   MarketplaceLocation,
 } from '../../shared/marketplace-contracts.js';
-import { InvalidStoredState } from './validation.js';
+import { InvalidStoredState, validateSellerAccount } from './validation.js';
 
 export interface MarketplaceData {
   accounts: MarketplaceAccountRecord[];
@@ -156,6 +156,9 @@ function edit(value: unknown, field: string): MarketplaceEdit {
     kind,
     field: choice(row.field, ['mrp', 'sellingPrice'], `${field}.field`),
     value: number(row.value, `${field}.value`),
+    ...(row.companionPrice !== undefined && {
+      companionPrice: number(row.companionPrice, `${field}.companionPrice`),
+    }),
   };
 }
 
@@ -242,6 +245,60 @@ function json(value: unknown, field: string): unknown {
   }
 }
 
+function changeRecord(row: RecordValue) {
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    listingId: row.listing_id,
+    sku: row.sku,
+    state: row.state,
+    stockRequestFinality: row.stock_request_finality,
+    edit: json(row.edit, 'marketplace.change.edit'),
+    message: row.message,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** A status update needs the original attempt and the seller name for its history entry. */
+export function readMarketplaceAttempt(database: DatabaseSync, id: string) {
+  const row = database
+    .prepare(
+      `SELECT c.*, s.name, s.marketplace, s.status, m.mode
+       FROM marketplace_changes c
+       JOIN marketplace_accounts a ON a.account_id = c.account_id
+       JOIN seller_accounts s ON s.id = a.account_id
+       JOIN app_metadata m ON m.id = 1
+       WHERE c.id = ?`,
+    )
+    .get(id);
+  if (!row) throw new InvalidStoredState('marketplace.change', 'or its seller is missing');
+  return {
+    mode: row.mode,
+    attempt: change(changeRecord(row), 'marketplace.change'),
+    seller: validateSellerAccount({ ...row, id: row.account_id }, 'seller'),
+  };
+}
+
+export function writeMarketplaceStatus(database: DatabaseSync, attempt: MarketplaceChange) {
+  const checked = change(attempt, 'marketplace.change');
+  const result = database
+    .prepare(
+      `UPDATE marketplace_changes
+       SET state = ?, stock_request_finality = ?, message = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(
+      checked.state,
+      checked.stockRequestFinality ?? null,
+      checked.message,
+      checked.updatedAt,
+      checked.id,
+    );
+  if (result.changes !== 1)
+    throw new InvalidStoredState('marketplace.change', 'could not be updated');
+}
+
 /** The caller holds a read transaction for this multi-table read. */
 export function readMarketplace(database: DatabaseSync): MarketplaceData {
   return validateMarketplace({
@@ -276,18 +333,7 @@ export function readMarketplace(database: DatabaseSync): MarketplaceData {
     changes: database
       .prepare('SELECT * FROM marketplace_changes ORDER BY sort_order')
       .all()
-      .map((row) => ({
-        id: row.id,
-        accountId: row.account_id,
-        listingId: row.listing_id,
-        sku: row.sku,
-        state: row.state,
-        stockRequestFinality: row.stock_request_finality,
-        edit: json(row.edit, 'marketplace.change.edit'),
-        message: row.message,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      })),
+      .map(changeRecord),
   });
 }
 

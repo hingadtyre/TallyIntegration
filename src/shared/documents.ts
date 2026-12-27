@@ -29,6 +29,7 @@ export interface DocumentEntry {
   parentId: string | null;
   size: number;
   createdAt: string;
+  createdBy?: string | null;
   version: number;
 }
 

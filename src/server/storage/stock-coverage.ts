@@ -143,10 +143,17 @@ export function checkedOrder(
     Number(order.quantity) <= 0 ||
     typeof order.orderDate !== 'string' ||
     !Number.isFinite(Date.parse(order.orderDate)) ||
+    (order.outstandingFrom !== undefined &&
+      (typeof order.outstandingFrom !== 'string' ||
+        !Number.isFinite(Date.parse(order.outstandingFrom)) ||
+        Date.parse(order.outstandingFrom) <= Date.parse(order.orderDate))) ||
     (order.eligibilityUnverified !== undefined && order.eligibilityUnverified !== true) ||
     (order.marketplaceStatus !== undefined &&
       (typeof order.marketplaceStatus !== 'string' || !order.marketplaceStatus.trim())) ||
     (order.marketplaceHold !== undefined && typeof order.marketplaceHold !== 'boolean') ||
+    (order.dispatchAfterDate !== undefined &&
+      (typeof order.dispatchAfterDate !== 'string' ||
+        !Number.isFinite(Date.parse(order.dispatchAfterDate)))) ||
     (order.statusVerifiedAt !== undefined &&
       (!order.marketplaceStatus ||
         typeof order.statusVerifiedAt !== 'string' ||
@@ -155,9 +162,16 @@ export function checkedOrder(
       order.stockReplacement,
       order.stockReplacementVerified,
       order.stockReplacementCancelled,
+      order.stockReplacementCancellationPending,
       order.stockConfirmedReturn,
       order.stockCancelledReturn,
     ].some((flag) => flag !== undefined && flag !== true) ||
+    (order.stockReplacementCancellationPending &&
+      (!order.stockReplacement ||
+        !order.stockReconciliationRequired ||
+        order.marketplaceStatus !== 'CANCELLED' ||
+        order.stockDisposition !== 'uncertain' ||
+        order.stockReplacementCancelled)) ||
     ((order.stockReplacementVerified || order.stockReplacementCancelled) &&
       !order.stockReplacement) ||
     (order.stockFulfilment !== undefined &&

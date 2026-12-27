@@ -12,26 +12,28 @@ The provider does this once when onboarding a shop. HingadTyre already has its N
 
 If the shop already runs Stockbridge on its Tally PC, follow the [migration procedure](#move-the-existing-seller) before turning on hosted publishing.
 
-### Add a read-only staff login
+### Add a staff login
 
-In the shop’s private interactive service shell, run `node scripts/hosted-user.mjs priya --viewer`, substituting the employee’s username. The script prints a generated password to hand over privately. With just the username, the script asks you to type **viewer** for read-only access or **owner** for full access. Choose **viewer** for each staff member. The shop has a single owner. Selecting **owner** replaces that login.
+In the shop’s private interactive service shell, run `node scripts/hosted-user.mjs priya --viewer`, substituting the employee’s username. The script prints a generated password to hand over privately. With just the username, the script asks you to type **viewer** for staff access or **owner** for full access. Choose **viewer** for each staff member. The shop has a single owner. Selecting **owner** replaces that login.
 
-Viewers can browse saved information on every dashboard page, search, filter, and open issued quotations. Stockbridge reserves refresh, edit, publish and connector setup for the owner. To reset a viewer’s password, repeat the viewer command with the same username. It signs out that viewer’s sessions. The owner, other viewers and the designated computer keep their access.
+Viewers can browse saved information on every dashboard page and [prepare and issue their own quotations](customer-setup.md#prepare-a-quotation). Only the owner can change business details, delete drafts, edit other users’ drafts, refresh stock, publish changes or set up the connector.
 
-All signed-in users in a shop can browse and download every file in **Documents**. Only the owner can upload, rename, move and delete. Explain this visibility before provisioning staff accounts. Each shop can hold 500 MB of originals across all folders. Check persistent disk headroom for the database, temporary writes and each backup or recovery copy before enabling uploads. Test the hosted path with a large sample file. The dashboard sends uploads in 512 KiB binary chunks and streams downloads, including byte ranges.
+Use a distinct username for each person. A username appears in Documents and quotation history and controls which drafts the Viewer can edit. To reset a Viewer’s password, repeat the viewer command with the same username. This signs out that Viewer’s sessions and preserves access to their drafts. The owner, other Viewers and the designated computer keep their access.
+
+All signed-in users in a shop can create folders, upload files and browse and download every file in **Documents**. **Created by** shows the original login. Only the owner can rename, move and delete saved items. Explain this visibility before provisioning staff accounts. Each shop can hold 500 MB of originals across all folders. Check persistent disk headroom for the database, temporary writes and each backup or recovery copy before enabling uploads. Test the hosted path with a large sample file. The dashboard sends uploads in 512 KiB binary chunks and streams downloads, including byte ranges.
 
 ## Shop setup
 
 The same Owner or Viewer can sign in on multiple devices. Signing out ends the session in that browser. All devices use the shop’s designated Tally computer.
 
-1. On the designated Windows x64 PC, open Tally and load the shop’s companies. Sign in to the shop’s HTTPS address with the login supplied by the provider.
+1. On the designated Windows x64 PC, open Tally and load the shop’s companies. Sign in to the shop’s HTTPS address with the owner login to register the connector.
 2. In **Connections**, choose **Download Windows connector**. If Windows has blocked the ZIP, verify its SHA-256 against the provider’s checksum, then unblock it in the file’s Properties. Extract the ZIP and run **Install.cmd** under the Windows account that uses Tally. Enter the workspace HTTPS address. Press Enter for Tally port 9000, or enter the same custom Tally address you use in Settings. Type your Stockbridge username and password in the installer window. The password is masked as you type.
 3. Return to **Connections**, select the loaded companies and choose **Use this Tally computer**, then **Check & discover companies**. This checks company access only. Open **Inventory**, select your company, choose **Refresh inventory** and check a known stock item against Tally.
 4. To connect HingadTyre’s own Flipkart account, open **Marketplaces → Add account**, enter that seller’s application credentials and choose **Verify and save**. [Flipkart account setup](customer-setup.md)
 
 ## Manage the customer’s workspace
 
-**Daily shop use.** Staff can open Inventory from a phone or computer and check when Stockbridge last read Tally stock and checked marketplace orders. The connector starts when its Windows user signs in and reconnects after network interruptions. Windows protects the connector credential for that user. While the PC is off, the dashboard retains the last stock reading and the hosted service can continue its configured Flipkart order checks. Staff can also map listings, prepare quotations and pause locations from the dashboard.
+**Daily shop use.** Staff can open Inventory from a phone or computer and check when Stockbridge last read Tally stock and checked marketplace orders. The connector starts when its Windows user signs in and reconnects after network interruptions. Windows protects the connector credential for that user. While the PC is off, the dashboard retains the last stock reading and the hosted service can continue its configured Flipkart order checks. Viewers can prepare and issue their own quotations. Only the owner can map listings and pause locations.
 
 **When the Tally PC is off.** The hosted service can still reserve new orders and send eligible stock changes for companies with automatic updates on. **Refresh inventory** runs these checks on demand. **Calculate** prepares drafts. Compare the saved Tally time with any shop sales recorded elsewhere since then. In Order matching, unchanged matches stay under **Billed**. New orders awaiting bills appear in **Waiting**. On reconnection, let the scheduled checks finish or refresh Inventory and tracked orders. Confirm that the balance and bill times advance and the same sale is counted once.
 

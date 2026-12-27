@@ -51,7 +51,11 @@ export function requireCompany(state: Pick<Snapshot, 'companies'>, id: unknown):
 }
 
 /** Validate the complete command scope before the transaction changes any row. */
-export function requireListings(state: Snapshot, companyId: unknown, ids: unknown): Listing[] {
+export function requireListings(
+  state: Pick<Snapshot, 'companies' | 'listings' | 'items'>,
+  companyId: unknown,
+  ids: unknown,
+): Listing[] {
   requireCompany(state, companyId);
   if (
     !Array.isArray(ids) ||
