@@ -13,6 +13,69 @@ import { initialState } from '../../src/server/seed.js';
 import type { ShopDashboard } from '../../src/shared/odoo.js';
 import { App } from '../../src/client/App.js';
 
+test('Order matching opens an Odoo shop and confirms an inspected Tally bill', async (t) => {
+  const state = initialState('demo', 'unused');
+  const host = 'sample.odoo.com';
+  const companyId = state.companies[0].id;
+  state.shops = [{ host, companyId }];
+  const order = {
+    key: '43',
+    order: 'SO43',
+    lines: [
+      {
+        version: 'sale-1',
+        product: 'Example listing',
+        units: 1,
+        stockItem: 'Example tyre',
+        baseUnits: 2,
+        unit: 'Nos.',
+        deducted: false,
+      },
+    ],
+  };
+  const saved = {
+    rule: { ledgerId: 'web-ledger', ledgerName: 'Website sales', field: 'reference' },
+    orders: [order],
+  };
+  const bill = {
+    id: 'tally-bill',
+    number: 'B-43',
+    date: '2026-12-28',
+    reference: order.order,
+    lines: [{ item: 'Example tyre', quantity: 2, unit: 'Nos.' }],
+    review: 'verified-review',
+  };
+  let confirmed = false;
+  t.mock.method(globalThis, 'fetch', async (url: string, options?: RequestInit) => {
+    if (url.startsWith('/api/odoo/')) {
+      const input = JSON.parse(String(options?.body));
+      assert.equal(input.host, host);
+      assert.equal(input.companyId, companyId);
+      if (url === '/api/odoo/orders') return response(saved);
+      assert.equal(input.orderKey, order.key);
+      if (url === '/api/odoo/find-bill') return response([bill]);
+      assert.equal(url, '/api/odoo/confirm-bill');
+      assert.equal(input.review, bill.review);
+      assert.equal(input.billId, bill.id);
+      confirmed = true;
+      return response({ ...saved, orders: [{ ...order, bill }] });
+    }
+    return response(url === '/api/state' ? state : {});
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Order matching' }));
+  fireEvent.click(screen.getByRole('combobox', { name: 'Seller account' }));
+  fireEvent.click(screen.getByRole('option', { name: /sample.odoo.com/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Find Tally bill' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Find Tally bill' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Search Tally bills' }));
+  await dialog.findByText(/2 Nos. · Example tyre/);
+  fireEvent.click(dialog.getByRole('button', { name: 'Confirm match and release reservation' }));
+  await screen.findByRole('cell', { name: /B-43/ });
+  assert.ok(confirmed);
+  assert.equal(screen.queryByRole('dialog', { name: 'Find Tally bill' }), null);
+});
+
 test('Inventory shares the listing picker, fixed item, confirmation and expandable rows across marketplaces', async (t) => {
   const state = initialState('demo', 'unused');
   const item = state.items[0];

@@ -285,6 +285,8 @@ export async function startRuntime(
       () => !!hosted?.readOnly || !!workspaceStore.cutoverManifest(),
       undefined,
       (companyId) => service!.ordersPending(companyId),
+      hosted?.bridge.reader,
+      (companyId) => service!.refreshStockForBillMatch(companyId),
     );
     app = createApp(
       service,

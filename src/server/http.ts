@@ -297,10 +297,27 @@ export function createApp(
         if (request.method !== 'POST') throw new InputError('Route not found.', 404);
         if (!hosted) requireDashboardRequest(request, path);
         if (path.startsWith('/api/odoo/')) {
-          if (!odoo || (access?.role === 'viewer' && path !== '/api/odoo/status'))
+          if (
+            !odoo ||
+            (access?.role === 'viewer' &&
+              path !== '/api/odoo/status' &&
+              path !== '/api/odoo/orders')
+          )
             throw new InputError('Odoo requires workspace owner access.', 403);
           const body = await readJsonObject(request, 12000);
-          return sendJson(response, 200, await odoo.command(path.slice('/api/odoo/'.length), body));
+          const action = path.slice('/api/odoo/'.length);
+          const result = [
+            'orders',
+            'refresh-orders',
+            'bill-ledgers',
+            'save-bill-rule',
+            'find-bill',
+            'confirm-bill',
+            'unlink-bill',
+          ].includes(action)
+            ? await odoo.orderMatching(action, body)
+            : await odoo.command(action, body);
+          return sendJson(response, 200, result);
         }
         if (path.startsWith('/api/documents/')) {
           if (path === '/api/documents/chunk') {

@@ -86,6 +86,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           order goes missing, check API access and refresh before resuming.
         </p>
         <p>
+          In Order matching, choose the Odoo shop and set its Tally sales ledger and reference
+          field. Use Find Tally bill on a mapped order to review the voucher. Confirm the match to
+          refresh Tally stock and release the verified reservation.
+        </p>
+        <p>
           Set of counts Tally units per sale. Singles and sets share the same stock. Calculate
           prepares saved proposals. Use Review changes to discard or publish. Publishing Set to zero
           hides the selected listings until you review and publish Resume sync. After a backup

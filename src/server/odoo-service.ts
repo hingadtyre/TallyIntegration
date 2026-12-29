@@ -1,11 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import type { Snapshot, StockItem } from '../shared/contracts.js';
 import { isWholeUnit } from '../shared/odoo.js';
-import type { ShopDashboard, ShopLink, ShopProduct, ShopRow, WebLine } from '../shared/odoo.js';
+import type {
+  ShopDashboard,
+  ShopLink,
+  ShopProduct,
+  ShopRow,
+  WebLine,
+  WebsiteBillMatch,
+  WebsiteBillRule,
+} from '../shared/odoo.js';
 import { OdooClient, checkHost, type ShopApi } from '../adapters/odoo.js';
 import { channels, encodeChannels } from './storage/odoo-channel.js';
 import { PollingLoop } from './polling.js';
-import { InputError } from './validation.js';
+import { InputError, requireCompany, requireText } from './validation.js';
+import {
+  findWebsiteBills,
+  localWebsiteTally,
+  requireWebsiteStock,
+  websiteBillField,
+  websiteOrders,
+  type WebsiteTally,
+} from './odoo-order-matching.js';
 import { websitePools } from './website-reservations.js';
 import { savedFlipkartReservations } from './saved-calculation.js';
 import {
@@ -29,6 +45,8 @@ export interface Channel {
   products: ShopProduct[];
   orders: WebLine[];
   confirmed: string[];
+  billRule?: WebsiteBillRule;
+  billMatches?: WebsiteBillMatch[];
   checked?: string;
   lastRun?: string;
   problem?: string;
@@ -111,6 +129,8 @@ export class OdooService {
       syncQuantity,
     ) => new OdooClient(host, key, fetch, syncQuantity),
     private readonly onPending?: (companyId: string) => void,
+    private readonly websiteTally: WebsiteTally = localWebsiteTally,
+    private readonly refreshStock?: (companyId: string) => Promise<boolean>,
   ) {
     this.shops = channels(store.readOdoo());
     this.poll = new PollingLoop({
@@ -153,6 +173,8 @@ export class OdooService {
       key: this.key,
       blocked: () => this.stopped || this.blocked(),
       client: this.client,
+      websiteTally: this.websiteTally,
+      refreshStock: this.refreshStock,
       save: (next) => {
         const shops = [...this.shops];
         const index = shops.indexOf(shop);
@@ -192,6 +214,22 @@ export class OdooService {
       }
     });
   }
+  async orderMatching(action: string, input: Record<string, unknown>): Promise<unknown> {
+    const shop = this.shops.find(
+      (item) => item.host === input.host && item.companyId === input.companyId,
+    );
+    ensure(shop, 'Choose an Odoo shop linked to this Tally company.');
+    if (action === 'orders') return websiteOrders(shop, this.snapshot());
+    let result: unknown;
+    await this.poll
+      .runScoped(async () => {
+        ensure(this.shops.includes(shop), 'Reload the current Odoo connection.');
+        result = await this.worker(shop).matchOrders(action, input);
+      })
+      .finally(() => this.poll.settingsChanged());
+    return result;
+  }
+
   async command(action: string, input: Record<string, unknown>): Promise<ShopDashboard> {
     if (action === 'status') {
       const shop = this.shops.find((s) => s.host === input.host);
@@ -235,6 +273,8 @@ interface ShopContext {
   save: (data: Channel) => void;
   shops: () => Channel[];
   refreshPeers: (items: Set<string>) => Promise<void>;
+  websiteTally: WebsiteTally;
+  refreshStock?: (companyId: string) => Promise<boolean>;
 }
 class ShopSession {
   constructor(
@@ -243,6 +283,126 @@ class ShopSession {
   ) {}
   private persist() {
     this.context.save(this.data);
+  }
+  async matchOrders(action: string, input: Record<string, unknown>) {
+    ensure(!this.context.blocked(), 'Odoo changes are disabled in this workspace.');
+    const shop = this.data;
+    const snapshot = this.context.snapshot();
+    const tally = this.context.websiteTally;
+    const company = requireCompany(snapshot, shop.companyId);
+    if (action === 'bill-ledgers' || action === 'save-bill-rule') {
+      const ledgers =
+        snapshot.mode === 'demo'
+          ? [{ externalId: 'sample-website-sales', name: 'Sample website sales' }]
+          : await tally(snapshot.settings.tallyUrl).listLedgers({
+              externalId: company.id.slice('tally:'.length),
+              name: company.name,
+            });
+      if (action === 'bill-ledgers') return ledgers;
+      const ledger = ledgers.find((item) => item.externalId === input.ledgerId);
+      ensure(ledger, 'Choose an available Tally ledger.');
+      ensure(
+        !this.context.blocked() &&
+          snapshot.settings.tallyUrl === this.context.snapshot().settings.tallyUrl,
+        'The Tally connection changed. Load the ledgers again.',
+      );
+      shop.billRule = {
+        ledgerId: ledger.externalId,
+        ledgerName: ledger.name,
+        field: websiteBillField(input.field),
+      };
+      this.persist();
+      return websiteOrders(shop, this.context.snapshot());
+    }
+    if (action === 'refresh-orders') {
+      await this.refreshOrders(await this.remote());
+      return websiteOrders(shop, this.context.snapshot());
+    }
+    if (action === 'unlink-bill') {
+      const match = shop.billMatches?.find(
+        (entry) => entry.id === input.billId && entry.orderKey === input.orderKey,
+      );
+      ensure(match, 'This bill match is no longer available.');
+      await this.refreshOrders(await this.remote());
+      ensure(
+        !this.context.blocked() &&
+          match.versions.every((version) => shop.orders.some((line) => line.version === version)),
+        'The website order changed. Verify its current lines before removing this match.',
+      );
+      const versions = new Set(match.versions);
+      this.data = {
+        ...shop,
+        billMatches: shop.billMatches!.filter((entry) => entry !== match),
+        confirmed: shop.confirmed.filter((version) => !versions.has(version)),
+        history: [...shop.history],
+      };
+      this.record('Removed Tally bill match for website order ' + match.order);
+      this.persist();
+      return websiteOrders(this.data, this.context.snapshot());
+    }
+    const claimed = (billId: string) =>
+      this.context.store.marketplaceBillClaimed(company.id, billId);
+    if (action === 'find-bill') {
+      return (await findWebsiteBills(shop, snapshot, tally, input, claimed)).choices;
+    }
+    if (action !== 'confirm-bill')
+      throw new InputError('Unknown Odoo order matching command.', 404);
+    const billId = requireText(input.billId, 'Tally bill');
+    const review = requireText(input.review, 'Bill review');
+    const already = shop.billMatches?.find(
+      (match) =>
+        match.id === billId &&
+        (match.orderKey === input.orderKey || match.order === input.orderKey),
+    );
+    if (already && already.versions.every((version) => shop.confirmed.includes(version)))
+      return websiteOrders(shop, snapshot);
+    await this.refreshOrders(await this.remote());
+    ensure(
+      snapshot.mode === 'demo' || (await this.context.refreshStock?.(company.id)),
+      'Could not refresh Tally stock. The order reservation was kept.',
+    );
+    const checked = this.context.snapshot();
+    const result = await findWebsiteBills(shop, checked, tally, input, claimed);
+    const choice = result.choices.find((candidate) => candidate.id === billId);
+    ensure(
+      choice?.review && choice.review === review,
+      choice?.issue || 'The order or bill changed. Find the bill again.',
+    );
+    const latest = this.context.snapshot();
+    ensure(
+      !this.context.blocked() &&
+        checked.settings.tallyUrl === latest.settings.tallyUrl &&
+        !claimed(billId),
+      'The bill or Tally connection changed while checking the match.',
+    );
+    requireWebsiteStock(latest, result.items);
+    for (const { item } of result.items.values()) {
+      const current = latest.items.find((candidate) => candidate.id === item.id);
+      ensure(
+        current?.version === item.version && current.observedAt === item.observedAt,
+        'Tally stock changed while checking the bill. Review it again.',
+      );
+    }
+    const match: WebsiteBillMatch = {
+      id: billId,
+      number: choice.number,
+      date: choice.date,
+      order: result.order,
+      orderKey: result.key,
+      versions: result.versions,
+      items: [...result.items.keys()],
+      ledgerId: shop.billRule!.ledgerId,
+      matchedAt: now(),
+    };
+    this.data = {
+      ...shop,
+      billMatches: [...(shop.billMatches ?? []), match],
+      confirmed: [...new Set([...shop.confirmed, ...result.versions])],
+      history: [...shop.history],
+    };
+    this.record('Matched website order ' + result.order + ' to Tally bill ' + choice.number);
+    this.persist();
+    return websiteOrders(this.data, latest);
   }
   private record(text: string, productId?: number) {
     this.data.history.unshift({ at: now(), message: text, productId });

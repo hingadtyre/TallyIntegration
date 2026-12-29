@@ -26,6 +26,7 @@ const viewerGet = new Set([
 ]);
 const viewerPost = new Set([
   '/api/odoo/status',
+  '/api/odoo/orders',
   '/api/hosted/logout',
   '/api/billing/workspace',
   '/api/billing/pending/saved',
