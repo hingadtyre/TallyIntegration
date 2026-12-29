@@ -14,6 +14,7 @@ import { inspectPilotBackup, restorePilotBackup } from '../../src/server/restore
 import { acquireWorkspaceOwnership } from '../../src/server/runtime.js';
 import { initialState } from '../../src/server/seed.js';
 import { InventoryService } from '../../src/server/service.js';
+import { writeOdooChannel, readOdooChannel } from '../../src/server/storage/odoo-channel.js';
 import { Store } from '../../src/server/store.js';
 import { readSnapshot } from '../../src/server/storage/records.js';
 import { backupDigest } from '../../src/server/storage/backup.js';
@@ -962,4 +963,73 @@ test('the technician command inspects and restores from another working folder w
   assert.equal(restored.status, 0, restored.stderr);
   assert.match(restored.stdout, /Offline pilot restore completed/);
   assert.equal(queryFile(f.destination, readSnapshot).items.length, f.saved.items.length);
+});
+
+for (const local of [false, true]) {
+  test(
+    'restore preserves Odoo commitments with all writes paused, local shop ' + local,
+    async (t) => {
+      const f = await fixture(t);
+      const item = f.saved.items[0];
+      const product = {
+        id: 12,
+        name: 'Test tyre',
+        reference: 'Test',
+        variant: 13,
+        unit: 1,
+        published: true,
+        quantity: 1,
+        canPublish: true,
+        edited: 'v1',
+        url: '',
+      };
+      const shop = {
+        host: 'sample.odoo.com',
+        companyId: item.companyId,
+        syncQuantity: true,
+        enabled: true,
+        products: [product],
+        links: [
+          {
+            product,
+            packSize: 2,
+            paused: false,
+            hidden: false,
+            webOnly: false,
+            itemId: item.id,
+            itemName: item.name,
+            unit: item.unit,
+            checked: 'today',
+            draft: { id: 'old' },
+          },
+        ],
+        orders: [{ id: 5, order: 'SO5', variant: 13, version: 'v5', units: 1 }],
+        confirmed: [],
+        checked: 'today',
+        history: [],
+      };
+      customizeBackup(f.backupFile, (db) => writeOdooChannel(db, JSON.stringify(shop)));
+      if (local) {
+        shop.orders[0].units = 2;
+        queryFile(f.destination, (db) => writeOdooChannel(db, JSON.stringify(shop)));
+      }
+      await restorePilotBackup(restoreOptions(f));
+      const result = JSON.parse(queryFile(f.destination, readOdooChannel)!);
+      assert.equal(result.enabled, false);
+      assert.equal(result.checked, undefined);
+      assert.equal(result.links[0].draft, undefined);
+      assert.equal(result.links[0].checked, undefined);
+      assert.equal(result.links[0].paused, true);
+      assert.deepEqual(result.orders, shop.orders);
+    },
+  );
+}
+test('restore refuses conflicting Odoo shop identities before replacement', async (t) => {
+  const f = await fixture(t);
+  const shop = { companyId: f.saved.companies[0].id, host: 'sample.odoo.com', links: [] };
+  customizeBackup(f.backupFile, (db) => writeOdooChannel(db, JSON.stringify(shop)));
+  shop.host = 'other.odoo.com';
+  queryFile(f.destination, (db) => writeOdooChannel(db, JSON.stringify(shop)));
+  await assert.rejects(restorePilotBackup(restoreOptions(f)), /conflicts with the current Odoo/);
+  assert.equal(queryFile(f.destination, readOdooChannel), JSON.stringify(shop));
 });

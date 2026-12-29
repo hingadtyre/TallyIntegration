@@ -142,6 +142,17 @@ function ReservationBreakdown({
         {formatQuantity(balance.units)} {unit} reserved for orders
       </strong>
       <ul>
+        {balance.website && (
+          <li>
+            <div className="reservation-line">
+              <span>Odoo website</span>
+              <b>{formatQuantity(balance.website.units)}</b>
+            </div>
+            {balance.website.checkedAt && (
+              <small>Orders checked through {formatDateTime(balance.website.checkedAt)}</small>
+            )}
+          </li>
+        )}
         {(sources?.sellers ?? bySeller).map((seller) => {
           const units = sellerUnits.get(seller.accountId) ?? 0;
           const rows = orders.get(seller.accountId) ?? [];

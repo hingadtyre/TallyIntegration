@@ -55,11 +55,15 @@ type OpenInventory = (
 export function MarketplacesScreen({
   mode,
   accountChecks,
+  shopAccount,
+  hasShop,
   active = true,
   onOpenInventory,
 }: {
   mode: Snapshot['mode'];
   accountChecks?: Snapshot['accounts'];
+  shopAccount?: (close?: () => void) => React.ReactNode;
+  hasShop?: boolean;
   active?: boolean;
   onOpenInventory: OpenInventory;
 }) {
@@ -69,7 +73,7 @@ export function MarketplacesScreen({
   const [error, setError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const [form, setForm] = useState<'add' | MarketplaceAccount | null>(null);
+  const [form, setForm] = useState<'add' | 'odoo' | MarketplaceAccount | null>(null);
   const [imports, setImports] = useState<Record<string, ListingImport>>({});
   const importing = useRef(new Set<string>());
   const updatesDuringAccountRead = useRef<Map<string, MarketplaceAccount> | null>(null);
@@ -197,7 +201,7 @@ export function MarketplacesScreen({
               </button>
             </div>
           )}
-          {!loading && !error && !accounts.length && (
+          {!loading && !error && !accounts.length && !hasShop && (
             <div className="panel marketplace-empty">
               <Icon name="box" />
               <h2>Add your first marketplace account</h2>
@@ -205,6 +209,7 @@ export function MarketplacesScreen({
             </div>
           )}
           <div className="marketplace-account-grid">
+            {!loading && hasShop && shopAccount?.()}
             {!loading &&
               accounts.map((item) => (
                 <MarketplaceAccountRow
@@ -219,17 +224,20 @@ export function MarketplacesScreen({
           </div>
         </>
       )}
-      {form && (
-        <MarketplaceAccountForm
-          account={form === 'add' ? undefined : form}
-          demo={mode === 'demo'}
-          onClose={() => setForm(null)}
-          onSaved={(next) => {
-            updateAccount(next);
-            setForm(null);
-          }}
-        />
-      )}
+      {form === 'odoo'
+        ? shopAccount?.(() => setForm(null))
+        : form && (
+            <MarketplaceAccountForm
+              onOdoo={!hasShop && shopAccount ? () => setForm('odoo') : undefined}
+              account={form === 'add' ? undefined : form}
+              demo={mode === 'demo'}
+              onClose={() => setForm(null)}
+              onSaved={(next) => {
+                updateAccount(next);
+                setForm(null);
+              }}
+            />
+          )}
     </section>
   );
 }

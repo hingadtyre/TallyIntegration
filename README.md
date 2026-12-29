@@ -1,6 +1,6 @@
 # Stockbridge · Tally inventory integration
 
-A local Windows dashboard for reviewing Tally stock and managing marketplace listings. Flipkart is the only supported marketplace today. The approved product design is in [architecture.md](docs/design/architecture.md) and [marketplace listing management](docs/design/marketplace-listings.md).
+A local Windows dashboard for reviewing Tally stock and managing marketplace listings. Flipkart supports seller listings and stock publication. Owners can also connect one Odoo Online tyre shop under **Marketplaces → Add account**, then switch marketplaces in **Inventory**. See [Odoo setup](docs/customer-setup.md#odoo-tyre-shop) for the two stock modes, order checks and checkout limits. Orders on either marketplace reserve units on both for the same mapped Tally item. This integration requires working JSON-2 access. The approved product design is in [architecture.md](docs/design/architecture.md) and [marketplace listing management](docs/design/marketplace-listings.md).
 
 This is the development project, not the customer's Tally machine. Use sample data here. Follow the [plain-language customer setup guide](docs/customer-setup.md); a shorter guide is also built into **Connections**. A new live **Marketplaces** page starts with **Add account**, without sample sellers.
 

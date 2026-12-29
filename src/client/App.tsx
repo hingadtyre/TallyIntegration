@@ -16,11 +16,13 @@ import { BillingScreen } from './screens/BillingScreen.js';
 
 import type { TrackedOrderViews } from './screens/useTrackedOrderPage.js';
 
+import { useOdoo, OdooAccount } from './screens/OdooScreen.js';
 const DocumentsScreen = lazy(() => import('./screens/DocumentsScreen.js'));
 const QuotationsScreen = lazy(() => import('./screens/QuotationsScreen.js'));
 const screens = {
   inventory: 'Inventory',
   marketplaces: 'Marketplaces',
+
   billing: 'Order matching',
   documents: 'Documents',
   quotations: 'Quotations',
@@ -62,6 +64,13 @@ export function App() {
     state?.accounts.find((account) => account.id === selectedAccountId)?.id ??
     state?.accounts[0]?.id ??
     '';
+  const [shopSelected, setShopSelected] = useState(savedView?.marketplace === 'odoo');
+  const odoo = shopSelected && !state?.viewer;
+  const shop = useOdoo(
+    !!state && !state.viewer && (screen === 'marketplaces' || (screen === 'inventory' && odoo)),
+    companyId,
+    !!state?.hostedReadOnly,
+  );
   const loaded = !!state;
   useLayoutEffect(() => {
     if (!loaded) return;
@@ -71,10 +80,13 @@ export function App() {
     }
     // Requesting the desktop site reloads the current history entry on a phone.
     window.history.replaceState(
-      { ...window.history.state, stockbridgeView: { screen, companyId, accountId } },
+      {
+        ...window.history.state,
+        stockbridgeView: { screen, companyId, accountId, marketplace: odoo ? 'odoo' : 'flipkart' },
+      },
       '',
     );
-  }, [loaded, selectedScreen, screen, companyId, accountId]);
+  }, [loaded, selectedScreen, screen, companyId, accountId, odoo]);
   const openingCheck = useOpeningReservationCheck(
     company,
     screen === 'inventory' && !state?.viewer,
@@ -307,6 +319,15 @@ export function App() {
 
           <div hidden={screen !== 'inventory'}>
             <InventoryScreen
+              shop={odoo ? shop : undefined}
+              onMarketChange={(next) => {
+                if (next !== odoo && canSwitch(true)) {
+                  setMarketplaceTarget(null);
+                  setShopSelected(next);
+                  workspace.clearActionFeedback();
+                }
+              }}
+              openAccounts={() => selectScreen('marketplaces')}
               openingCheck={openingCheck}
               initialListing={
                 marketplaceTarget && 'listingId' in marketplaceTarget ? marketplaceTarget : null
@@ -335,6 +356,26 @@ export function App() {
           <MarketplacesScreen
             active={screen === 'marketplaces'}
             accountChecks={state.accounts}
+            hasShop={!!shop.data?.connected}
+            shopAccount={
+              state.viewer
+                ? undefined
+                : (close) => (
+                    <OdooAccount
+                      state={state}
+                      shop={shop}
+                      companyId={companyId}
+                      close={close}
+                      onOpen={(id) => {
+                        if (!canSwitch(true)) return;
+                        setMarketplaceTarget(null);
+                        setSelectedCompanyId(id);
+                        setShopSelected(true);
+                        selectScreen('inventory');
+                      }}
+                    />
+                  )
+            }
             mode={state.mode}
             onOpenInventory={async (target, stillOpen) => {
               if ('listingId' in target) {
@@ -359,6 +400,7 @@ export function App() {
               if (!canSwitch(true)) return;
               setSelectedCompanyId('review' in target ? target.review.companyId : target.companyId);
               setSelectedAccountId(target.accountId);
+              setShopSelected(false);
               setMarketplaceTarget(target);
               setInventoryReset((count) => count + 1);
               selectScreen('inventory', 'listingId' in target);

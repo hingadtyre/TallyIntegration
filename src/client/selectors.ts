@@ -40,6 +40,7 @@ export interface InventoryFilters {
   sort?: StockSort;
 }
 export interface ItemGroup {
+  shop?: import('../shared/odoo.js').ShopRow[];
   item: StockItem;
   listings: Listing[];
 }
@@ -63,17 +64,20 @@ export function inventoryGroups(
   state: Snapshot,
   filters: InventoryFilters,
   reviewDraftIds?: Set<string>,
+  shop?: Map<string, import('../shared/odoo.js').ShopRow[]>,
 ): ItemGroup[] {
   const terms = filters.query.toLocaleLowerCase().match(/\S+/gu) ?? [];
   const drafts =
     filters.view === 'drafts' ? (reviewDraftIds ?? inventoryReviewDraftIds(state)) : null;
   const byItem = new Map<string, Listing[]>();
-  for (const listing of state.listings) {
-    if (!listing.itemId || (filters.accountId && listing.accountId !== filters.accountId)) continue;
-    const siblings = byItem.get(listing.itemId);
-    if (siblings) siblings.push(listing);
-    else byItem.set(listing.itemId, [listing]);
-  }
+  if (!shop)
+    for (const listing of state.listings) {
+      if (!listing.itemId || (filters.accountId && listing.accountId !== filters.accountId))
+        continue;
+      const siblings = byItem.get(listing.itemId);
+      if (siblings) siblings.push(listing);
+      else byItem.set(listing.itemId, [listing]);
+    }
   const { column, direction } = filters.sort ?? defaultStockSort;
   const sign = direction === 'ascending' ? 1 : -1;
   const check = state.inventoryReservations?.[filters.companyId];
@@ -84,6 +88,23 @@ export function inventoryGroups(
     .map((item) => {
       const itemText = `${item.name} ${item.brand} ${item.externalId}`.toLocaleLowerCase();
       const remainingTerms = terms.filter((term) => !itemText.includes(term));
+      if (shop) {
+        const children = shop.get(item.id) ?? [];
+        const matching = children.filter(
+          ({ product: p, link }) =>
+            (!filters.pack || String(link?.packSize ?? 1) === filters.pack) &&
+            remainingTerms.every((t) =>
+              [p.name, p.id, p.reference].join(' ').toLocaleLowerCase().includes(t),
+            ),
+        );
+        return {
+          item,
+          listings: [],
+          shop: matching,
+          visible:
+            matching.length > 0 || (!children.length && !filters.pack && !remainingTerms.length),
+        };
+      }
       const allChildren = byItem.get(item.id) ?? [];
       const listings = allChildren.filter((listing) => {
         if (drafts && !drafts.has(listing.id)) return false;
@@ -113,7 +134,13 @@ export function inventoryGroups(
       item.id,
       column === 'physical'
         ? item.physical
-        : displayedAvailability(item, check?.items[item.id], !!check?.blockers?.[item.id]?.length),
+        : shop
+          ? (shop.get(item.id)?.find((r) => r.balance !== undefined)?.balance ?? null)
+          : displayedAvailability(
+              item,
+              check?.items[item.id],
+              !!check?.blockers?.[item.id]?.length,
+            ),
     ]),
   );
   return groups.sort(({ item: a }, { item: b }) => {

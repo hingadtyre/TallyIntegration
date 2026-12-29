@@ -53,7 +53,7 @@ export class HostedWorkspace {
   private readonly db;
   private readonly login: WorkspaceLogin;
   readonly bridge: HostedBridge;
-  private readonly protector: HostedCredentialProtector;
+  readonly protector: HostedCredentialProtector;
   private readonly cutover = new CutoverReview();
   constructor(
     origin: string,

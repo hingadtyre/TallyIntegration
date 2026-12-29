@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { TallyClient } from '../adapters/tally.js';
+import { displayWebsiteReservations } from './website-reservations.js';
 import { availableForMarketplaces } from '../domain/stock-policy.js';
 import {
   billingOnlyMapping,
@@ -371,6 +372,12 @@ export class InventoryService {
       if (state.mode === 'live' && listing.productUrl) row.productUrl = listing.productUrl;
     }
     state.inventoryReservations = this.store.readInventoryReservations();
+    displayWebsiteReservations(
+      this.store.websitePools(),
+      state.inventoryReservations,
+      state.items,
+      state.settings.marketplaceSeconds,
+    );
     this.marketplaces?.describeAutomation(state, market, state.listings, catalog);
     const marketplaceAccounts = new Map(market.accounts.map((account) => [account.id, account]));
     for (const account of state.accounts) {
@@ -1903,12 +1910,16 @@ export class InventoryService {
       });
   }
 
+  ordersPending(id: string, batch?: object) {
+    if (batch && this.publishingBatches.has(batch)) return;
+    this.pendingOrderWakes.set(id, batch);
+    this.wakeForOrders();
+  }
+
   start(): void {
-    this.unsubscribeOrders ??= this.marketplaces?.onStockOrdersPending((id, batch) => {
-      if (batch && this.publishingBatches.has(batch)) return;
-      this.pendingOrderWakes.set(id, batch);
-      this.wakeForOrders();
-    });
+    this.unsubscribeOrders ??= this.marketplaces?.onStockOrdersPending((id, batch) =>
+      this.ordersPending(id, batch),
+    );
     this.catalogPolling.start();
     this.confirmationPolling.start();
     this.orderPolling.start();

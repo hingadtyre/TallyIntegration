@@ -1,3 +1,5 @@
+import { websitePools } from './website-reservations.js';
+import { readOdooChannel, writeOdooChannel } from './storage/odoo-channel.js';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -108,6 +110,66 @@ export class Store {
   readonly migrationBackupPath: string | null;
   private readonly database: DatabaseSync;
   readonly quotations: Quotations;
+
+  readOdoo(): string | undefined {
+    return readOdooChannel(this.database);
+  }
+
+  private pools?: ReturnType<typeof websitePools>;
+  websitePools() {
+    return (this.pools ??= websitePools(JSON.parse(this.readOdoo() ?? 'null')));
+  }
+
+  saveOdoo(body: string) {
+    const previous = this.websitePools();
+    const next = websitePools(JSON.parse(body));
+    const changed = new Set(
+      [...next]
+        .filter(
+          ([id, pool]) =>
+            !pool.invalid &&
+            !!pool.checked &&
+            (pool.units !== (previous.get(id)?.units ?? 0) || previous.get(id)?.invalid),
+        )
+        .map(([id]) => id),
+    );
+    let wake: string | undefined;
+    if (!changed.size) writeOdooChannel(this.database, body);
+    else
+      this.update((state) => {
+        // Commit the order snapshot and queued work together, including on restart.
+        writeOdooChannel(this.database, body);
+        invalidateReservationDrafts(state, changed);
+        const token = randomUUID();
+        const items = new Map(state.items.map((i) => [i.id, i]));
+        for (const listing of state.listings) {
+          const id = listing.itemId;
+          if (
+            !id ||
+            !changed.has(id) ||
+            !listing.verified ||
+            listing.paused ||
+            billingOnlyMapping(listing)
+          )
+            continue;
+          const pool = next.get(id)!;
+          const item = items.get(id);
+          if (
+            item?.companyId !== pool.companyId ||
+            !state.companies.some((c) => c.id === pool.companyId && c.automation)
+          )
+            continue;
+          // New commitments use the sale queue, which can only reduce stock.
+          // A release needs a full check so eligible listings can recover.
+          if (pool.units < (previous.get(id)?.units ?? 0))
+            listing.syncPendingItemVersion = item.version;
+          listing.orderSyncPending = token;
+          wake = pool.companyId;
+        }
+      });
+    this.pools = next;
+    return wake;
+  }
   readonly documents: Documents;
 
   constructor(

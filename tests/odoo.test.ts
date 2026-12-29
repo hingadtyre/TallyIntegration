@@ -1,0 +1,451 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkHost, OdooClient, type ShopApi } from '../src/adapters/odoo.js';
+import { OdooService } from '../src/server/odoo-service.js';
+import { planRow } from '../src/server/odoo-policy.js';
+import { Store } from '../src/server/store.js';
+import { initialState } from '../src/server/seed.js';
+import type { ShopProduct, WebLine } from '../src/shared/odoo.js';
+
+function harness(t: TestContext, syncQuantity = true) {
+  const dir = mkdtempSync(join(tmpdir(), 'stockbridge-shop-'));
+  const store = new Store(join(dir, 'live.sqlite'), 'live');
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const state = initialState('demo', '');
+  state.mode = 'live';
+  state.connection.tally = 'online';
+  const [item] = state.items;
+  const listings = state.listings;
+  state.listings = [];
+  const p: ShopProduct = {
+    id: 115,
+    name: 'Example tyre',
+    reference: '105039',
+    unit: 1,
+    variant: 161,
+    quantity: syncQuantity ? 0 : null,
+    canPublish: true,
+    published: true,
+    edited: 'v1',
+    url: '',
+  };
+  const pair = { ...p, name: 'Pair listing', variant: 162, id: 116 };
+  const writes: number[] = [];
+  const orders: WebLine[] = [];
+  const flags = { blocked: false, timeout: false, concurrent: false };
+  const api: ShopApi = {
+    catalog: async () => [{ ...p }, { ...pair }],
+    orders: async () => structuredClone(orders),
+    read: async (id) => {
+      if (id === 116) return { ...pair };
+      if (flags.concurrent) p.edited = 'manual';
+      return { ...p };
+    },
+    update: async (id, qty, publish) => {
+      if (id === 116) {
+        pair.quantity = syncQuantity ? qty : null;
+        pair.published = publish ?? pair.published;
+        pair.edited += '.';
+        return;
+      }
+      assert.equal(id, p.id);
+      writes.push(qty);
+      if (syncQuantity) p.quantity = qty;
+      p.published = publish ?? p.published;
+      p.edited = 'updated-' + writes.length;
+      if (flags.timeout) throw new Error('interrupted');
+    },
+  };
+  const key = 'dummy-credential-for-test';
+  const service = () =>
+    new OdooService(
+      store,
+      () => state,
+      { save: async () => {}, read: async () => key, clear: () => {} },
+      () => flags.blocked,
+      (_h, _k, q) => {
+        assert.equal(q, syncQuantity);
+        return api;
+      },
+    );
+  const shop = service();
+  const base = { companyId: item.companyId, host: 'example.odoo.com' };
+  const connect = () => shop.command('connect', { ...base, key, syncQuantity });
+  const identity = () => ({
+    ...base,
+    id: p.id,
+    edited: p.edited,
+    itemId: item.id,
+    itemName: item.name,
+    unit: item.unit,
+    webOnly: true,
+  });
+  const link = () => shop.command('link', identity());
+  const sync = () => shop.command('sync', base);
+  return {
+    state,
+    item,
+    p,
+    pair,
+    store,
+    shop,
+    service,
+    identity,
+    base,
+    link,
+    sync,
+    connect,
+    writes,
+    orders,
+    flags,
+    listings,
+    api,
+    key,
+  };
+}
+test('connection, preview and unverified default zero never publish or alter stock', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.shop.command('preview', h.base);
+  await h.sync();
+  assert.deepEqual(h.writes, []);
+  assert.ok(!h.store.readOdoo()?.includes(h.key));
+  await assert.rejects(h.shop.command('link', { ...h.identity(), itemName: 'changed' }), /Verify/);
+  await assert.rejects(
+    h.shop.command('link', { ...h.identity(), companyId: 'elsewhere' }),
+    /company/,
+  );
+  h.flags.blocked = true;
+  await assert.rejects(h.link(), /disabled/);
+});
+for (const quantity of [true, false]) {
+  test(
+    'verified link auto-syncs, hides and restores after restart, quantity mode ' + quantity,
+    async (t) => {
+      const h = harness(t, quantity);
+      await h.connect();
+      h.item.keepBackUnits = 1;
+      const first = await h.link();
+      assert.equal(first.rows[0].available, 3);
+      assert.equal(h.p.quantity, quantity ? 3 : null);
+      await h.sync();
+      assert.equal(h.writes.length, quantity ? 1 : 0);
+      h.item.physical = 1;
+      const hidden = await h.sync();
+      assert.equal(h.p.published, false);
+      assert.ok(hidden.rows[0].link?.hidden);
+      h.item.physical = 4;
+      const result = await h.service().command('sync', h.base);
+      assert.equal(result.syncQuantity, quantity);
+      assert.equal(h.p.published, true);
+      assert.equal(h.p.quantity, quantity ? 3 : null);
+      assert.deepEqual(h.writes, quantity ? [3, 0, 3] : [0, 3]);
+    },
+  );
+  test('JSON-2 adapter limits fields and writes to the selected mode ' + quantity, async () => {
+    const bodies: { fields?: string[]; vals?: object }[] = [];
+    const transport: typeof fetch = async (url, init) => {
+      assert.equal(init?.redirect, 'error');
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json(
+        String(url).endsWith('/write')
+          ? true
+          : String(url).includes('public.category')
+            ? [{ id: 1 }]
+            : [
+                {
+                  id: 1,
+                  active: true,
+                  sale_ok: true,
+                  product_variant_ids: [11],
+                  is_published: true,
+                  can_publish: true,
+                  uom_id: [1, 'Units'],
+                  write_date: 'now',
+                  ...(quantity ? { x_available_qty: 4 } : {}),
+                },
+              ],
+      );
+    };
+    const api = new OdooClient('https://example.odoo.com/', 'sample', transport, quantity);
+    const [p] = await api.catalog();
+    assert.equal(p.quantity, quantity ? 4 : null);
+    assert.equal(bodies[1].fields?.includes('x_available_qty'), quantity);
+    await api.update(1, 0, false);
+    assert.deepEqual(
+      bodies[2].vals,
+      quantity ? { x_available_qty: 0, is_published: false } : { is_published: false },
+    );
+    if (!quantity) await assert.rejects(api.update(1, 4), /publication/);
+  });
+}
+test('stale stock suppresses the managed count without hiding, manual overrides pause', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  h.item.observedAt = '2020-01-01T00:00:00Z';
+  h.item.physical = 0;
+  await h.sync();
+  assert.equal(h.p.quantity, 0);
+  assert.equal(h.p.published, true);
+  h.item.observedAt = new Date().toISOString();
+  h.state.connection.tally = 'offline';
+  await h.sync();
+  assert.equal(h.p.published, true);
+  h.state.connection.tally = 'online';
+  h.p.published = false;
+  h.p.edited = 'manual';
+  h.item.physical = 9;
+  const result = await h.sync();
+  assert.ok(result.rows[0].link?.paused);
+  assert.deepEqual(h.writes, [4, 0]);
+  await assert.rejects(h.shop.command('resume', h.identity()), /hidden manually/);
+});
+test('an unacknowledged hide never grants automatic restoration rights', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  h.item.physical = 0;
+  h.flags.timeout = true;
+  const result = await h.link();
+  assert.ok(result.rows[0].link?.paused);
+  assert.equal(result.rows[0].link?.hidden, false);
+  h.item.physical = 6;
+  await h.sync();
+  assert.deepEqual(h.writes, [0]);
+  assert.equal(h.p.published, false);
+});
+test('changed remote version between scan and write pauses the mapping', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  h.flags.concurrent = true;
+  h.item.physical = 0;
+  assert.equal((await h.sync()).rows[0].action, 'Pause');
+  assert.deepEqual(h.writes, [4]);
+});
+test('website lines reserve until Tally confirmation, a revised line reserves again', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  h.orders.push({ id: 1, variant: h.p.variant, order: 'S001', units: 2, version: '1' });
+  await h.link();
+  assert.equal(h.p.quantity, 2);
+  h.item.physical = 2;
+  h.item.version++;
+  await assert.rejects(
+    h.shop.command('deducted', { ...h.identity(), version: '1', itemVersion: 1 }),
+    /deduction/,
+  );
+  await h.shop.command('deducted', { ...h.identity(), version: '1', itemVersion: 2 });
+  assert.deepEqual(h.writes, [2]);
+  h.orders[0].version = '2';
+  await h.sync();
+  assert.equal(h.p.published, false);
+});
+test('shared Flipkart balances require verified recent reservations, ignoring advertising rules', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  const result = await h.link();
+  const link = { ...result.rows[0].link!, webOnly: false };
+  h.state.listings = h.listings;
+  const at = new Date().toISOString();
+  const plan = (fallback: boolean, checkedAt: string) =>
+    planRow(h.state, h.p, link, h.item, [], () => ({ units: 3, fallback, checkedAt }), at);
+  assert.equal(plan(false, at).available, 1);
+  assert.equal(plan(true, at).available, null);
+  assert.equal(plan(false, '2020-01-01').available, null);
+  assert.equal((await h.sync()).rows[0].action, 'Pause');
+});
+for (const quantity of [true, false]) {
+  test(
+    'Set to zero waits for review and keeps a manual hold until reviewed resume, mode ' + quantity,
+    async (t) => {
+      const h = harness(t, quantity);
+      await h.connect();
+      await h.link();
+      const draft = async (kind: string) =>
+        (await h.shop.command('draft', { ...h.base, kind, ids: ['115'] })).rows[0].link!.draft!;
+      const publish = (id: string) => h.shop.command('publish', { ...h.base, tokens: [id] });
+      const zero = await draft('zero');
+      assert.equal(zero.quantity, 0);
+      assert.equal(h.p.published, true);
+      const result = await publish(zero.id);
+      assert.equal(h.p.published, false);
+      assert.ok(result.rows[0].link!.paused);
+      h.item.physical = 9;
+      await h.sync();
+      assert.equal(h.p.published, false);
+      await assert.rejects(publish(zero.id), /changed/);
+      const resume = await draft('resume');
+      assert.equal(resume.quantity, 9);
+      assert.equal(h.p.published, false);
+      const resumed = await publish(resume.id);
+      assert.equal(h.p.published, true);
+      assert.equal(resumed.rows[0].link!.paused, false);
+      assert.equal(h.p.quantity, quantity ? 9 : null);
+    },
+  );
+}
+test('Calculate is local, publish rechecks the proposed count and discard is scoped', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  h.item.physical = 9;
+  const input = { ...h.base, kind: 'calculate', ids: ['115'] };
+  const drafted = await h.shop.command('draft', input);
+  const d = drafted.rows[0].link!.draft!;
+  assert.equal(d.quantity, 9);
+  assert.equal(h.p.quantity, 4);
+  h.item.physical = 7;
+  const review = { ...h.base, tokens: [d.id] };
+  const held = await h.shop.command('publish', review);
+  assert.equal(h.p.quantity, 4);
+  assert.match(held.feedback![0], /Held/);
+  await h.shop.command('discard', review);
+  await assert.rejects(h.shop.command('publish', review), /changed/);
+});
+test('singles and pairs share order commitments and cannot silently convert an open order', async (t) => {
+  const h = harness(t);
+  h.item.physical = 5;
+  await h.connect();
+  await h.link();
+  const pair = await h.shop.command('link', {
+    ...h.identity(),
+    id: 116,
+    edited: h.pair.edited,
+    packSize: 2,
+  });
+  assert.deepEqual(
+    pair.rows.map((r) => r.available),
+    [5, 2],
+  );
+  h.orders.push({ id: 1, variant: 162, order: 'WEB', units: 2, version: 'two-pairs' });
+  const checked = await h.sync();
+  assert.deepEqual(
+    checked.rows.map((r) => r.available),
+    [1, 0],
+  );
+  assert.deepEqual(
+    checked.rows.map((r) => r.web),
+    [4, 4],
+  );
+  assert.equal(h.pair.published, false);
+  assert.equal(h.p.published, true);
+  await assert.rejects(
+    h.shop.command('pack', { ...h.base, id: 116, edited: h.pair.edited, previous: 2, packSize: 4 }),
+    /deductions/,
+  );
+  h.orders.length = 0;
+  await h.sync();
+  assert.equal(h.pair.published, true);
+  const changed = await h.shop.command('pack', {
+    ...h.base,
+    id: 116,
+    edited: h.pair.edited,
+    previous: 2,
+    packSize: 4,
+  });
+  assert.equal(changed.rows[1].available, 1);
+  assert.equal(h.pair.quantity, 1);
+});
+
+test('the shop key can only be used with a single Odoo Online hostname', () => {
+  for (const host of [
+    'http://example.odoo.com',
+    'example.odoo.com.evil',
+    'user@example.odoo.com',
+    'example.odoo.com/path',
+    '127.0.0.1',
+  ])
+    assert.throws(() => checkHost(host));
+});
+
+for (const reviewed of [false, true]) {
+  test(
+    'an owner edit during order refresh prevents a stock write, reviewed ' + reviewed,
+    async (t) => {
+      const h = harness(t);
+      await h.connect();
+      await h.link();
+      h.item.physical = 0;
+      const draft = await h.shop.command('draft', { ...h.base, kind: 'calculate', ids: ['115'] });
+      let reads = 0;
+      h.api.orders = async () => {
+        if (++reads === 2) {
+          h.p.edited = 'owner';
+          h.p.quantity = 17;
+        }
+        return [];
+      };
+      const result = reviewed
+        ? await h.shop.command('publish', { ...h.base, tokens: [draft.rows[0].link!.draft!.id] })
+        : await h.sync();
+      assert.equal(reads, 2);
+      assert.deepEqual(h.writes, [4]);
+      assert.equal(h.p.quantity, 17);
+      assert.equal(result.rows[0].link!.hidden, false);
+      assert.equal(result.rows[0].action, 'Pause');
+    },
+  );
+}
+for (const removed of [false, true]) {
+  test(
+    'retain order deductions for a changed variant or missing product, removed ' + removed,
+    async (t) => {
+      const h = harness(t);
+      await h.connect();
+      await h.shop.command('link', { ...h.identity(), packSize: 2 });
+      const sale = { id: 1, variant: h.p.variant, order: 'SO1', units: 1, version: 'first' };
+      h.orders.push(sale);
+      await h.sync();
+      h.api.catalog = async () => (removed ? [] : [{ ...h.p, variant: 999 }]);
+      h.api.orders = async (products) =>
+        products.some((p) => p.variant === sale.variant) ? [sale] : [];
+      const row = (await h.sync()).rows[0];
+      assert.equal(row.action, 'Pause');
+      assert.equal(row.lines[0].units, 2);
+      h.item.physical = 2;
+      h.item.version++;
+      const result = await h.shop.command('deducted', {
+        ...h.identity(),
+        version: sale.version,
+        itemVersion: h.item.version,
+      });
+      assert.deepEqual(result.rows[0].lines, []);
+      assert.equal(result.rows[0].action, 'Pause');
+      await h.shop.command('unlink', h.identity());
+    },
+  );
+}
+test('a missing reserved website sale needs visible cancellation evidence', async () => {
+  const line = { id: 5, variant: 12, units: 2, version: 'v1', order: 'SO5' };
+  const p: ShopProduct = {
+    id: 10,
+    variant: 12,
+    name: 'Tyre',
+    unit: 1,
+    canPublish: true,
+    published: true,
+    edited: 'v1',
+    reference: '',
+    quantity: 2,
+    url: '',
+  };
+  let cancelled = false;
+  const api = new OdooClient('sample.odoo.com', 'test', async (_url, init) => {
+    const { domain } = JSON.parse(String(init?.body));
+    if (domain.some((part: unknown[]) => part[2] === 'cancel')) {
+      assert.deepEqual(domain[0], ['id', 'in', [5]]);
+      return Response.json(cancelled ? [{ id: 5 }] : []);
+    }
+    return Response.json([]);
+  });
+  await assert.rejects(api.orders([p], [line]), /Cannot verify/);
+  cancelled = true;
+  assert.deepEqual(await api.orders([p], [line]), []);
+});

@@ -22,6 +22,7 @@ export function fixture(
   t: TestContext,
   mode: 'live' | 'demo' = 'live',
   billingSources?: BillingSources,
+  refreshWebsite?: (companyId: string) => Promise<void>,
 ) {
   const base = serverFixture(t, mode);
   const credentials = new Map<string, string>();
@@ -121,6 +122,7 @@ export function fixture(
     },
   };
   let service = new MarketplaceService(base.store, base.folder, {
+    refreshWebsite,
     client,
     createConnection,
     billingSources,
@@ -221,6 +223,7 @@ export async function mappedInventory(
     physical?: number;
     reportedSellerId?: string | null;
     additionalStock?: TallyStockItem[];
+    refreshWebsite?: (companyId: string) => Promise<void>;
     orderReader?: BillingSources['orders'];
     onLedgerRead?: () => void;
   } = {},
@@ -243,31 +246,36 @@ export async function mappedInventory(
   let failOrders = false;
   let partialOrders = false;
   let beforeOrders: (() => Promise<void>) | undefined;
-  const f = fixture(t, 'live', {
-    tally: () => ({
-      listLedgers: async () => {
-        checkTallyConnection();
-        return [{ externalId: 'flipkart-ledger', name: 'Flipkart sales' }];
-      },
-      readStock,
-      readSalesBills: async () => {
-        options.onLedgerRead?.();
-        checkTallyConnection();
-        return structuredClone(bills);
-      },
-    }),
-    orders: options.orderReader ?? {
-      readOrders: async () => structuredClone(orders),
-      async readStockOrders(token, _from, _to, _invoices, _history, _follow, onIncomplete) {
-        if (partialOrders) onIncomplete?.();
-        if (failOrders) throw new Error('Order read unavailable');
-        const action = beforeOrders;
-        beforeOrders = undefined;
-        await action?.();
-        return structuredClone(ordersBySeller.get(token) ?? []);
+  const f = fixture(
+    t,
+    'live',
+    {
+      tally: () => ({
+        listLedgers: async () => {
+          checkTallyConnection();
+          return [{ externalId: 'flipkart-ledger', name: 'Flipkart sales' }];
+        },
+        readStock,
+        readSalesBills: async () => {
+          options.onLedgerRead?.();
+          checkTallyConnection();
+          return structuredClone(bills);
+        },
+      }),
+      orders: options.orderReader ?? {
+        readOrders: async () => structuredClone(orders),
+        async readStockOrders(token, _from, _to, _invoices, _history, _follow, onIncomplete) {
+          if (partialOrders) onIncomplete?.();
+          if (failOrders) throw new Error('Order read unavailable');
+          const action = beforeOrders;
+          beforeOrders = undefined;
+          await action?.();
+          return structuredClone(ordersBySeller.get(token) ?? []);
+        },
       },
     },
-  });
+    options.refreshWebsite,
+  );
   const account = await f.add('seller-a', options.reportedSellerId);
   const remote = f.remote.get('seller-a')![0];
   remote.packageCount = 2;

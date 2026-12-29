@@ -14,6 +14,68 @@ import { MappingListingPicker } from './MappingListingPicker.js';
 
 export type SaveMapping = (mapping: MappingInput) => Promise<ActionResult<Snapshot>>;
 
+export function PackSizeInput({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <label className="field">
+      <span>Tally units per sale</span>
+      <input
+        type="number"
+        min="1"
+        step="1"
+        required
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
+  );
+}
+export function MappingModal({
+  item,
+  companyName,
+  title = 'Map an existing listing',
+  busy,
+  onClose,
+  children,
+}: {
+  item: Pick<StockItem, 'name' | 'unit'>;
+  companyName: string;
+  title?: string;
+  busy: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Modal
+      title={title}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <p className="modal-intro">
+        {companyName} · <strong>{item.name}</strong> · {item.unit || 'base units'}
+      </p>
+      {children}
+    </Modal>
+  );
+}
+export function EmptyMappingActions({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="modal-actions">
+      <button className="button secondary" onClick={onClose}>
+        Cancel
+      </button>
+      <button className="button primary" disabled>
+        Save mapping
+      </button>
+    </div>
+  );
+}
 export function MappingDialog({
   item,
   state,
@@ -60,15 +122,7 @@ export function MappingDialog({
       : 'Map an existing listing';
 
   return (
-    <Modal
-      title={title}
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-    >
-      <p className="modal-intro">
-        {companyName} · <strong>{item.name}</strong> · {item.unit || 'base units'}
-      </p>
+    <MappingModal title={title} item={item} companyName={companyName} busy={busy} onClose={onClose}>
       {editListingId ? (
         listing && (
           <p>
@@ -121,16 +175,9 @@ export function MappingDialog({
           onSave={onSave}
         />
       ) : (
-        <div className="modal-actions">
-          <button className="button secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="button primary" disabled>
-            Save mapping
-          </button>
-        </div>
+        <EmptyMappingActions onClose={onClose} />
       )}
-    </Modal>
+    </MappingModal>
   );
 }
 
@@ -300,20 +347,13 @@ export function PackForm({
           </span>
         </label>
         {source === 'manual' && (
-          <label className="field">
-            <span>Tally units per sale</span>
-            <input
-              type="number"
-              min="1"
-              step="1"
-              required
-              value={customSize}
-              onChange={(event) => {
-                setCustomSize(event.target.value);
-                setConfirmedSize(null);
-              }}
-            />
-          </label>
+          <PackSizeInput
+            value={customSize}
+            onChange={(v) => {
+              setCustomSize(v);
+              setConfirmedSize(null);
+            }}
+          />
         )}
         {editingBillingMapping && (
           <label className="checkbox-label">

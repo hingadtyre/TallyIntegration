@@ -21,6 +21,7 @@ interface OrderCheck {
 }
 
 export function KeepBackEditor({
+  shop,
   item,
   reservations,
   blockers,
@@ -33,6 +34,7 @@ export function KeepBackEditor({
   onDirty,
   onSave,
 }: {
+  shop?: { row?: import('../../shared/odoo.js').ShopRow };
   item: StockItem;
   reservations?: VerifiedItemReservations;
   blockers?: ReservationBlocker[];
@@ -67,16 +69,17 @@ export function KeepBackEditor({
   const changed = draft !== null && draft.version !== item.version;
   // Polls replace snapshot objects, but an order or an outage can change the balance without
   // changing the stock item's version. Compare evidence by value and keep the draft independent.
-  const previewKey = editing
-    ? JSON.stringify([
-        item.companyId,
-        item.id,
-        item.version,
-        item.observedAt,
-        reservations,
-        reservationStatus,
-      ])
-    : null;
+  const previewKey =
+    editing && !shop
+      ? JSON.stringify([
+          item.companyId,
+          item.id,
+          item.version,
+          item.observedAt,
+          reservations,
+          reservationStatus,
+        ])
+      : null;
   const check = preview?.key === previewKey ? preview.result : null;
   const verified =
     editing && typeof check === 'object' && check?.itemVersion === item.version ? check : null;
@@ -139,7 +142,7 @@ export function KeepBackEditor({
   }
   const mappedListings = editing ? allListings.filter((listing) => listing.itemId === item.id) : [];
   let tyreExample;
-  if (available !== null && available <= Number.MAX_SAFE_INTEGER) {
+  if (!shop && available !== null && available <= Number.MAX_SAFE_INTEGER) {
     for (const listing of mappedListings) {
       const size = listing.packSize;
       if (!listing.verified || size === null || !Number.isSafeInteger(size) || size < 1) continue;
@@ -204,7 +207,23 @@ export function KeepBackEditor({
             Enter the quantity to keep back in {unit}.
           </p>
         )}
-        {!editing && reservations ? (
+        {!editing && shop ? (
+          <>
+            <div className="available-amount">
+              <span className="stock-field-label">Available</span>
+              <strong>{shop.row?.balance ?? '—'}</strong>
+            </div>
+            <div className="reservation-info">
+              <small>
+                {shop.row
+                  ? shop.row.balance !== undefined
+                    ? shop.row.web + ' web · ' + (shop.row.flipkart ?? '—') + ' Flipkart reserved'
+                    : shop.row.reason
+                  : 'Unmapped'}
+              </small>
+            </div>
+          </>
+        ) : !editing && reservations ? (
           <>
             <div className="available-amount">
               <span
@@ -263,7 +282,25 @@ export function KeepBackEditor({
       </div>
       {editing && (
         <div className="keep-back-edit-details">
-          {verified ? (
+          {shop ? (
+            <p>
+              {shop.row?.balance !== undefined &&
+              shop.row.flipkart !== null &&
+              valid &&
+              item.physical !== null
+                ? 'Available after edit · ' +
+                  formatQuantity(
+                    availableForMarketplaces(
+                      item.physical,
+                      shop.row.web + (shop.row.flipkart ?? 0),
+                      amount,
+                    ),
+                  ) +
+                  ' ' +
+                  unit
+                : 'Refresh inventory to verify available units.'}
+            </p>
+          ) : verified ? (
             <div aria-live="polite">
               <p>
                 <strong>
@@ -297,7 +334,8 @@ export function KeepBackEditor({
               {tyreExample.advertised} before any sales allowance.
             </p>
           )}
-          {syncOn &&
+          {!shop &&
+            syncOn &&
             mappedListings.some((listing) => !listing.paused) &&
             (!verified || verified.savedInputs) && (
               <p className="text-amber">
@@ -306,13 +344,15 @@ export function KeepBackEditor({
               </p>
             )}
           <p>
-            {!mappedListings.length
-              ? 'This value will apply when you map a marketplace listing to this item.'
-              : !syncOn
-                ? 'Stockbridge rechecks calculated drafts after you save. Company sync is off, so review any changes you want to publish.'
-                : mappedListings.every((listing) => listing.paused)
-                  ? 'Stockbridge rechecks calculated drafts after you save. All mapped listings are paused, so automatic updates wait until you resume sync.'
-                  : 'Eligible listings use this value on the next sync.'}
+            {shop
+              ? 'Keep back applies to this Tally item across all marketplaces and pack sizes.'
+              : !mappedListings.length
+                ? 'This value will apply when you map a marketplace listing to this item.'
+                : !syncOn
+                  ? 'Stockbridge rechecks calculated drafts after you save. Company sync is off, so review any changes you want to publish.'
+                  : mappedListings.every((listing) => listing.paused)
+                    ? 'Stockbridge rechecks calculated drafts after you save. All mapped listings are paused, so automatic updates wait until you resume sync.'
+                    : 'Eligible listings use this value on the next sync.'}
           </p>
           {(!valid || changed || error) && (
             <p className="text-danger" role="alert">
