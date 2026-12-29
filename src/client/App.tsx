@@ -342,6 +342,22 @@ export function App() {
               }}
               openAccounts={() => selectScreen('marketplaces')}
               openingCheck={openingCheck}
+              initialProductId={
+                marketplaceTarget &&
+                'productId' in marketplaceTarget &&
+                marketplaceTarget.accountId === inventory.id &&
+                marketplaceTarget.companyId === companyId
+                  ? marketplaceTarget.productId
+                  : undefined
+              }
+              onOpenOrder={(seller, orderId) => {
+                trackedViews.set(JSON.stringify([companyId, seller, company?.stockTrackingFrom]), {
+                  view: { filter: 'all', search: orderId, page: 1 },
+                  scrollTop: 0,
+                });
+                setSelectedAccountId(seller);
+                selectScreen('billing');
+              }}
               initialListing={
                 marketplaceTarget && 'listingId' in marketplaceTarget ? marketplaceTarget : null
               }
@@ -468,6 +484,14 @@ export function App() {
           {screen === 'billing' && (
             <BillingScreen
               trackedViews={trackedViews}
+              onMapProduct={(host, productId) => {
+                if (!canSwitch(true)) return;
+                const shop = shopId(host);
+                inventory.choose(shop, companyId);
+                setMarketplaceTarget({ accountId: shop, companyId, productId });
+                setInventoryReset((count) => count + 1);
+                selectScreen('inventory');
+              }}
               companyId={companyId}
               accountId={accountId}
               inventory={state}
@@ -503,7 +527,7 @@ export function App() {
                 ? state.mode === 'demo'
                   ? 'Sample simulation · no external changes'
                   : 'Marketplace accounts and listings'
-                : 'Tally inventory')}
+                : screens[screen])}
           </span>
         </footer>
       </div>

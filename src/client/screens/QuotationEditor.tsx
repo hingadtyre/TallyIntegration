@@ -46,7 +46,8 @@ export default function QuotationEditor({
   const [details, setDetails] = useState(draft.details);
   const [step, setStep] = useState(details.lines.length ? 2 : 1);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('Draft saved');
+  const hint = 'Add an item or enter a description to save and assign a quotation number.';
+  const [status, setStatus] = useState(quote.number ? 'Draft saved' : hint);
   const [error, setError] = useState('');
   const mounted = useRef(false);
   useEffect(() => {
@@ -67,7 +68,7 @@ export default function QuotationEditor({
   async function save() {
     try {
       await draft.flush();
-      if (mounted.current && !draft.dirty) {
+      if (mounted.current && draft.quote.number && !draft.dirty) {
         setStatus('Draft saved');
         onDirty(false);
         setError('');
@@ -78,11 +79,11 @@ export default function QuotationEditor({
     }
   }
   function edit(next: QuotationDetails) {
-    setStatus('Saving draft…');
-    setError('');
-    onDirty(true);
-    setDetails(next);
     draft.change(next, () => void save());
+    setStatus(draft.canSave ? 'Saving draft…' : hint);
+    setError('');
+    onDirty(draft.dirty);
+    setDetails(next);
   }
   function changeLine(index: number, changes: Partial<QuotationLine>) {
     edit({
@@ -97,13 +98,20 @@ export default function QuotationEditor({
     edit({ ...details, lines: details.lines.filter((_, i) => i !== index) });
   }
   async function leave(preview: boolean) {
+    if (
+      !draft.canSave &&
+      draft.dirty &&
+      !window.confirm('No item description yet. Discard these unsaved details?')
+    )
+      return;
     setBusy(true);
     setError('');
     try {
       await draft.flush();
       onDirty(false);
       setStatus('Draft saved');
-      if (preview) await onPreview({ ...quote, version: draft.version, details: draft.details });
+      if (preview)
+        await onPreview({ ...draft.quote, version: draft.version, details: draft.details });
       else await onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -118,12 +126,15 @@ export default function QuotationEditor({
       <div className="quote-heading">
         <div>
           <small>
-            {quotationNumber(quote.number)} · Draft · Step {step} of 3
+            {draft.quote.number
+              ? quotationNumber(draft.quote.number) + ' · Draft'
+              : 'New quotation'}{' '}
+            · Step {step} of 3
           </small>
           <h2>{step === 1 ? 'Select items' : 'Edit quotation'}</h2>
         </div>
         <button className="button secondary" disabled={busy} onClick={() => void leave(false)}>
-          Save and close
+          {draft.canSave ? 'Save and close' : 'Close'}
         </button>
       </div>
       {error && (
@@ -331,7 +342,11 @@ export default function QuotationEditor({
               <button className="button secondary" onClick={() => setStep(1)}>
                 Back to items
               </button>
-              <button className="button primary" onClick={() => void leave(true)}>
+              <button
+                className="button primary"
+                disabled={!draft.canSave}
+                onClick={() => void leave(true)}
+              >
                 Preview PDF
               </button>
             </div>

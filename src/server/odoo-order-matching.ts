@@ -53,6 +53,8 @@ export function websiteOrders(shop: Channel, state: Snapshot): WebsiteOrderMatch
     const mapped = mappedItem(line);
     order.lines.push({
       version: line.version,
+      productId: products.get(line.variant)?.id,
+      createdAt: line.createdAt,
       product: products.get(line.variant)?.name ?? 'Product unavailable',
       units: line.units,
       stockItem: mapped?.item.name,

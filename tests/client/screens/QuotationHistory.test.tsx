@@ -113,12 +113,21 @@ test('a deleted draft ID can end a retry without blocking the next new quotation
     return response({ ...draft, number: 4, id, details: blankQuotation('') });
   });
   render(<QuotationsScreen companyId="demo-a" items={[]} />);
-  const create = await screen.findByRole('button', { name: 'New quotation' });
-  fireEvent.click(create);
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole('button', { name }));
+  await click('New quotation');
+  await click('Close');
+  await click('New quotation');
+  await click('Add a manual row');
+  await click('Close');
+  assert.equal(ids.length, 0);
+  await click('New quotation');
+  await click('Add a manual row');
+  fireEvent.change(screen.getByLabelText('description for row 1'), { target: { value: 'Tyre' } });
   await screen.findByText('Connection lost');
-  fireEvent.click(create);
+  await click('Retry save');
   await screen.findByText('Quotation not found.');
-  fireEvent.click(create);
+  await click('Retry save');
   await screen.findByText(/Q-0004 · Draft/);
   assert.equal(ids[0], ids[1]);
   assert.notEqual(ids[1], ids[2]);

@@ -46,10 +46,12 @@ export function BillingScreen({
   onUnsavedChange,
   onOpenInventory,
   onSwitchShop,
+  onMapProduct,
 }: Scope &
   MappingAccess & {
     onAccountChange: (id: string) => boolean | void;
     onConnect: () => void;
+    onMapProduct?: (host: string, productId: number) => void;
     onSwitchShop?: () => boolean;
   }) {
   const accounts = inventory.accounts;
@@ -97,6 +99,7 @@ export function BillingScreen({
       {shop ? (
         <OdooOrderMatching
           key={shop.host}
+          onMapProduct={onMapProduct}
           shop={shop}
           readOnly={!!inventory.viewer || !!inventory.hostedReadOnly}
         />

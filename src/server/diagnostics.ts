@@ -1,4 +1,13 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Activity } from '../shared/contracts.js';
 
@@ -91,12 +100,47 @@ export class Diagnostics {
     return existsSync(this.file) ? readFileSync(this.file, 'utf8') : '';
   }
 
+  async readTail(): Promise<string> {
+    const file = await open(this.file, 'r').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!file) return '';
+    try {
+      const { size } = await file.stat();
+      const chunk = Buffer.alloc(Math.min(size, 64 * 1024));
+      const offset = size - chunk.length;
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, offset);
+      const data = chunk.subarray(0, bytesRead);
+      // Discard a partial JSON record (possibly starting inside a UTF-8 character).
+      const start = offset ? data.indexOf(10) + 1 : 0;
+      if (offset && !start) return '';
+      return data
+        .subarray(start, data.lastIndexOf(10) + 1)
+        .toString('utf8')
+        .trimEnd()
+        .split('\n')
+        .slice(-200)
+        .join('\n');
+    } finally {
+      await file.close();
+    }
+  }
+
   private append(fields: Record<string, unknown>): void {
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      if (existsSync(this.file) && statSync(this.file).size > 10_000_000)
-        renameSync(this.file, `${this.file}.previous`);
-      appendFileSync(this.file, JSON.stringify({ at: new Date().toISOString(), ...fields }) + '\n');
+      const now = new Date();
+      const line = JSON.stringify({ at: now.toISOString(), ...fields }) + '\n';
+      const current = statSync(this.file, { throwIfNoEntry: false });
+      if (
+        current &&
+        (current.mtime.toDateString() !== now.toDateString() ||
+          current.size + Buffer.byteLength(line) > 1_000_000)
+      )
+        writeFileSync(this.file, line);
+      else appendFileSync(this.file, line);
+      const previous = this.file + '.previous';
+      if (existsSync(previous)) unlinkSync(previous);
     } catch (error) {
       // A full/unwritable log disk must not turn the error handler into another failed request.
       const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;

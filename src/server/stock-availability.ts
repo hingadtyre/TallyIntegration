@@ -31,6 +31,7 @@ import {
   billingOnlyMapping,
   keepBackUnitIssue,
   reservationCheckMaxAgeMs,
+  reservationInputsChanged,
 } from '../shared/contracts.js';
 import {
   hasUnverifiedCourierReturn,
@@ -1732,8 +1733,29 @@ export function reconcileOrders(
           );
       }
       const maximumUnits = lifecycleUnits(ctx, rule.accountId, order);
+      // A held pre-dispatch order may have no invoice yet. Reserve the entire
+      // confirmed pack even when billing cannot establish a match.
+      const heldBeforeDispatch =
+        order.marketplaceHold &&
+        !order.shipments &&
+        ['APPROVED', 'PACKING_IN_PROGRESS', 'FORM_FAILED', 'PACKED', 'READY_TO_DISPATCH'].includes(
+          order.marketplaceStatus ?? '',
+        ) &&
+        !order.stockDispatchObserved &&
+        !order.stockReturnObserved &&
+        !order.stockReturnConflict &&
+        !order.stockReconciliationRequired &&
+        order.stockDisposition !== 'cancelled' &&
+        !row?.bill &&
+        !ctx.billing.links.some(
+          (link) =>
+            link.companyId === ctx.company.id &&
+            link.accountId === rule.accountId &&
+            link.orderItemId === order.orderItemId,
+        );
       const bound =
         lifecycleHolds.get(order.orderItemId) ??
+        (heldBeforeDispatch ? maximumUnits : null) ??
         (!order.shipments &&
         row?.status === 'unmatched' &&
         (hasUnverifiedCourierReturn(order) || isActiveReplacement(order))
@@ -1779,6 +1801,13 @@ export function reconcileOrders(
         result.status = 'review';
         result.baseUnits = maximumUnits;
         result.reason = `The sale, return or cancellation status needs review. ${bound} ${ctx.items.get(itemId)!.unit} held for this order until it is resolved.`;
+        if (heldBeforeDispatch)
+          result.reason =
+            'Flipkart has this order on hold. ' +
+            bound +
+            ' ' +
+            item.unit +
+            ' reserved. Stock updates continue for the remaining units.';
         result.reviewHoldUnits = bound;
         // A billed sibling still participates in voucher-ownership checks below.
         if (!row?.shipments?.some((part) => part.bill)) continue;
@@ -2880,10 +2909,7 @@ export class StockAvailabilityService {
         current.reviewState !== ctx.reviewState ||
         journalVersion(this.store.readStockCoverage(companyId)) !== expected
       )
-        throw new StockCheckChanged(
-          'Stock, orders or billing setup changed during this check. Wait for the refresh to finish, then calculate again.',
-          409,
-        );
+        throw new StockCheckChanged(reservationInputsChanged, 409);
       // A newer sale can reach Order matching while a listing is waiting for dispatch.
       if (archivedClaims(nowIso()).version !== claimsVersion) throw new BillingClaimsChanged();
       return current;

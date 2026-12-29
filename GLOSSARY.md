@@ -70,7 +70,7 @@ A seller's numbered offer of goods or services for a **Tally company**. It can b
 The person who started a **quotation**. When someone duplicates an **issued quotation**, they become the creator of the new draft. Editing or issuing a draft leaves its creator unchanged.
 
 **Quotation draft**:
-An editable **quotation** that the seller has yet to issue. Its company-specific number belongs to that draft even if the seller deletes it.
+An editable **quotation** that the seller has yet to issue. Selecting the first item or entering a manual item description creates the draft. Duplicating a quotation also creates a draft. Its company-specific number belongs to that draft even if the seller deletes it.
 
 **Issued quotation**:
 The exact numbered **quotation** the seller approved, including its prices, terms and any pending prices. A revised offer is a separate **quotation**.

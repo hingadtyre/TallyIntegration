@@ -5,7 +5,7 @@ import { marketplaceName } from '../shared/marketplaces.js';
 import { MarketplaceLogo, OdooLogo } from './MarketplaceSeller.js';
 import { Icon } from './components.js';
 
-const noMarketplace = 'inventory:no-marketplace';
+export const noMarketplace = 'inventory:no-marketplace';
 
 export function shopId(host: string) {
   return 'odoo:' + host;

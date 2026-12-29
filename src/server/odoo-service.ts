@@ -504,6 +504,7 @@ class ShopSession {
     };
   }
   private async pull(api: ShopApi) {
+    this.data.feedback = undefined;
     Object.assign(this.data, await this.readCatalogue(api));
   }
   private async readCatalogue(api: ShopApi) {

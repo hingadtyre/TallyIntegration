@@ -3,6 +3,7 @@ import { useViewer } from '../viewer.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StockItem } from '../../shared/contracts.js';
 import {
+  blankQuotation,
   quotationNumber,
   quotationTotal,
   linePaise,
@@ -132,6 +133,20 @@ export default function QuotationsScreen({
     }
   }
   async function create(copyFrom?: string) {
+    if (!copyFrom) {
+      setQuote({
+        id: crypto.randomUUID(),
+        number: 0,
+        version: 0,
+        issued: false,
+        isCreator: true,
+        date: '',
+        party: '',
+        details: blankQuotation(home!.profile.terms),
+      });
+      setPage('edit');
+      return;
+    }
     if (!creation.current || creation.current.copyFrom !== copyFrom)
       creation.current = { id: crypto.randomUUID(), copyFrom };
     const current = await command<Quotation>('new', creation.current).catch((err: unknown) => {

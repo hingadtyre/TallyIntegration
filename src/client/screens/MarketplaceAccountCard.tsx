@@ -84,6 +84,7 @@ export function MarketplaceAccountCard({
               source={platform + ' connection'}
               action="Last checked"
               at={checkedAt}
+              emptyLabel="No manual check yet."
               failed={checkFailed}
             />
           )}

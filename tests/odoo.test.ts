@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkHost, OdooClient, type ShopApi } from '../src/adapters/odoo.js';
 import { OdooService } from '../src/server/odoo-service.js';
+import { reservationInputsChanged } from '../src/shared/contracts.js';
 import { planRow } from '../src/server/odoo-policy.js';
 import { ShopKey } from '../src/server/odoo-key.js';
 import { HostedCredentialProtector } from '../src/hosted/access.js';
@@ -355,6 +356,50 @@ test('website lines reserve until Tally confirmation, a revised line reserves ag
   await h.sync();
   assert.equal(h.p.published, false);
 });
+test('overlapping reservation checks defer Odoo writes for one more interval, never a verified zero', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  const result = await h.link();
+  h.state.listings = h.listings;
+  const at = new Date().toISOString();
+  const prior = {
+    itemVersion: h.item.version,
+    physical: 4,
+    checkedAt: at,
+    units: 2,
+    unit: h.item.unit,
+    keepBackUnits: 0,
+    bySeller: [],
+  };
+  h.state.inventoryReservations = {
+    [h.item.companyId]: {
+      items: { [h.item.id]: prior },
+      issues: { [h.item.id]: reservationInputsChanged },
+    },
+  };
+  const plan = () =>
+    planRow(
+      h.state,
+      h.p,
+      result.rows[0].link,
+      h.item,
+      [],
+      () => {
+        throw Error('unverified');
+      },
+      at,
+    );
+  assert.equal(plan().action, 'Hold');
+  // Two five-minute intervals have passed, but the next scan can still be running.
+  prior.checkedAt = new Date(Date.now() - 605_000).toISOString();
+  assert.equal(plan().action, 'Hold');
+  prior.checkedAt = new Date(Date.now() - 721_000).toISOString();
+  assert.equal(plan().action, 'Clear');
+  prior.checkedAt = at;
+  h.item.physical = 0;
+  assert.equal(plan().action, 'Hide');
+});
+
 test('shared Flipkart balances require verified recent reservations, ignoring advertising rules', async (t) => {
   const h = harness(t);
   await h.connect();

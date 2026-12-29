@@ -708,6 +708,33 @@ test('a new order with an unclear status holds one pack, queues the shared stock
   assert.equal((await s.available()).available, 10);
 });
 
+test('a held approved order without an invoice reserves once and keeps shared listings syncing', async (t) => {
+  const s = setup(t, [4, 2]);
+  s.setStock(16);
+  s.f.store.updateBilling((data) => {
+    data.rules[0].reference = 'invoiceNumber';
+    data.rules[0].field = 'number';
+  });
+  const [sale] = s.orders.get('seller-0')!;
+  const held: FlipkartBillingOrder = {
+    ...sale,
+    marketplaceStatus: 'APPROVED',
+    marketplaceHold: true,
+    stockDisposition: 'uncertain',
+    eligibilityUnverified: true,
+    invoiceLookup: 'failed',
+    stockShipmentId: 'held',
+  };
+  s.orders.set('seller-0', [held]);
+  s.orders.set('seller-1', []);
+  s.confirm();
+  await s.scan();
+  assert.equal((await s.available()).available, 12);
+  assert.equal((await s.returnRow()).reviewHoldUnits, 4);
+  s.restoreService();
+  assert.equal((await s.available()).reservedUnits, 4);
+});
+
 test('a split order holds an uncertain shipment and releases verified cancelled and billed siblings', async (t) => {
   const s = setup(t, [2]);
   s.f.store.updateBilling((data) => {

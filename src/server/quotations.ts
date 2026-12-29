@@ -189,7 +189,15 @@ export class Quotations {
         throw new InputError('Only issued quotations can be duplicated.', 403);
       const details = original
         ? { ...original.details, validUntil: '' }
-        : blankQuotation(profile.terms);
+        : input.details === undefined
+          ? blankQuotation(profile.terms)
+          : checkedDetails(input.details);
+      if (
+        !original &&
+        input.details !== undefined &&
+        !details.lines.some((line) => line.description.trim())
+      )
+        throw new InputError('Enter an item description to start the quotation.');
       this.db
         .prepare(
           `INSERT INTO quotations(company_id,id,number,date,version,details,created_by,creator_role)
@@ -209,6 +217,14 @@ export class Quotations {
           $role: user.role,
         });
       const draft = this.get(company, id, user);
+      if (
+        input.details !== undefined &&
+        (!draft.isCreator ||
+          draft.issued ||
+          draft.version !== 0 ||
+          JSON.stringify(draft.details) !== JSON.stringify(details))
+      )
+        conflict();
       if (viewer && (!draft.isCreator || draft.issued)) conflict();
       return draft;
     }

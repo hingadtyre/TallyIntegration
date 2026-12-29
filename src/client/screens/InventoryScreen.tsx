@@ -18,7 +18,7 @@ import {
   type StockView,
 } from '../selectors.js';
 import { CheckResult, Icon, Stat } from '../components.js';
-import { InventoryAccountPicker } from '../InventoryAccountPicker.js';
+import { InventoryAccountPicker, noMarketplace } from '../InventoryAccountPicker.js';
 import { MarketplaceLogo, OdooLogo } from '../MarketplaceSeller.js';
 import { formatCompanyStockIssue, tallyStockCheck } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
@@ -40,6 +40,8 @@ interface InventoryScreenProps {
   onAdd: () => void;
   searchMemory: { current: string };
   openAccounts?: () => void;
+  initialProductId?: number;
+  onOpenOrder?: (accountId: string, orderId: string) => void;
   initialReview?: Review | null;
   initialListing?: { listingId: string; sku: string } | null;
   openingCheck: { pending?: boolean; error?: string; startedAt?: string };
@@ -72,6 +74,8 @@ export function InventoryScreen({
   onAdd,
   searchMemory,
   openAccounts,
+  initialProductId,
+  onOpenOrder,
   initialReview,
   initialListing,
   openingCheck,
@@ -180,7 +184,9 @@ export function InventoryScreen({
     document.getElementById(sellerPickerId)?.focus({ preventScroll: true });
   }
   const table = useInventoryTable();
-  const [selection, selectProduct] = useState<OdooSelection>();
+  const [selection, selectProduct] = useState<OdooSelection | undefined>(
+    initialProductId ? { productId: initialProductId } : undefined,
+  );
   const [shopFilter, setShopFilter] = useState<'all' | 'mapped' | 'low' | 'review' | 'drafts'>(
     'all',
   );
@@ -345,6 +351,19 @@ export function InventoryScreen({
       companyItemIds.has(listing.itemId) &&
       listing.accountId === accountId,
   );
+  const tallyOnly = sellerSelection === noMarketplace;
+  const blockedOrders = new Map<
+    string,
+    { accountId: string; orderId: string; listings: Set<string> }
+  >();
+  for (const listing of companyListings) {
+    for (const blocker of reservations?.blockers?.[listing.itemId!] ?? []) {
+      const key = JSON.stringify([blocker.accountId, blocker.orderId]);
+      const group = blockedOrders.get(key) ?? { ...blocker, listings: new Set<string>() };
+      group.listings.add(listing.id);
+      blockedOrders.set(key, group);
+    }
+  }
   const selectedIds = new Set(selected);
   const selectedPausedIds = shop
     ? mapped
@@ -572,7 +591,7 @@ export function InventoryScreen({
               disabled={!!shop?.working}
             />
           </div>
-          {company && (shopSync || (!shop && companyItems.length > 0)) && (
+          {!tallyOnly && company && (shopSync || (!shop && companyItems.length > 0)) && (
             <div className="company-sync">
               <details className="sync-description">
                 <summary>
@@ -727,7 +746,18 @@ export function InventoryScreen({
                   Stock reservations
                 </dt>
                 <dd>
-                  <ReservationCheckResult check={reservations} />
+                  {shop && (
+                    <div>
+                      <CheckResult
+                        action="Odoo orders checked through"
+                        at={shop.data?.checked}
+                        emptyLabel="Website orders not checked yet."
+                      />
+                    </div>
+                  )}
+                  {(!shop || reservations || company?.stockTrackingFrom) && (
+                    <ReservationCheckResult check={reservations} showSource={!!shop} />
+                  )}
                 </dd>
               </div>
             </dl>
@@ -807,7 +837,7 @@ export function InventoryScreen({
             </div>
           )}
         </section>
-        {!shop && company?.automation && (
+        {!tallyOnly && !shop && company?.automation && (
           <button
             className="button secondary"
             disabled={state.viewer || !!busy}
@@ -821,6 +851,22 @@ export function InventoryScreen({
   return (
     <>
       {heading}
+      {Array.from(blockedOrders, ([key, order]) => (
+        <div className="message warning" key={key}>
+          <span>
+            Order {order.orderId} needs review · {order.listings.size}{' '}
+            {order.listings.size === 1 ? 'listing' : 'listings'} affected
+          </span>
+          {onOpenOrder && (
+            <button
+              className="text-button"
+              onClick={() => onOpenOrder(order.accountId, order.orderId)}
+            >
+              Review in Order matching
+            </button>
+          )}
+        </div>
+      ))}
       <div className="stat-grid inventory-summary" role="group" aria-label="Inventory views">
         {shop ? (
           <>
@@ -867,14 +913,16 @@ export function InventoryScreen({
               value={companyItems.length}
               detail="In this company"
             />
-            <Stat
-              selected={view === 'mapped'}
-              onSelect={() => setView('mapped')}
-              disabled={dirtyListings.length > 0}
-              label="Mapped listings"
-              value={companyListings.length}
-              detail={account?.name || 'Choose a seller account'}
-            />
+            {!tallyOnly && (
+              <Stat
+                selected={view === 'mapped'}
+                onSelect={() => setView('mapped')}
+                disabled={dirtyListings.length > 0}
+                label="Mapped listings"
+                value={companyListings.length}
+                detail={account?.name || 'Choose a seller account'}
+              />
+            )}
             <Stat
               selected={view === 'low'}
               onSelect={() => setView('low')}
@@ -883,18 +931,20 @@ export function InventoryScreen({
               value={lowStock}
               detail="Based on each item's threshold"
             />
-            <Stat
-              selected={view === 'drafts'}
-              onSelect={() => setView('drafts')}
-              disabled={dirtyListings.length > 0}
-              label="Saved proposals"
-              value={savedDrafts.length}
-              detail={
-                blockedDrafts
-                  ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
-                  : 'Awaiting review'
-              }
-            />
+            {!tallyOnly && (
+              <Stat
+                selected={view === 'drafts'}
+                onSelect={() => setView('drafts')}
+                disabled={dirtyListings.length > 0}
+                label="Saved proposals"
+                value={savedDrafts.length}
+                detail={
+                  blockedDrafts
+                    ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
+                    : 'Awaiting review'
+                }
+              />
+            )}
           </>
         )}
       </div>
@@ -964,7 +1014,11 @@ export function InventoryScreen({
             <input
               aria-label="Search stock items and listings"
               placeholder={
-                shop ? 'Search item, product or reference…' : 'Search item, title or SKU…'
+                tallyOnly
+                  ? 'Search Tally items…'
+                  : shop
+                    ? 'Search item, product or reference…'
+                    : 'Search item, title or SKU…'
               }
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -1035,105 +1089,109 @@ export function InventoryScreen({
           />
         </div>
         {pageControls(false)}
-        <div className="scope-bar">
-          <div>
-            <strong>
-              {scope.length} {selected.length ? 'selected' : 'filtered'}{' '}
-              {scope.length === 1 ? 'listing' : 'listings'}
-              {pages > 1 && ' across all pages'}
-            </strong>
-            <span>
-              {selected.length
-                ? hiddenSelected
-                  ? ` · ${hiddenSelected} hidden by filters`
-                  : ' · selection takes priority'
-                : ' · none selected'}
-              {selected.length > 0 && (
-                <>
-                  {' '}
-                  ·{' '}
-                  <button className="text-button" onClick={() => setSelected([])}>
-                    Clear selection
-                  </button>
-                </>
-              )}
-            </span>
-          </div>
-          <div className="bulk-actions">
-            <button
-              className="button secondary compact"
-              disabled={
-                state.viewer ||
-                (!calculating && (!!busy || !scope.length || dirtyListings.length > 0))
-              }
-              aria-disabled={calculating || undefined}
-              title="Prepare drafts from saved stock and reservations. Use Refresh inventory for newer data."
-              onClick={() =>
-                shop ? void draftShop(scope, 'calculate') : void calculateInventoryScope()
-              }
-            >
-              <Icon name="refresh" className={calculating ? 'spin' : ''} />
-              {calculating ? 'Calculating…' : 'Calculate'}
-            </button>
-            <button
-              className="button secondary compact"
-              disabled={
-                state.viewer || !!busy || !selectedPausedIds.length || dirtyListings.length > 0
-              }
-              title={
-                selectedBillingMapping
-                  ? undefined
-                  : 'Prepare calculated stock for the selected paused listings. Publish to resume Tally sync.'
-              }
-              onClick={() => {
-                if (shop) void draftShop(selectedPausedIds, 'resume');
-                else if (selectedBillingMapping) {
-                  const item = companyItems.find(
-                    (entry) => entry.id === selectedBillingMapping.itemId,
-                  );
-                  if (item)
-                    setMapping({
-                      item,
-                      listingId: selectedBillingMapping.id,
-                      setupStock: true,
-                    });
-                } else void calculate(selectedPausedIds, 'resume');
-              }}
-            >
-              {selectedBillingMapping ? 'Set up stock sync' : 'Resume sync'}
-            </button>
-            <button
-              className="button secondary compact"
-              disabled={
-                state.viewer || !!busy || !selectedListingIds.length || dirtyListings.length > 0
-              }
-              title="Prepare zero-stock drafts for the selected listings. Review before publishing."
-              onClick={() =>
-                shop
-                  ? void draftShop(selectedListingIds, 'zero')
-                  : void calculate(selectedListingIds, 'zero')
-              }
-            >
-              <span className="zero-symbol" aria-hidden="true">
-                0
+        {!tallyOnly && (
+          <div className="scope-bar">
+            <div>
+              <strong>
+                {scope.length} {selected.length ? 'selected' : 'filtered'}{' '}
+                {scope.length === 1 ? 'listing' : 'listings'}
+                {pages > 1 && ' across all pages'}
+              </strong>
+              <span>
+                {selected.length
+                  ? hiddenSelected
+                    ? ` · ${hiddenSelected} hidden by filters`
+                    : ' · selection takes priority'
+                  : ' · none selected'}
+                {selected.length > 0 && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <button className="text-button" onClick={() => setSelected([])}>
+                      Clear selection
+                    </button>
+                  </>
+                )}
               </span>
-              Set to zero
-            </button>
-            <button
-              className="button primary compact"
-              disabled={state.viewer || !!busy || !scopedProposalCount || dirtyListings.length > 0}
-              onClick={() => (shop ? reviewShop(shopDrafts) : void openReview())}
-            >
-              {blockedIds.size > 0 && scopedProposalCount
-                ? 'Review ready drafts'
-                : 'Review changes'}
-              {scopedProposalCount > 0 && (
-                <span className="button-count">{scopedProposalCount}</span>
-              )}
-              <Icon name="arrow" />
-            </button>
+            </div>
+            <div className="bulk-actions">
+              <button
+                className="button secondary compact"
+                disabled={
+                  state.viewer ||
+                  (!calculating && (!!busy || !scope.length || dirtyListings.length > 0))
+                }
+                aria-disabled={calculating || undefined}
+                title="Prepare drafts from saved stock and reservations. Use Refresh inventory for newer data."
+                onClick={() =>
+                  shop ? void draftShop(scope, 'calculate') : void calculateInventoryScope()
+                }
+              >
+                <Icon name="refresh" className={calculating ? 'spin' : ''} />
+                {calculating ? 'Calculating…' : 'Calculate'}
+              </button>
+              <button
+                className="button secondary compact"
+                disabled={
+                  state.viewer || !!busy || !selectedPausedIds.length || dirtyListings.length > 0
+                }
+                title={
+                  selectedBillingMapping
+                    ? undefined
+                    : 'Prepare calculated stock for the selected paused listings. Publish to resume Tally sync.'
+                }
+                onClick={() => {
+                  if (shop) void draftShop(selectedPausedIds, 'resume');
+                  else if (selectedBillingMapping) {
+                    const item = companyItems.find(
+                      (entry) => entry.id === selectedBillingMapping.itemId,
+                    );
+                    if (item)
+                      setMapping({
+                        item,
+                        listingId: selectedBillingMapping.id,
+                        setupStock: true,
+                      });
+                  } else void calculate(selectedPausedIds, 'resume');
+                }}
+              >
+                {selectedBillingMapping ? 'Set up stock sync' : 'Resume sync'}
+              </button>
+              <button
+                className="button secondary compact"
+                disabled={
+                  state.viewer || !!busy || !selectedListingIds.length || dirtyListings.length > 0
+                }
+                title="Prepare zero-stock drafts for the selected listings. Review before publishing."
+                onClick={() =>
+                  shop
+                    ? void draftShop(selectedListingIds, 'zero')
+                    : void calculate(selectedListingIds, 'zero')
+                }
+              >
+                <span className="zero-symbol" aria-hidden="true">
+                  0
+                </span>
+                Set to zero
+              </button>
+              <button
+                className="button primary compact"
+                disabled={
+                  state.viewer || !!busy || !scopedProposalCount || dirtyListings.length > 0
+                }
+                onClick={() => (shop ? reviewShop(shopDrafts) : void openReview())}
+              >
+                {blockedIds.size > 0 && scopedProposalCount
+                  ? 'Review ready drafts'
+                  : 'Review changes'}
+                {scopedProposalCount > 0 && (
+                  <span className="button-count">{scopedProposalCount}</span>
+                )}
+                <Icon name="arrow" />
+              </button>
+            </div>
           </div>
-        </div>
+        )}
         {shop && active && shopReview && (
           <OdooReview rows={shopReview} shop={shop} close={() => reviewShop(undefined)} />
         )}
@@ -1276,10 +1334,13 @@ export function InventoryScreen({
                     }}
                     onToggleCollapse={() => setItemsExpanded([item.id], !isExpanded(item.id))}
                     onSelect={toggleSelection}
-                    onMap={() =>
-                      accountId
-                        ? setMapping({ item })
-                        : document.getElementById(sellerPickerId)?.click()
+                    onMap={
+                      tallyOnly
+                        ? undefined
+                        : () =>
+                            accountId
+                              ? setMapping({ item })
+                              : document.getElementById(sellerPickerId)?.click()
                     }
                     onEditPack={(listing, setupStock) =>
                       setMapping({ item, listingId: listing.id, setupStock })

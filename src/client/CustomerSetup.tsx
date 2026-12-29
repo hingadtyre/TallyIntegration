@@ -90,8 +90,9 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           In Order matching, choose the Odoo shop and set its Tally sales ledger and reference
-          field. Use Find Tally bill on a mapped order to review the voucher. Confirm the match to
-          refresh Tally stock and release the verified reservation.
+          field. Choose Refresh tracked orders. If the order shows Mapping required, open its
+          product in Inventory to map it. Use Find Tally bill on a mapped order to review the
+          voucher. Confirm the match to refresh Tally stock and release the verified reservation.
         </p>
         <p>
           Set of counts Tally units per sale. Singles and sets share the same stock. Calculate
@@ -157,8 +158,8 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           New workspaces check Tally stock every minute, Marketplace orders every five minutes and
           Listings every hour. To change a schedule, enter the interval in seconds in Settings and
           choose Save settings. The Tally interval stays the same after a failed check and runs
-          independently of Flipkart. Order matching keeps checking for new orders while stock
-          updates are running. Upgrading keeps your saved intervals.
+          independently of Flipkart. Odoo uses the Tally interval. Order matching keeps checking for
+          new orders while stock updates are running. Upgrading keeps your saved intervals.
         </p>
         <p>
           In Inventory, select the company and seller account, then choose Map listing on the Tally
@@ -211,7 +212,9 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           In Inventory, choose No marketplace under Seller account to see Tally stock without seller
-          listings. This keeps existing mappings, reservations and automatic updates in effect.
+          listings. This keeps existing mappings, reservations and automatic updates in effect. A
+          held Flipkart order with a known quantity and mapping reserves those units while the
+          remaining stock can sync.
         </p>
         <p>
           Choose Saved proposals at the top of Inventory to see blocked drafts and drafts awaiting
@@ -433,9 +436,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           every field and puts the highest quotation number first.
         </p>
         <p>
-          Start a quotation with saved Tally items or a manual row. Enter prices including tax.
-          Select Price to be confirmed to clear an unknown price, or enter 0 for a free item. A
-          blank price without this selection prevents preview.
+          New quotation opens without a number. Choosing a saved Tally item or entering a manual
+          description saves a numbered draft. Enter prices including tax. Select Price to be
+          confirmed to clear an unknown price, or enter 0 for a free item. A blank price without
+          this selection prevents preview.
         </p>
         <p>
           Pending prices leave a subtotal for the priced items. If all prices are pending, you can

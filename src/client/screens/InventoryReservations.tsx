@@ -61,7 +61,13 @@ export function useOpeningReservationCheck(
   };
 }
 
-export function ReservationCheckResult({ check }: { check?: InventoryReservationCheck }) {
+export function ReservationCheckResult({
+  check,
+  showSource,
+}: {
+  check?: InventoryReservationCheck;
+  showSource?: boolean;
+}) {
   const { summary, lastSuccessfulAt, latestWholeCheckFailed, attemptedAt, ordersCheckedThrough } =
     check ?? {};
   const partial = summary && (summary.verified > 0 || summary.saved > 0);
@@ -70,7 +76,7 @@ export function ReservationCheckResult({ check }: { check?: InventoryReservation
     <CheckResult
       indicator="Checked"
       action={
-        showOrderTime
+        showOrderTime || showSource
           ? 'Flipkart orders checked through'
           : summary && latestWholeCheckFailed
             ? 'Last complete check through'
@@ -79,7 +85,13 @@ export function ReservationCheckResult({ check }: { check?: InventoryReservation
       at={showOrderTime ? ordersCheckedThrough : lastSuccessfulAt}
       failed={latestWholeCheckFailed}
       failureLabel={partial ? 'Partial check' : undefined}
-      emptyLabel={latestWholeCheckFailed ? 'No complete company check yet.' : undefined}
+      emptyLabel={
+        showSource
+          ? 'Flipkart orders not checked yet.'
+          : latestWholeCheckFailed
+            ? 'No complete company check yet.'
+            : undefined
+      }
       details={
         (summary || showOrderTime) && (
           <small className="reservation-summary">

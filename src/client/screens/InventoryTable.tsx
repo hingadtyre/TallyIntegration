@@ -86,7 +86,7 @@ export function ItemRows({
   onSaveKeepBack: (quantity: number, version: number) => Promise<ActionResult<Snapshot>>;
   onToggleCollapse: () => void;
   onSelect: (id: string) => void;
-  onMap: () => void;
+  onMap?: () => void;
   onEditPack: (listing: Listing, setupStock?: boolean) => void;
   onSave: (
     listing: Listing,
@@ -167,13 +167,15 @@ export function ItemRows({
               onDirty={onDirty}
               onSave={onSaveKeepBack}
             />
-            <button
-              className="text-button map-button"
-              disabled={shop ? shop.disabled : busy}
-              onClick={shop ? () => shop.open() : onMap}
-            >
-              <Icon name="plus" /> Map listing
-            </button>
+            {(shop || onMap) && (
+              <button
+                className="text-button map-button"
+                disabled={shop ? shop.disabled : busy}
+                onClick={shop ? () => shop.open() : onMap}
+              >
+                <Icon name="plus" /> Map listing
+              </button>
+            )}
           </div>
         </td>
       </tr>

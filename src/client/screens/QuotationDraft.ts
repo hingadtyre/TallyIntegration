@@ -12,13 +12,27 @@ export class QuotationDraft {
   private timer?: ReturnType<typeof setTimeout>;
   constructor(
     private companyId: string,
-    private quote: Quotation,
+    public quote: Quotation,
   ) {
     this.saved = this.details = quote.details;
     this.version = quote.version;
   }
+  get canSave() {
+    return (
+      !!this.quote.number ||
+      !!this.unacknowledged ||
+      this.details.lines.some((line) => line.description.trim())
+    );
+  }
   get dirty() {
-    return this.saved !== this.details;
+    if (this.canSave) return this.saved !== this.details;
+    const { lines, ...fields } = this.details;
+    return (
+      lines.some((line) => line.price || line.pricePending || line.quantity !== '1' || line.unit) ||
+      Object.entries(fields).some(
+        ([key, value]) => this.saved[key as keyof QuotationDetails] !== value,
+      )
+    );
   }
   change(details: QuotationDetails, save: () => void) {
     this.details = details;
@@ -31,21 +45,32 @@ export class QuotationDraft {
       await this.writing;
       return this.flush();
     }
-    if (!this.dirty) return;
+    if (!this.dirty || !this.canSave) return;
     const details = this.unacknowledged ?? this.details;
     this.unacknowledged = details;
-    this.writing = requestJson<{ version: number }>('/quotations/save', {
+    const create = !this.quote.number;
+    const payload = {
       companyId: this.companyId,
       id: this.quote.id,
       version: this.version,
       details,
-    })
+    };
+    this.writing = (
+      create
+        ? requestJson<Quotation>('/quotations/new', payload).then((quote) => {
+            this.quote = quote;
+            return quote;
+          })
+        : requestJson<{ version: number }>('/quotations/save', payload)
+    )
       .then((reply) => {
         this.unacknowledged = undefined;
         this.saved = details;
         this.version = reply.version;
       })
       .catch((error: unknown) => {
+        if (create && error instanceof RequestError && error.status === 404)
+          this.quote = { ...this.quote, id: crypto.randomUUID() };
         if (error instanceof RequestError && error.status < 500) this.unacknowledged = undefined;
         throw error;
       })

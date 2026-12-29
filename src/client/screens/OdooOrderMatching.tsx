@@ -9,13 +9,22 @@ import type {
 } from '../../shared/odoo.js';
 import { errorMessage, requestJson } from '../api.js';
 import { CheckTime, Icon, Modal } from '../components.js';
+import { indiaTimestamp } from './MarketplaceOrderLookup.js';
 import { formatIndiaDay } from '../format.js';
 
 type Scope = { host: string; companyId: string };
 type Ledger = { externalId: string; name: string };
 const pageSize = 50;
 
-export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readOnly: boolean }) {
+export function OdooOrderMatching({
+  shop,
+  readOnly,
+  onMapProduct,
+}: {
+  shop: ShopSummary;
+  readOnly: boolean;
+  onMapProduct?: (host: string, productId: number) => void;
+}) {
   const { host, companyId } = shop;
   const scope = { host, companyId };
   const [data, setData] = useState<WebsiteOrderMatching>();
@@ -25,6 +34,8 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
   const [target, setTarget] = useState<WebsiteOrder>();
   const [unlink, setUnlink] = useState<WebsiteOrder>();
   const [filter, setFilter] = useState('all');
+  const [from, setFrom] = useState('');
+  const [through, setThrough] = useState('');
   const [search, setSearch] = useState('');
   const [load, setLoad] = useState(0);
   const [page, setPage] = useState(1);
@@ -71,14 +82,42 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
   }
   const reviewed = (order: WebsiteOrder) =>
     !!order.bill || (order.lines.length > 0 && order.lines.every((line) => line.deducted));
-  const matches = data?.orders.filter(
-    (order) =>
-      (filter === 'all' || reviewed(order) === (filter === 'matched')) &&
-      [order.order, order.bill?.number, ...order.lines.map((line) => line.product)]
-        .join(' ')
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
-  );
+  function status(order: WebsiteOrder) {
+    if (reviewed(order)) return 'matched';
+    if (order.lines.some((line) => !line.stockItem && !line.deducted)) return 'mapping';
+    if (order.lines.some((line) => line.deducted)) return 'partial';
+    return data?.rule ? 'waiting' : 'setup';
+  }
+  const labels = {
+    mapping: 'Mapping required',
+    setup: 'Setup required',
+    partial: 'Partly confirmed',
+    waiting: 'Awaiting bill',
+    matched: 'Deduction confirmed',
+  };
+  const terms = search.trim().toLowerCase().split(/\s+/);
+  const dated = data?.orders.some((order) => order.lines.some((line) => line.createdAt));
+  const matches = data?.orders.filter((order) => {
+    if (filter !== 'all' && status(order) !== filter) return false;
+    if (
+      dated &&
+      (from || through) &&
+      !order.lines.some((line) => {
+        if (!line.createdAt) return false;
+        const day = saleDay(line.createdAt);
+        return (!from || day >= from) && (!through || day <= through);
+      })
+    )
+      return false;
+    const text = [
+      order.order,
+      order.bill?.number,
+      ...order.lines.flatMap((line) => [line.product, line.stockItem]),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
   const pageCount = Math.max(1, Math.ceil((matches?.length ?? 0) / pageSize));
   const currentPage = Math.min(page, pageCount);
   const offset = (currentPage - 1) * pageSize;
@@ -98,6 +137,7 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
             source="Odoo website orders"
             action="Last checked"
             at={data?.checked}
+            format={indiaTimestamp}
             failed={!!data?.problem}
           />
         </div>
@@ -112,7 +152,7 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
             </button>
             <button className="button secondary" onClick={() => void refresh()} disabled={saving}>
               <Icon name="refresh" />
-              {saving ? 'Refreshing orders…' : 'Refresh orders'}
+              {saving ? 'Refreshing tracked orders…' : 'Refresh tracked orders'}
             </button>
           </div>
         )}
@@ -165,10 +205,55 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
                 }}
               >
                 <option value="all">All statuses</option>
-                <option value="waiting">Awaiting bill</option>
-                <option value="matched">Deduction confirmed</option>
+                {Object.entries(labels).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
               </select>
             </label>
+            {dated && (
+              <div className="order-date-range">
+                <label>
+                  <span>Lines added from (India)</span>
+                  <input
+                    type="date"
+                    value={from}
+                    max={through}
+                    onChange={(event) => {
+                      setFrom(event.target.value);
+                      setPage(1);
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>Through date (India)</span>
+                  <input
+                    type="date"
+                    value={through}
+                    min={from}
+                    onChange={(event) => {
+                      setThrough(event.target.value);
+                      setPage(1);
+                    }}
+                  />
+                </label>
+              </div>
+            )}
+            {(from || through || search || filter !== 'all') && (
+              <button
+                className="text-button"
+                onClick={() => {
+                  setFrom('');
+                  setThrough('');
+                  setSearch('');
+                  setFilter('all');
+                  setPage(1);
+                }}
+              >
+                Clear filters
+              </button>
+            )}
           </div>
           {matches?.length ? (
             <div className="marketplace-table-scroll">
@@ -195,7 +280,13 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
                             <small>
                               {line.stockItem
                                 ? `${line.baseUnits} ${line.unit} · ${line.stockItem}`
-                                : 'Map this listing in Inventory'}
+                                : line.deducted
+                                  ? 'Deduction confirmed'
+                                  : line.productId
+                                    ? 'Mapping required'
+                                    : 'Refresh the shop catalogue to find this product.'}
+                              {line.createdAt &&
+                                ' · Added ' + formatIndiaDay(saleDay(line.createdAt))}
                             </small>
                           </div>
                         ))}
@@ -208,7 +299,7 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
                         ) : reviewed(order) ? (
                           'Deduction previously confirmed'
                         ) : (
-                          'Awaiting bill'
+                          labels[status(order)]
                         )}
                       </td>
                       <td data-label="Actions">
@@ -224,12 +315,37 @@ export function OdooOrderMatching({ shop, readOnly }: { shop: ShopSummary; readO
                             Remove bill match
                           </button>
                         )}
-                        {!readOnly && data.rule && !reviewed(order) && (
+                        {!readOnly &&
+                          status(order) === 'mapping' &&
+                          onMapProduct &&
+                          order.lines.map((line) =>
+                            !line.stockItem && !line.deducted && line.productId ? (
+                              <button
+                                className="text-button"
+                                key={line.version}
+                                disabled={saving}
+                                onClick={() => onMapProduct(host, line.productId!)}
+                              >
+                                Map {line.product} in Inventory
+                              </button>
+                            ) : null,
+                          )}
+                        {!readOnly && status(order) === 'setup' && (
+                          <button
+                            className="text-button"
+                            disabled={saving}
+                            onClick={() => setSettingUp(true)}
+                          >
+                            Set up matching
+                          </button>
+                        )}
+                        {status(order) === 'partial' && (
+                          <small>Review remaining deductions in Inventory.</small>
+                        )}
+                        {!readOnly && status(order) === 'waiting' && (
                           <button
                             className="button secondary compact"
-                            disabled={
-                              saving || order.lines.some((line) => !line.stockItem || line.deducted)
-                            }
+                            disabled={saving}
                             onClick={() => setTarget(order)}
                           >
                             Find Tally bill

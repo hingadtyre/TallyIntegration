@@ -283,11 +283,14 @@ export function createApp(
           return sendJson(response, 200, await flipkart.status());
         }
         if (request.method === 'GET' && path === '/api/logs') {
+          const log = url.searchParams.has('tail')
+            ? await service.diagnostics.readTail()
+            : service.logs();
           response.writeHead(200, {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
           });
-          response.end(service.logs());
+          response.end(log);
           return;
         }
         if (request.method === 'GET' && path === '/api/documents/library')

@@ -838,19 +838,21 @@ export class MarketplaceService {
   }
 
   page(parameters: URLSearchParams): MarketplacePage {
-    const account = this.account(parameters.get('accountId'));
+    const data = this.store.readMarketplace();
+    const account = data.accounts.find((row) => row.id === parameters.get('accountId'));
+    if (!account) throw new InputError('Choose an added marketplace account.', 404);
     const search = (parameters.get('search') ?? '').trim().toLocaleLowerCase();
     const status = parameters.get('status') ?? '';
     const page = requireWholeNumber(Number(parameters.get('page') ?? '1'), 'Page', 1, 1_000_000);
-    const data = this.store.readMarketplace();
-    const listings = data.listings.filter(
-      (row) =>
-        row.accountId === account.id &&
-        (!status || status === 'all' || row.status === status) &&
-        (!search ||
-          `${row.sku} ${row.title} ${row.productId}`.toLocaleLowerCase().includes(search)),
-    );
-    const state = this.store.read();
+    const terms = search.split(/\s+/);
+    const listings = data.listings.filter((row) => {
+      if (row.accountId !== account.id || (status && status !== 'all' && row.status !== status))
+        return false;
+      if (!search) return true;
+      const text = [row.sku, row.title, row.productId, row.id].join(' ').toLocaleLowerCase();
+      return terms.every((term) => text.includes(term));
+    });
+    const state = this.store.readStockWithoutActivity();
     const visible = listings.slice((page - 1) * 20, page * 20);
     const skus = new Set(visible.map((listing) => listing.sku));
     this.describeAutomation(
@@ -880,7 +882,7 @@ export class MarketplaceService {
 
   /** Enrich the response from saved observations; displaying a status never polls a source. */
   describeAutomation(
-    state: Snapshot,
+    state: ListingStock & Pick<Snapshot, 'inventoryReservations'>,
     market = this.store.readMarketplace(),
     rows = state.listings,
     catalog?: ReturnType<typeof indexAutomationCatalog>,

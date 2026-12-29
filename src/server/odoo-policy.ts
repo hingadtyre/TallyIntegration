@@ -1,4 +1,9 @@
 import { availableForMarketplaces, completePacks } from '../domain/stock-policy.js';
+import {
+  reservationIssue,
+  reservationInputsChanged,
+  reservationCheckMaxAgeMs,
+} from '../shared/contracts.js';
 import type { Snapshot, StockItem } from '../shared/contracts.js';
 import type { ShopLink, ShopProduct, ShopRow, WebLine } from '../shared/odoo.js';
 import { isRecentObservation, hasCurrentTallyObservation } from './validation.js';
@@ -95,6 +100,22 @@ export function planRow(
     // Re-evaluate shared stock on every calculation, including legacy mappings.
     if (!listings.length) row.flipkart = 0;
     else {
+      // The normal timer starts after the previous scan finishes. Allow the
+      // next scheduled scan its usual verification window before clearing.
+      const conflictLimitMs = 2 * s.settings.marketplaceSeconds * 1000 + reservationCheckMaxAgeMs;
+      const check = s.inventoryReservations?.[item.companyId];
+      const prior = check?.items[item.id];
+      if (
+        reservationIssue(check, item.id) === reservationInputsChanged &&
+        prior &&
+        prior.unit === item.unit &&
+        !prior.sources &&
+        isRecentObservation(prior.checkedAt, conflictLimitMs)
+      )
+        return result(
+          'Hold',
+          'Reservation inputs changed. Keeping the shop quantity until the next scheduled check.',
+        );
       try {
         const saved = reservations(item);
         if (

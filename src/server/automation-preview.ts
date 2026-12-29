@@ -2,7 +2,7 @@ import { marketplaceEditLimits } from '../shared/marketplace-contracts.js';
 import { randomUUID } from 'node:crypto';
 import { hasConfirmedPickup, hasObservedStockPickup } from './marketplace-catalog.js';
 import type { AutomationPreview, AutomationPreviewRow } from '../shared/automation.js';
-import type { Listing, Snapshot, StockItem } from '../shared/contracts.js';
+import type { Listing, ListingStock, Snapshot, StockItem } from '../shared/contracts.js';
 import type { MarketplaceListing } from '../shared/marketplace-contracts.js';
 import { fingerprint } from './billing-matcher.js';
 import type { InventoryIntent } from './inventory-publication.js';
@@ -63,7 +63,7 @@ export function indexAutomationCatalog(market: MarketplaceData) {
 
 /** Common checks shared by the dashboard and company preview before fresh external reads. */
 export function checkAutomationDestination(
-  state: Snapshot,
+  state: ListingStock,
   listing: Listing,
   catalog: ReturnType<typeof indexAutomationCatalog>,
   sellerVerified: boolean,

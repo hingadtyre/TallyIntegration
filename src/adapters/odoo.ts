@@ -151,6 +151,7 @@ export class OdooClient implements ShopApi {
       id: number;
       order_id: [number, string];
       product_id: [number, string];
+      create_date?: string;
       product_uom_qty: number;
       product_uom_id: [number, string];
       write_date: string;
@@ -161,7 +162,7 @@ export class OdooClient implements ShopApi {
         ['order_id.website_id', '!=', false],
         ['product_id', 'in', [...byVariant.keys()]],
       ],
-      ['order_id', 'product_id', 'product_uom_qty', 'product_uom_id', 'write_date'],
+      ['order_id', 'product_id', 'product_uom_qty', 'product_uom_id', 'write_date', 'create_date'],
     );
     // A key with narrower access can return a successful but incomplete scan.
     // Only a visible revision or a positively identified cancellation releases stock.
@@ -198,6 +199,11 @@ export class OdooClient implements ShopApi {
         variant: p.variant,
         order: r.order_id[1],
         orderId: r.order_id[0],
+        // Odoo returns UTC datetimes without a timezone suffix.
+        ...(r.create_date &&
+          Number.isFinite(Date.parse(r.create_date.replace(' ', 'T') + 'Z')) && {
+            createdAt: r.create_date.replace(' ', 'T') + 'Z',
+          }),
         units: r.product_uom_qty,
         version: [r.id, p.variant, r.product_uom_qty, r.write_date].join(':'),
       };

@@ -117,6 +117,25 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   state.shops = [{ host: shop.host, companyId: shop.companyId }];
   let mapped: string | undefined;
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/odoo/orders')
+      return response({
+        orders: [
+          {
+            key: 'one',
+            order: 'S001',
+            lines: [
+              {
+                product: product.name,
+                productId: product.id,
+                version: 'v1',
+                units: 1,
+                deducted: false,
+                createdAt: '2026-12-25T19:00:00Z',
+              },
+            ],
+          },
+        ],
+      });
     if (url === '/api/odoo/link') {
       const input = JSON.parse(String(init?.body));
       assert.equal('webOnly' in input, false);
@@ -135,6 +154,21 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
     return response(url.startsWith('/api/odoo/') ? shop : state);
   });
   render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Order matching' }));
+  fireEvent.click(screen.getByRole('combobox', { name: 'Seller account' }));
+  fireEvent.click(screen.getByRole('option', { name: /sample.odoo.com/ }));
+  await screen.findByRole('cell', { name: 'Mapping required' });
+  fireEvent.change(screen.getByLabelText('Through date (India)'), {
+    target: { value: '2026-12-25' },
+  });
+  assert.ok(screen.getByText('No website orders match this view.'));
+  fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+  fireEvent.click(screen.getByRole('button', { name: /Map .* in Inventory/ }));
+  const mapping = within(await screen.findByRole('dialog', { name: 'Map an existing listing' }));
+  assert.ok(mapping.getByText(/TEST-CODE/));
+  fireEvent.click(mapping.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
   const search = await screen.findByLabelText<HTMLInputElement>('Search stock items and listings');
   fireEvent.change(search, { target: { value: 'Milaze' } });
   fireEvent.click(screen.getByLabelText('Seller account'));
@@ -329,7 +363,7 @@ test('adding an existing Odoo host offers management without creating another co
     target: { value: 'https://FIRST.odoo.com/' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Manage connection' }));
-  assert.ok(screen.getByRole('dialog', { name: 'Manage Odoo' }));
+  assert.ok(screen.getByRole('dialog', { name: /Credentials for / }));
   assert.deepEqual(writes, []);
 });
 

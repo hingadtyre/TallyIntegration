@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import test from 'node:test';
@@ -94,4 +94,24 @@ test('diagnostics omit raw payloads and credentials while retaining operation co
   } finally {
     removeFixture(folder);
   }
+});
+
+test('live diagnostics bound bytes and complete entries while export retains the current log until rotation', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'stockbridge-diagnostics-'));
+  t.after(() => removeFixture(folder));
+  const log = new Diagnostics(join(folder, 'app.log'));
+  assert.equal(await log.readTail(), '');
+  for (let i = 0; i < 220; i++) log.write('check', String(i));
+  assert.equal((await log.readTail()).split('\n').length, 200);
+  assert.equal(log.read().trim().split('\n').length, 220);
+  for (let i = 0; i < 50; i++) log.write('check', '₹'.repeat(1000));
+  const tail = await log.readTail();
+  assert.ok(Buffer.byteLength(tail) <= 65536 && !tail.includes('�'));
+  for (const line of tail.split('\n')) assert.equal(JSON.parse(line).message, '₹'.repeat(1000));
+  writeFileSync(log.file, 'x'.repeat(1_000_000));
+  log.write('check', 'latest');
+  assert.equal(JSON.parse(log.read()).message, 'latest');
+  utimesSync(log.file, 1, 1);
+  log.write('check', 'today');
+  assert.equal(JSON.parse(log.read()).message, 'today');
 });

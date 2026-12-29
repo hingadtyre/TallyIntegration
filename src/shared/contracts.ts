@@ -115,6 +115,9 @@ export interface InventoryReservationCheck {
   latestWholeCheckFailed?: boolean;
 }
 
+export const reservationInputsChanged =
+  'Stock, orders or billing setup changed during this check. Wait for the refresh to finish, then calculate again.';
+
 export function reservationIssue(check: InventoryReservationCheck | undefined, itemId: string) {
   if (!check) return undefined;
   const observation = check.items[itemId];

@@ -513,7 +513,7 @@ export function OdooAccount({
     );
   return (
     <Modal
-      title={connected ? 'Manage Odoo' : 'Add Odoo account'}
+      title={connected ? 'Credentials for ' + managing : 'Add Odoo account'}
       onClose={() => !working && done()}
     >
       <form
@@ -639,6 +639,9 @@ export function OdooAccount({
           </p>
         )}
         <div className="od-controls">
+          <button type="button" className="button secondary" disabled={!!working} onClick={done}>
+            Cancel
+          </button>
           <button className="button primary" disabled={busy || !owner || !!duplicate}>
             {connected ? 'Verify and save' : demo ? 'Open sample shop' : 'Connect & read products'}
           </button>
@@ -776,7 +779,12 @@ export function OdooTools({
           >
             <div className="od-shop od-dialog">
               {feedback}
-              {row ? (
+              {selection.productId && !row ? (
+                <p role="alert">
+                  This product is no longer in the shop catalogue. Refresh listings and check the
+                  order again.
+                </p>
+              ) : row ? (
                 <Detail
                   key={JSON.stringify([
                     row.product.id,

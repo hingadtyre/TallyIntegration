@@ -24,6 +24,7 @@ export interface ShopProduct {
   url: string;
 }
 export interface WebLine {
+  createdAt?: string;
   id: number;
   variant: number;
   order: string;
@@ -52,6 +53,8 @@ export interface WebsiteOrder {
   lines: {
     version: string;
     product: string;
+    productId?: number;
+    createdAt?: string;
     units: number;
     stockItem?: string;
     baseUnits?: number;

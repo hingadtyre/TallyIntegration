@@ -99,8 +99,8 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
                 {formatInterval(settings.tallySeconds)}
               </span>
               <small>
-                Reads stock from open Tally companies. With sync on, balance changes can update
-                mapped listings.
+                Reads stock from open Tally companies and checks Odoo listings and website orders.
+                Enabled shops can update visibility and quantity.
               </small>
             </label>
             <label className="field">
@@ -122,8 +122,8 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
                 {formatInterval(settings.marketplaceSeconds)}
               </span>
               <small>
-                Refreshes Order matching independently of stock updates. Once you confirm starting
-                stock, this interval also controls reservation checks.
+                Refreshes Flipkart order matching independently of stock updates. Once you confirm
+                starting stock, this interval also controls reservation checks.
               </small>
             </label>
             <label className="field">
@@ -188,7 +188,10 @@ export function SettingsScreen({ state, workspace }: { state: Snapshot; workspac
           </div>
         </section>
         <div className="settings-save">
-          <p>Enable automatic stock updates for each company in Inventory.</p>
+          <p>
+            In Inventory, automatic updates apply to all Flipkart sellers in the company or to the
+            selected Odoo shop. Choosing No marketplace leaves updates unchanged.
+          </p>
           <button
             className="button primary"
             type="submit"

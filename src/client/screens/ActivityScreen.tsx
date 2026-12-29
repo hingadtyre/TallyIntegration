@@ -85,7 +85,7 @@ export function ActivityScreen({
       if (running) return;
       running = true;
       try {
-        const response = await fetch('/api/logs', { signal: abort.signal });
+        const response = await fetch('/api/logs?tail=1', { signal: abort.signal });
         if (!response.ok) throw new Error(`Diagnostics could not be read (${response.status}).`);
         const content = await response.text();
         if (!abort.signal.aborted) {
@@ -99,7 +99,11 @@ export function ActivityScreen({
       }
     }
     void load();
-    const timer = followLogs ? setInterval(() => void load(), 5_000) : undefined;
+    const timer = followLogs
+      ? setInterval(() => {
+          if (!document.hidden) void load();
+        }, 5_000)
+      : undefined;
     return () => {
       abort.abort();
       if (timer) clearInterval(timer);
@@ -228,7 +232,10 @@ export function ActivityScreen({
             <header className="log-heading">
               <div>
                 <h2>Application log</h2>
-                <span>Read-only</span>
+                <span>
+                  Latest 200 entries (up to 64 KB). The log clears daily or at 1 MB. Export saves
+                  the full current log.
+                </span>
               </div>
               <label className="checkbox-label">
                 <input

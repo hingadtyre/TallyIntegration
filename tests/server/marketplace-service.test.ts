@@ -5211,6 +5211,19 @@ test('simultaneous Apply actions for the same observation send only once', async
   assert.equal(f.writes.length, 1);
 });
 
+test('saved listings match every search word across title and identifiers in any order', async (t) => {
+  const f = fixture(t);
+  const account = await f.add();
+  f.store.updateMarketplace((data) => {
+    data.listings[0].title = 'Milaze X5 Tyre';
+  });
+  const page = (search: string) =>
+    f.service.page(new URLSearchParams({ accountId: account.id, search }));
+  const listing = page('').listings[0];
+  assert.equal(page('TYRE   ' + listing.id + ' milaze').total, 1);
+  assert.equal(page('Milaze missing-word').total, 0);
+});
+
 test('an unresolved listing omitted by refresh and older than the history preview stays visible', async (t) => {
   const f = fixture(t);
   const account = await f.add();

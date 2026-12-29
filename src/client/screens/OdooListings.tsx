@@ -4,7 +4,7 @@ import { CheckTime, Icon } from '../components.js';
 import { formatQuantity } from '../format.js';
 import { useOdoo } from './OdooScreen.js';
 
-const pageSize = 25;
+const pageSize = 20;
 
 export function OdooListings({
   shop,

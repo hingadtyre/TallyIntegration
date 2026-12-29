@@ -49,7 +49,9 @@ const money = new Intl.NumberFormat('en-IN', {
 });
 
 export type MarketplaceInventoryTarget = { accountId: string } & (
-  { review: Review } | { companyId: string; listingId: string; sku: string; location: string }
+  | { review: Review }
+  | { companyId: string; productId?: number }
+  | { companyId: string; listingId: string; sku: string; location: string }
 );
 type OpenInventory = (
   target: MarketplaceInventoryTarget,
@@ -187,6 +189,7 @@ export function MarketplacesScreen({
           account={account}
           demo={mode === 'demo'}
           onBack={() => setSelected(null)}
+          company={odoo?.state.companies.find((c) => c.id === odoo.companyId)}
           catalogueImport={imports[account.id]}
           onRefresh={(lastSuccess) => void refreshListings(account.id, lastSuccess)}
           onOpenInventory={onOpenInventory}
@@ -381,6 +384,7 @@ type ListingImport = {
 };
 
 function MarketplaceListings({
+  company,
   account,
   demo,
   onBack,
@@ -391,6 +395,7 @@ function MarketplaceListings({
   account: MarketplaceAccount;
   demo: boolean;
   onBack: () => void;
+  company?: { id: string; name: string };
   catalogueImport?: ListingImport;
   onRefresh: (lastSuccess: string | null) => void;
   onOpenInventory: OpenInventory;
@@ -597,6 +602,16 @@ function MarketplaceListings({
           {refreshing ? 'Refreshing listings…' : 'Refresh listings'}
         </button>
       </div>
+      {company && (
+        <div className="marketplace-help">
+          <button
+            className="text-button"
+            onClick={() => void onOpenInventory({ companyId: company.id, accountId: account.id })}
+          >
+            Open inventory for {company.name} <Icon name="arrow" />
+          </button>
+        </div>
+      )}
       <span role="status" className="sr-only">
         {refreshing
           ? `Refreshing listings for ${account.name}.`
@@ -638,7 +653,7 @@ function MarketplaceListings({
               <input
                 aria-label="Search marketplace listings"
                 ref={searchInput}
-                placeholder="Search title, SKU or product ID"
+                placeholder="Search title, SKU or ID"
                 value={searchText}
                 onChange={(event) => setSearchText(event.target.value)}
               />

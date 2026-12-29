@@ -153,7 +153,7 @@ test('activity includes global and current-company events and combines search wi
 
 test('diagnostics load only on the active diagnostic view and display the returned log', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
-    assert.equal(String(input), '/api/logs');
+    assert.equal(String(input), '/api/logs?tail=1');
     return new Response('Refresh completed: request-123');
   });
   const state = initialState('demo', 'unused');

@@ -331,6 +331,7 @@ test('Inventory explains which source times and seller units a fallback calculat
 test('Inventory remembers No marketplace even with a single seller', async (t) => {
   const state = initialState('demo', 'unused');
   state.preferenceScope = 'no-marketplace-test';
+  state.companies[0].automation = true;
   state.accounts = [state.accounts[0]];
   t.mock.method(globalThis, 'fetch', async () => response(state));
   const first = render(<App />);
@@ -341,6 +342,10 @@ test('Inventory remembers No marketplace even with a single seller', async (t) =
   fireEvent.click(screen.getByRole('option', { name: 'No marketplace' }));
   assert.equal(picker().value, 'No marketplace');
   assert.ok(screen.getByText('No seller selected'));
+  assert.equal(screen.queryByText('All Flipkart sellers'), null);
+  assert.equal(screen.queryByRole('button', { name: 'Map listing' }), null);
+  assert.equal(screen.queryByRole('button', { name: 'Turn off automatic updates' }), null);
+  assert.equal(screen.queryByRole('button', { name: 'Calculate' }), null);
   assert.ok(screen.getByText('Tally stock items'));
   first.unmount();
   render(<App />);

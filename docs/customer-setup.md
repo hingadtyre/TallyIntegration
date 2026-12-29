@@ -4,7 +4,7 @@
 
 ## Odoo shops
 
-Open **Marketplaces → Open listings** on either a Flipkart seller or an Odoo shop to browse its saved catalogue, including unmapped listings. On Odoo, search by product name, reference or ID and filter by publication status. Owners can use **Refresh listings** to read current shop data. Choose **Open inventory** to map listings and manage stock updates for the linked Tally company.
+Open **Marketplaces → Open listings** on either a Flipkart seller or an Odoo shop to browse its saved catalogue, including unmapped listings. Search with words in any order across the title or name, SKU or reference and IDs. Both catalogues show 20 listings per page. Filter by listing or publication status. Owners can use **Refresh listings** to read current shop data. Choose **Open inventory** to map listings and manage stock updates for the linked Tally company.
 
 Next to **Inventory**, open **Seller account** and search by marketplace, seller name or shop hostname. Select one account. Stockbridge remembers your choice for this company in this browser. When several accounts are available and none is remembered, choose one to see its listings. Changing accounts keeps your search and clears checked rows. Tally stock remains visible without an account. Viewers can inspect saved listings, order references and sync history. Only owners can connect accounts, refresh stock or make changes.
 
@@ -26,7 +26,7 @@ Select listings or filter by pack size. **Calculate** prepares proposals locally
 
 In **Order matching**, choose the Odoo shop under **Seller account**. Open **Set up bill matching** and select the Tally sales ledger and the field where you enter the website order number. Choose manual matching if you use bill numbers without a website reference.
 
-Use **Refresh orders** to read current website orders. For a fully mapped order, choose **Find Tally bill**. Select a bill date range and search by website order reference or enter a voucher number. Review the Tally stock items and quantities before confirming. One voucher must cover the order's mapped items and quantities. Stockbridge rereads the order, refreshes Tally stock and checks the bill before releasing the reservation. **Remove bill match** restores the reservation for the current order. Viewers can browse saved orders and matches.
+Use **Refresh tracked orders** to read current website orders. Filter by the dates lines were added (India). Older saved lines may lack dates until refreshed. For **Mapping required**, open the product in Inventory from the order and confirm its Tally mapping. **Setup required** means the ledger and reference field still need to be selected. For a fully mapped order, choose **Find Tally bill**. Select a bill date range and search by website order reference or enter a voucher number. Review the Tally stock items and quantities before confirming. One voucher must cover the order's mapped items and quantities. Stockbridge rereads the order, refreshes Tally stock and checks the bill before releasing the reservation. **Remove bill match** restores the reservation for the current order. Viewers can browse saved orders and matches.
 
 ## Workspace setup
 
@@ -148,7 +148,9 @@ Credentials are protected for the current Windows user outside the database and 
 
 ### How imported listings relate to Inventory
 
-Choose **No marketplace** under **Seller account** in **Inventory** to see Tally stock without seller listings. Your browser remembers this choice for the company. Existing mappings, reservations and automatic updates stay in effect.
+Choose **No marketplace** under **Seller account** in **Inventory** to see Tally stock without seller listings. Your browser remembers this choice for the company. Existing mappings, reservations and automatic updates stay in effect. Select a seller to manage updates for all Flipkart sellers in the company, or a shop to manage updates for that Odoo shop. Odoo checks run on the Tally stock interval.
+
+An approved Flipkart order on hold reserves its full mapped quantity while the remaining stock continues syncing. A conflicting item, quantity or prior bill can still require review. For shared stock, a temporary conflict between reservation checks can leave the displayed Odoo quantity unchanged until the next scheduled check. A verified zero takes effect immediately.
 
 The four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check.
 
@@ -411,7 +413,7 @@ The owner saves the company's business details first. Viewers can create, edit, 
 Save edits to your business details before leaving the screen. If the Indian calendar day changes after preview, return to the editor, check the validity date and preview again before issuing. Previously issued PDFs keep their original date and contents.
 
 1. Open **Quotations** and select the Tally company. Confirm the printed business name on the first visit. Add a PNG or JPEG logo, address, contact details, GSTIN and default terms if needed. **Edit business details** updates the profile for future PDFs.
-2. Choose **New quotation**. Search and select any of the company's saved items, even while Tally is offline. Choose **Next: enter prices**, or **Add a manual row** to start without a saved item.
+2. Choose **New quotation**. Selecting an item or entering a manual description saves a numbered draft. Closing an untouched form uses no number. Search and select any of the company's saved items, even while Tally is offline. Choose **Next: enter prices**, or **Add a manual row** to start without a saved item.
 3. Enter each description, quantity, unit and tax-inclusive price. Use **Add row** for extra products or services. If you do not yet know a price, select **Price to be confirmed** on that row. This clears the price. Clear the checkbox to enter a new price. Enter **0** for a free item. An unmarked blank price prevents preview. Add party details, terms or a validity date as needed. Draft edits save automatically. **Save and close** returns to the list.
 4. Choose **Preview PDF**. Use **Back to edit** for corrections. **Issue quotation** keeps the exact preview as the company's numbered copy. Choose **Save PDF**, **Print**, or **Share** when the browser supports sharing files. You can also save the PDF and attach it yourself.
 5. Open an issued quotation to retrieve it again. **Duplicate as draft** starts a separately numbered quotation for revised prices. These actions use local workspace data and create no Tally transactions, reservations or marketplace updates.
@@ -528,7 +530,7 @@ For a supported database version, a newly created upgrade safety copy has a matc
 
 Open **Activity > Business activity** to see events for the selected company and workspace, grouped by local date. Each page shows up to 50 events. A teal check marks information, an amber triangle marks a warning and a red cross marks an error. Use **All levels** to filter or search across all pages by SKU, location ID or message. Expand an event to see the original operation and any details shortened in the list.
 
-Open **Activity > Diagnostics** for technical details, then use **Export diagnostics** when support requests them. Record the time of the problem, the action, the app/package version from Status/manifest, the selected company and any request reference shown in the error. Redact business details that support does not need. Never send passwords, application secrets, runtime-control files or complete order/customer payloads casually.
+Open **Activity > Diagnostics** for the latest 200 entries (up to 64 KB). **Export diagnostics** saves the full current log. Export promptly when reporting a problem because the log clears daily or at 1 MB. Record the time of the problem, the action, the app/package version from Status/manifest, the selected company and any request reference shown in the error. Redact business details that support does not need. Never send passwords, application secrets, runtime-control files or complete order/customer payloads casually.
 
 ## What is still required for Flipkart synchronization
 
