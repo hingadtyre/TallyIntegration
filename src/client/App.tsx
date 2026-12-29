@@ -386,37 +386,18 @@ export function App() {
           <MarketplacesScreen
             active={screen === 'marketplaces'}
             accountChecks={state.accounts}
-            hasShop={!state.viewer && !!state.shops?.length}
-            shopAccount={
-              state.viewer
-                ? undefined
-                : (close) =>
-                    close ? (
-                      <OdooAccount
-                        state={state}
-                        companyId={companyId}
-                        close={close}
-                        onChange={() => void workspace.refreshSnapshot()}
-                      />
-                    ) : (
-                      state.shops?.map((s) => (
-                        <OdooAccount
-                          key={s.host}
-                          host={s.host}
-                          state={state}
-                          companyId={s.companyId}
-                          onChange={() => void workspace.refreshSnapshot()}
-                          onOpen={(id) => {
-                            if (!canSwitch(true)) return;
-                            setMarketplaceTarget(null);
-                            setSelectedCompanyId(id);
-                            inventory.choose(shopId(s.host), id);
-                            selectScreen('inventory');
-                          }}
-                        />
-                      ))
-                    )
-            }
+            odoo={{
+              state,
+              companyId,
+              onChange: () => void workspace.refreshSnapshot(),
+              onOpenInventory: (shop) => {
+                if (!canSwitch(true)) return;
+                setMarketplaceTarget(null);
+                setSelectedCompanyId(shop.companyId);
+                inventory.choose(shopId(shop.host), shop.companyId);
+                selectScreen('inventory');
+              },
+            }}
             mode={state.mode}
             onOpenInventory={async (target, stillOpen) => {
               if ('listingId' in target) {
@@ -519,7 +500,7 @@ export function App() {
               (screen === 'marketplaces'
                 ? state.mode === 'demo'
                   ? 'Sample simulation · no external changes'
-                  : 'Marketplace edits apply individually'
+                  : 'Marketplace accounts and listings'
                 : 'Tally inventory')}
           </span>
         </footer>

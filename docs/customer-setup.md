@@ -4,6 +4,8 @@
 
 ## Odoo shops
 
+Open **Marketplaces → Open listings** on either a Flipkart seller or an Odoo shop to browse its saved catalogue, including unmapped listings. On Odoo, search by product name, reference or ID and filter by publication status. Owners can use **Refresh listings** to read current shop data. Choose **Open inventory** to map listings and manage stock updates for the linked Tally company.
+
 Next to **Inventory**, open **Seller account** and search by marketplace, seller name or shop hostname. Select one account. Stockbridge remembers your choice for this company in this browser. When several accounts are available and none is remembered, choose one to see its listings. Changing accounts keeps your search and clears checked rows. Tally stock remains visible without an account. Viewers can inspect saved listings, order references and sync history. Only owners can connect accounts, refresh stock or make changes.
 
 To add a shop for the current company, use **Seller account → Add account → Odoo**. The new account opens in Inventory. To choose a different company during setup, start in Marketplaces.

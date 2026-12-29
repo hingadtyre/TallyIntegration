@@ -421,7 +421,7 @@ export function OdooAccount({
   fixedCompany?: boolean;
   state: Snapshot;
   companyId: string;
-  onOpen?: (id: string) => void;
+  onOpen?: () => void;
   close?: () => void;
 }) {
   const [editing, edit] = useState(false);
@@ -430,7 +430,7 @@ export function OdooAccount({
   const { busy, run, error, working } = useOdoo(
     false,
     existing?.companyId ?? companyId,
-    !!state.hostedReadOnly,
+    !!state.hostedReadOnly || !!state.viewer,
     managing,
     onChange,
   );
@@ -457,35 +457,44 @@ export function OdooAccount({
     );
   if (!close && !editing && existing)
     return (
-      <article className="panel marketplace-account" aria-label="Odoo">
+      <article className="panel marketplace-account" aria-label={managing}>
         <header className="account-overview">
           <span className="od-brand">
             <Icon name="odoo" />
           </span>
           <div>
             <h2>{managing}</h2>
-            <small>Odoo - {owner?.name ?? 'Company unavailable'}</small>
+            <small>Odoo · {owner?.name ?? 'Company unavailable'}</small>
           </div>
           <span className={'check-indicator ' + (existing.problem ? 'is-warning' : 'is-ok')}>
-            {demo ? 'Sample shop' : existing.problem ? 'Needs attention' : 'Connected'}
+            {demo ? 'Sample account' : existing.problem ? 'Needs attention' : 'Connected'}
           </span>
-          <button
-            className="button primary marketplace-open"
-            disabled={!owner}
-            onClick={() => onOpen?.(id)}
-          >
-            Open inventory <Icon name="arrow" />
+          <button className="button primary marketplace-open" onClick={onOpen}>
+            Open listings <Icon name="arrow" />
           </button>
         </header>
-        <div className="od-line">
-          <span>
-            {modeLabel(!!existing?.syncQuantity)} - {existing.mapped} of {existing.total} mapped
-          </span>
-          <button className="text-button" onClick={() => edit(true)}>
-            Manage connection
-          </button>
+        <div className="account-receipts">
+          <dl>
+            <div>
+              <dt>Tally mappings</dt>
+              <dd>
+                {existing.mapped ?? 0} of {existing.total ?? 0} listings
+              </dd>
+            </div>
+            <div>
+              <dt>Stock updates</dt>
+              <dd>{modeLabel(!!existing.syncQuantity)}</dd>
+            </div>
+          </dl>
         </div>
         {existing.problem && <p role="alert">{existing.problem}</p>}
+        {!state.viewer && (
+          <div className="marketplace-account-actions">
+            <button className="text-button" onClick={() => edit(true)}>
+              Manage connection
+            </button>
+          </div>
+        )}
       </article>
     );
   return (

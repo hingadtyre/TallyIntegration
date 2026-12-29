@@ -18,6 +18,7 @@ import type {
   MarketplaceListingView,
   MarketplacePage,
 } from '../../../src/shared/marketplace-contracts.js';
+import type { ShopDashboard, ShopProduct } from '../../../src/shared/odoo.js';
 import { MarketplacesScreen } from '../../../src/client/screens/MarketplacesScreen.js';
 import { ViewerContext } from '../../../src/client/viewer.js';
 import { App } from '../../../src/client/App.js';
@@ -115,6 +116,85 @@ function baseResponse(input: string | URL | Request, item = listing()) {
   if (String(input).startsWith('/api/marketplaces/listings?')) return response(page(item));
   throw new Error(`Unexpected request: ${String(input)}`);
 }
+
+test('Odoo opens its full saved catalogue and links to the selected shop’s Inventory for a Viewer', async (t) => {
+  const state = initialState('demo', 'unused');
+  state.viewer = true;
+  const company = state.companies[1];
+  const host = 'second.odoo.com';
+  state.shops = [{ host, companyId: company.id }];
+  const products: ShopProduct[] = ['Website touring tyre', 'Website winter tyre'].map(
+    (name, index) => ({
+      id: index + 10,
+      name,
+      reference: `WEB-${index}`,
+      variant: index + 20,
+      unit: 1,
+      published: index === 0,
+      canPublish: true,
+      quantity: index === 0 ? 4 : null,
+      edited: 'v1',
+      url: '',
+    }),
+  );
+  const shop: ShopDashboard = {
+    host,
+    companyId: company.id,
+    connected: true,
+    enabled: true,
+    syncQuantity: true,
+    demo: true,
+    history: [],
+    rows: products.map((product) => ({
+      product,
+      lines: [],
+      physical: null,
+      kept: 0,
+      flipkart: null,
+      web: 0,
+      available: null,
+      action: 'Link',
+      reason: '',
+    })),
+  };
+  const odooRequests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/state') return response(state);
+    if (url.startsWith('/api/odoo/')) {
+      odooRequests.push(url);
+      assert.deepEqual(JSON.parse(String(init?.body)), { host, companyId: company.id });
+      return response(shop);
+    }
+    return baseResponse(url);
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Marketplaces' }));
+  const card = within(await screen.findByRole('article', { name: host }));
+  assert.equal(card.queryByRole('button', { name: 'Manage connection' }), null);
+  fireEvent.click(card.getByRole('button', { name: 'Open listings' }));
+  await screen.findByText(products[0].name);
+  assert.ok(screen.getByText(products[1].name));
+  assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh listings' }).disabled);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Listing status' }), {
+    target: { value: 'hidden' },
+  });
+  assert.equal(screen.queryByText(products[0].name), null);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search marketplace listings' }), {
+    target: { value: products[0].reference },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+  assert.ok(screen.getByRole('heading', { name: 'No listings to show' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Listing status' }), {
+    target: { value: '' },
+  });
+  assert.ok(screen.getByText(products[0].name));
+  fireEvent.click(screen.getByRole('button', { name: `Open inventory for ${company.name}` }));
+  await screen.findByRole('heading', { name: 'Inventory' });
+  await waitFor(() =>
+    assert.equal(screen.getByLabelText<HTMLInputElement>('Seller account').value, host),
+  );
+  assert.ok(odooRequests.length > 0 && odooRequests.every((url) => url === '/api/odoo/status'));
+});
 
 test('viewer browses saved marketplace listings with stock, price and refresh controls disabled', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit = {}) => {

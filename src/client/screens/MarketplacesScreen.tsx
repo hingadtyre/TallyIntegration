@@ -17,6 +17,9 @@ import { CheckTime, Icon, ResumeSyncButton } from '../components.js';
 import { formatDateTime as time, formatRemainingSales } from '../format.js';
 import { marketplaceApi } from '../marketplace-api.js';
 import { MarketplaceAccountForm } from './MarketplaceAccountForm.js';
+import { OdooAccount } from './OdooScreen.js';
+import { OdooListings } from './OdooListings.js';
+import type { ShopSummary } from '../../shared/odoo.js';
 import { MarketplaceStockRecovery, StockRecoveryAction } from './MarketplaceStockRecovery.js';
 import {
   MarketplaceListingEditor,
@@ -55,15 +58,18 @@ type OpenInventory = (
 export function MarketplacesScreen({
   mode,
   accountChecks,
-  shopAccount,
-  hasShop,
+  odoo,
   active = true,
   onOpenInventory,
 }: {
   mode: Snapshot['mode'];
   accountChecks?: Snapshot['accounts'];
-  shopAccount?: (close?: () => void) => React.ReactNode;
-  hasShop?: boolean;
+  odoo?: {
+    state: Snapshot;
+    companyId: string;
+    onChange: () => void;
+    onOpenInventory: (shop: ShopSummary) => void;
+  };
   active?: boolean;
   onOpenInventory: OpenInventory;
 }) {
@@ -73,6 +79,7 @@ export function MarketplacesScreen({
   const [error, setError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  const [shopHost, setShopHost] = useState<string | null>(null);
   const [form, setForm] = useState<'add' | 'odoo' | MarketplaceAccount | null>(null);
   const [imports, setImports] = useState<Record<string, ListingImport>>({});
   const importing = useRef(new Set<string>());
@@ -92,6 +99,7 @@ export function MarketplacesScreen({
       setLoading(true);
       setError('');
       setSelected(null);
+      setShopHost(null);
       setForm(null);
       return;
     }
@@ -130,6 +138,8 @@ export function MarketplacesScreen({
     );
   }
   const account = accounts.find((item) => item.id === selected);
+  const shops = odoo?.state.shops ?? [];
+  const shop = shops.find((item) => item.host === shopHost);
   async function refreshListings(id: string, lastSuccess: string | null) {
     if (importing.current.has(id)) return;
     importing.current.add(id);
@@ -160,7 +170,17 @@ export function MarketplacesScreen({
   if (!active) return null;
   return (
     <section className="marketplaces-screen">
-      {account ? (
+      {shop && odoo ? (
+        <OdooListings
+          key={shop.host}
+          shop={shop}
+          companyName={odoo.state.companies.find((company) => company.id === shop.companyId)?.name}
+          demo={mode === 'demo'}
+          readOnly={viewer || !!odoo.state.hostedReadOnly}
+          onBack={() => setShopHost(null)}
+          onOpenInventory={() => odoo.onOpenInventory(shop)}
+        />
+      ) : account ? (
         <MarketplaceListings
           key={account.id}
           account={account}
@@ -175,10 +195,10 @@ export function MarketplacesScreen({
           <div className="page-heading">
             <div>
               <h1>Marketplaces</h1>
-              <p>Manage listings, prices and stock for each seller</p>
+              <p>Browse listings and manage marketplace accounts</p>
             </div>
             <button
-              className={accounts.length ? 'button secondary' : 'button primary'}
+              className={accounts.length || shops.length ? 'button secondary' : 'button primary'}
               disabled={viewer || loading}
               onClick={() => setForm('add')}
             >
@@ -201,7 +221,7 @@ export function MarketplacesScreen({
               </button>
             </div>
           )}
-          {!loading && !error && !accounts.length && !hasShop && (
+          {!loading && !error && !accounts.length && !shops.length && (
             <div className="panel marketplace-empty">
               <Icon name="box" />
               <h2>Add your first marketplace account</h2>
@@ -209,7 +229,17 @@ export function MarketplacesScreen({
             </div>
           )}
           <div className="marketplace-account-grid">
-            {!loading && hasShop && shopAccount?.()}
+            {odoo &&
+              shops.map((item) => (
+                <OdooAccount
+                  key={item.host}
+                  host={item.host}
+                  state={odoo.state}
+                  companyId={item.companyId}
+                  onChange={odoo.onChange}
+                  onOpen={() => setShopHost(item.host)}
+                />
+              ))}
             {!loading &&
               accounts.map((item) => (
                 <MarketplaceAccountRow
@@ -225,10 +255,17 @@ export function MarketplacesScreen({
         </>
       )}
       {form === 'odoo'
-        ? shopAccount?.(() => setForm(null))
+        ? odoo && (
+            <OdooAccount
+              state={odoo.state}
+              companyId={odoo.companyId}
+              onChange={odoo.onChange}
+              close={() => setForm(null)}
+            />
+          )
         : form && (
             <MarketplaceAccountForm
-              onOdoo={shopAccount ? () => setForm('odoo') : undefined}
+              onOdoo={odoo && !viewer ? () => setForm('odoo') : undefined}
               account={form === 'add' ? undefined : form}
               demo={mode === 'demo'}
               onClose={() => setForm(null)}

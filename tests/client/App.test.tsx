@@ -1100,7 +1100,7 @@ test('Marketplaces opens without a Tally company and hides the company selector'
   fireEvent.click(screen.getByRole('button', { name: 'Marketplaces' }));
   await screen.findByRole('heading', { name: 'Add your first marketplace account' });
   assert.equal(screen.queryByLabelText('Tally company'), null);
-  assert.ok(screen.getByText('Marketplace edits apply individually'));
+  assert.ok(screen.getByText('Marketplace accounts and listings'));
   fireEvent.click(screen.getByRole('button', { name: /^Inventory/ }));
   assert.ok(screen.getByLabelText('Tally company'));
 });
