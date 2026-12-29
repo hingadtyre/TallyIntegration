@@ -73,7 +73,11 @@ export function isPendingReturn(order: StockCoverageOrder): boolean {
   return !!(
     !order.shipments &&
     order.stockShipmentId &&
-    order.marketplaceStatus === 'RETURN_REQUESTED' &&
+    (order.marketplaceStatus === 'RETURN_REQUESTED' ||
+      (order.marketplaceStatus === 'DELIVERED' &&
+        !order.stockReplacement &&
+        !order.sellableReturnToken &&
+        order.stockReconciliationRequired)) &&
     order.stockReturnObserved &&
     order.stockDispatchObserved &&
     !isVerifiedReturn(order) &&

@@ -56,7 +56,7 @@ export function MappingListingPicker({
   busy,
 }: {
   listings: Listing[];
-  item: StockItem;
+  item?: StockItem;
   account?: SellerAccount;
   selected?: Listing;
   onChoose: (id: string) => void;
@@ -92,7 +92,7 @@ export function ListingPicker<T extends import('../mapping-search.js').MappingCa
   details,
 }: {
   listings: T[];
-  item: StockItem;
+  item?: StockItem;
   selected?: T;
   onChoose: (id: string) => void;
   busy: boolean;
@@ -102,7 +102,7 @@ export function ListingPicker<T extends import('../mapping-search.js').MappingCa
   getLabel: (listing: T) => string;
   details: (listing: T) => React.ReactNode;
 }) {
-  const suggested = suggestedMappingListings(listings, item);
+  const suggested = item ? suggestedMappingListings(listings, item) : [];
   const suggestedIds = new Set(suggested.map((listing) => listing.id));
   const browseOrder = [
     ...suggested,

@@ -159,6 +159,21 @@ test('ordinary sales need no extra reads and a cancelled return does not cancel 
   assert.equal(s.calls.length, 6);
 });
 
+test('a replacement cancelled before pickup waits for later proof of the parent cancellation', async () => {
+  const shipments = [exact(original, 'DELIVERED'), exact(held, 'CANCELLED', true)];
+  const first = fixture(shipments);
+  const pending = await first.client.reconcileStockOrders(token, [delivered], [held]);
+  const child = pending.find((o) => o.orderItemId === held.orderItemId)!;
+  assert.equal(child.stockReplacementCancellationPending, true);
+  assert.equal(child.stockReplacementCancelled, undefined);
+  const next = fixture(shipments, page(cancelled));
+  const checked = await next.client.reconcileStockOrders(token, [delivered], [child]);
+  assert.equal(
+    checked.find((o) => o.orderItemId === held.orderItemId)?.stockReplacementCancelled,
+    true,
+  );
+});
+
 test('a cancelled customer return cannot clear a fresh or earlier contradiction or release its replacement', async () => {
   const billed: FlipkartBillingOrder = {
     ...delivered,

@@ -29,7 +29,7 @@ import {
   useInventoryTable,
 } from './InventoryTableControls.js';
 import { HistoryDialog, RemoveMappingDialog, ReviewDialog } from './InventoryDialogs.js';
-import { MappingDialog } from './MappingDialog.js';
+import { MappingDialog, unmappedListings } from './MappingDialog.js';
 import { AutomationDialog } from './AutomationDialog.js';
 import { CalculationFeedback } from './CalculationFeedback.js';
 import { ReservationCheckResult } from './InventoryReservations.js';
@@ -134,7 +134,7 @@ export function InventoryScreen({
     trial: boolean;
   } | null>(null);
   const [mapping, setMapping] = useState<{
-    item: StockItem;
+    item?: StockItem;
     listingId?: string;
     setupStock?: boolean;
   } | null>(null);
@@ -352,6 +352,18 @@ export function InventoryScreen({
       listing.accountId === accountId,
   );
   const tallyOnly = sellerSelection === noMarketplace;
+  const unmatched =
+    account && !shop && !tallyOnly ? unmappedListings(state.listings, account.id, true) : [];
+  const unmappedCount = new Set(unmatched.map((row) => row.marketplaceListingId ?? row.sku)).size;
+  const websiteReceipt = shop && (
+    <span className="website-check-time">
+      <CheckResult
+        action="Odoo orders checked through"
+        at={shop.data?.checked}
+        emptyLabel="Website orders not checked yet."
+      />
+    </span>
+  );
   const blockedOrders = new Map<
     string,
     { accountId: string; orderId: string; reason: string; listings: Set<string> }
@@ -736,17 +748,14 @@ export function InventoryScreen({
                   Stock reservations
                 </dt>
                 <dd>
-                  {shop && (
-                    <div>
-                      <CheckResult
-                        action="Odoo orders checked through"
-                        at={shop.data?.checked}
-                        emptyLabel="Website orders not checked yet."
-                      />
-                    </div>
-                  )}
-                  {(!shop || reservations || company?.stockTrackingFrom) && (
-                    <ReservationCheckResult check={reservations} showSource={!!shop} />
+                  {!shop || reservations || company?.stockTrackingFrom ? (
+                    <ReservationCheckResult
+                      check={reservations}
+                      showSource={!!shop}
+                      beforeReceipt={websiteReceipt}
+                    />
+                  ) : (
+                    <span className="check-receipt">{websiteReceipt}</span>
                   )}
                 </dd>
               </div>
@@ -764,6 +773,13 @@ export function InventoryScreen({
           </button>
         </div>
       </header>
+      {active && !shop && !tallyOnly && account && company && (
+        <div className="od-controls od-strip">
+          <button className="text-button" onClick={() => setMapping({})}>
+            Unmapped listings ({unmappedCount}) <Icon name="arrow" />
+          </button>
+        </div>
+      )}
       {shop && openAccounts && active && (
         <OdooTools
           shop={shop}
@@ -1419,12 +1435,13 @@ export function InventoryScreen({
           )}
           {mapping && (
             <MappingDialog
-              item={state.items.find((item) => item.id === mapping.item.id) ?? mapping.item}
+              companyId={companyId}
+              item={state.items.find((item) => item.id === mapping.item?.id) ?? mapping.item}
               editListingId={mapping.listingId}
               setupStock={mapping.setupStock}
               state={state}
               accountId={accountId}
-              busy={!!state.viewer || !!busy}
+              busy={!!busy}
               onClose={() => setMapping(null)}
               onSave={async (input) => {
                 const saved = await mutate(

@@ -3933,6 +3933,35 @@ test('automatic stock sync publishes the balance after the original and outstand
     s.f.writes.map((w) => w.quantity),
     [7, 5],
   );
+  const later = new Date().toISOString();
+  s.orders[0] = {
+    ...sale,
+    marketplaceStatus: 'DELIVERED',
+    statusVerifiedAt: later,
+    stockReturnObserved: undefined,
+    stockReconciliationRequired: undefined,
+    stockDisposition: undefined,
+    eligibilityUnverified: undefined,
+  };
+  s.orders[1] = {
+    ...s.orders[2],
+    orderItemId: 'on-hold',
+    stockShipmentId: 'next',
+    statusVerifiedAt: later,
+  };
+  await s.service.refresh();
+  // The cancelled replacement releases its pack. An order-only pass cannot
+  // raise lower marketplace stock. The next Tally change can publish it.
+  const snapshot = s.service.snapshot();
+  assert.equal(snapshot.inventoryReservations![s.item.companyId].items[s.item.id].units, 2);
+  assert.equal(snapshot.proposals.find((p) => p.listingId === s.listing.id)?.calculated, 6);
+  assert.equal(s.remote.locations[0].quantity, 5);
+  s.setPhysical(15);
+  await s.service.refresh();
+  assert.deepEqual(
+    s.f.writes.map((w) => w.quantity),
+    [7, 5, 6],
+  );
 });
 
 test('a shared reservation conflict logs once and retries all pickups on the next stock pass', async (t) => {

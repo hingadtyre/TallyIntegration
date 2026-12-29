@@ -216,7 +216,15 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           held Flipkart order with a known quantity and mapping reserves those units while the
           remaining stock can sync. Each replacement reserves its own outstanding quantity. View
           order details opens the affected order. Waiting for Flipkart means Stockbridge checks
-          again automatically.
+          again automatically. If the original returns to Delivered, Stockbridge checks its Tally
+          deduction again. An unbilled sale still reserves stock. A reservation marked (last
+          verified) predates the blocked check. A replacement marked Cancelled stays reserved until
+          cancellation before pickup is verified.
+        </p>
+        <p>
+          Choose Unmapped listings for the selected Flipkart seller or Odoo shop. Pick a listing,
+          choose the Tally stock item and confirm Set of. To map another pickup for a Flipkart SKU
+          that already has a mapping, choose Map listing on the Tally item.
         </p>
         <p>
           Choose Saved proposals at the top of Inventory to see blocked drafts and drafts awaiting

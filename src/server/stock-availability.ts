@@ -633,7 +633,7 @@ function mergeShipmentHistory(
       ((isVerifiedCancellation(order) && !prior.stockDispatchObserved) ||
         (isVerifiedReturn(order) && prior.stockDispatchObserved));
     // Exact forward and reverse evidence can settle the lifecycle of this one
-    // shipment. A cancelled return still requires its original Tally deduction.
+    // shipment. A cancelled return leaves the original sale in force.
     const sameShipment =
       !!prior?.stockShipmentId &&
       sameShipmentCoverage(prior, order) &&
@@ -1759,6 +1759,24 @@ export function reconcileOrders(
         !order.stockReconciliationRequired &&
         order.stockDisposition !== 'cancelled';
       const pendingReturn = isPendingReturn(order);
+      // A delivered order can retain contradictory return observations. Reserve
+      // its known pack without treating the return as a receipt or a cancellation.
+      const disputedDelivery =
+        !order.shipments &&
+        order.marketplaceStatus === 'DELIVERED' &&
+        order.stockReconciliationRequired &&
+        order.stockDispatchObserved &&
+        !order.stockReplacement &&
+        !order.stockCancelledReturn &&
+        !order.sellableReturnToken &&
+        !entry.changedBillAssignment &&
+        !order.stockIdentityConflict &&
+        !order.marketplaceHold &&
+        (order.stockReturnObserved ||
+          order.stockReturnConflict ||
+          order.stockDisposition === 'uncertain') &&
+        !order.verifiedShipmentDeductions?.length &&
+        !priorBill.billingShipmentDeductions?.length;
       const pendingCancellation =
         order.stockReplacement &&
         order.marketplaceStatus === 'CANCELLED' &&
@@ -1767,7 +1785,7 @@ export function reconcileOrders(
         !order.stockReturnConflict &&
         !order.stockReturnObserved;
       const holdOutstanding =
-        (heldBeforeDispatch || pendingReturn || pendingCancellation) &&
+        (heldBeforeDispatch || pendingReturn || pendingCancellation || disputedDelivery) &&
         !row?.bill &&
         !ctx.billing.links.some(
           (link) =>
@@ -1783,7 +1801,20 @@ export function reconcileOrders(
         (hasUnverifiedCourierReturn(order) || isActiveReplacement(order))
           ? row.baseUnits
           : null);
-      if (order.stockCancelledReturn) {
+      // Cancelling a customer return leaves the sale in force. A first bill
+      // goes through normal matching. A previous deduction must still agree.
+      const firstSaleCheck =
+        order.stockCancelledReturn &&
+        !originalProofs.length &&
+        !priorBill.billingDeduction &&
+        !priorBill.billingShipmentDeductions?.length &&
+        !order.shipments &&
+        order.marketplaceStatus === 'DELIVERED' &&
+        order.stockDispatchObserved &&
+        !order.stockReplacement &&
+        !order.stockReconciliationRequired &&
+        (isVerifiedSale(order) || hasUnverifiedCourierReturn(order));
+      if (order.stockCancelledReturn && !firstSaleCheck) {
         const proof = order.verifiedDeduction;
         const token =
           row?.baseUnits &&
@@ -1808,8 +1839,8 @@ export function reconcileOrders(
       if (
         bound != null &&
         maximumUnits !== null &&
-        !order.verifiedDeduction &&
-        !priorBill.billingDeduction &&
+        ((!order.verifiedDeduction && !priorBill.billingDeduction) ||
+          (disputedDelivery && holdOutstanding && entry.missingVerifiedBill)) &&
         (!order.shipments ||
           [
             ...(order.verifiedShipmentDeductions ?? []),
@@ -1830,10 +1861,10 @@ export function reconcileOrders(
             ' ' +
             item.unit +
             ' reserved. Stock updates continue for the remaining units.';
-        if (pendingReturn || pendingCancellation)
+        if (pendingReturn || pendingCancellation || disputedDelivery)
           result.reason =
             'Waiting for Flipkart to confirm the ' +
-            (pendingReturn ? 'return' : 'replacement cancellation') +
+            (pendingCancellation ? 'replacement cancellation' : 'return') +
             '. ' +
             bound +
             ' ' +
@@ -3498,7 +3529,8 @@ export class StockAvailabilityService {
                 const awaitingBill =
                   !!billIssue &&
                   entry.missingVerifiedBill &&
-                  (!order.stockReconciliationRequired || isPendingReturn(order)) &&
+                  (!order.stockReconciliationRequired ||
+                    (order.marketplaceStatus === 'RETURN_REQUESTED' && isPendingReturn(order))) &&
                   !order.stockReturnConflict &&
                   order.invoiceLookup !== 'failed' &&
                   !order.shipments?.some((part) => part.invoiceLookup === 'failed');

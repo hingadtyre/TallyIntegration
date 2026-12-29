@@ -10,6 +10,7 @@ import type { ActionResult } from '../api.js';
 import { Icon, Modal } from '../components.js';
 import { formatDateTime, formatIndiaDay, formatUnits } from '../format.js';
 import { MarketplaceSeller } from '../MarketplaceSeller.js';
+import { SearchablePicker } from '../SearchablePicker.js';
 import { MappingListingPicker } from './MappingListingPicker.js';
 
 export type SaveMapping = (mapping: MappingInput) => Promise<ActionResult<Snapshot>>;
@@ -91,7 +92,7 @@ export function MappingModal({
   onClose,
   children,
 }: {
-  item: Pick<StockItem, 'name' | 'unit'>;
+  item?: Pick<StockItem, 'name' | 'unit'>;
   companyName: string;
   title?: string;
   busy: boolean;
@@ -106,7 +107,13 @@ export function MappingModal({
       }}
     >
       <p className="modal-intro">
-        {companyName} · <strong>{item.name}</strong> · {item.unit || 'base units'}
+        {companyName}
+        {item && (
+          <>
+            {' '}
+            · <strong>{item.name}</strong> · {item.unit || 'base units'}
+          </>
+        )}
       </p>
       {children}
     </Modal>
@@ -124,8 +131,23 @@ export function EmptyMappingActions({ onClose }: { onClose: () => void }) {
     </div>
   );
 }
+// Catalogue totals count each SKU once. A partially mapped SKU still offers
+// its other pickups when mapping from a Tally item.
+export function unmappedListings(rows: Listing[], accountId: string, wholeListingsOnly = false) {
+  const seller = rows.filter((row) => row.accountId === accountId);
+  const mapped = new Set(seller.filter((row) => row.itemId !== null).map((row) => row.sku));
+  const pending = new Set(seller.filter((row) => row.skuMappingId).map((row) => row.sku));
+  return seller.filter(
+    (row) =>
+      row.itemId === null &&
+      (!wholeListingsOnly || !mapped.has(row.sku)) &&
+      (!pending.has(row.sku) || !!row.marketplaceListingId),
+  );
+}
+
 export function MappingDialog({
-  item,
+  item: fixedItem,
+  companyId,
   state,
   accountId,
   editListingId,
@@ -134,7 +156,8 @@ export function MappingDialog({
   onClose,
   onSave,
 }: {
-  item: StockItem;
+  item?: StockItem;
+  companyId?: string;
   state: Snapshot;
   accountId: string;
   editListingId?: string;
@@ -144,30 +167,30 @@ export function MappingDialog({
   onSave: SaveMapping;
 }) {
   const [selectedId, setSelectedId] = useState(editListingId ?? '');
-  const skuMappings = new Set(
-    state.listings
-      .filter((row) => row.accountId === accountId && row.skuMappingId)
-      .map((row) => row.sku),
-  );
-  const listings = state.listings.filter((listing) =>
-    editListingId
-      ? listing.id === editListingId &&
-        listing.itemId === item.id &&
-        (!accountId || listing.accountId === accountId)
-      : Boolean(accountId) &&
-        listing.accountId === accountId &&
-        listing.itemId === null &&
-        (!skuMappings.has(listing.sku) || !!listing.marketplaceListingId),
-  );
+  const readOnly = !!state.viewer || !!state.hostedReadOnly;
+  const [itemId, selectItem] = useState('');
+  const items =
+    fixedItem || readOnly ? [] : state.items.filter((entry) => entry.companyId === companyId);
+  const item = fixedItem ?? items.find((entry) => entry.id === itemId);
+  const listings = editListingId
+    ? state.listings.filter(
+        (row) =>
+          row.id === editListingId &&
+          row.itemId === fixedItem?.id &&
+          (!accountId || row.accountId === accountId),
+      )
+    : unmappedListings(state.listings, accountId, !fixedItem);
   const listing = listings.find((entry) => entry.id === selectedId);
-  const company = state.companies.find((entry) => entry.id === item.companyId);
+  const company = state.companies.find((entry) => entry.id === (fixedItem?.companyId ?? companyId));
   const seller = state.accounts.find((account) => account.id === (listing?.accountId ?? accountId));
-  const companyName = company?.name ?? item.companyId;
-  const title = setupStock
-    ? 'Set up stock sync'
-    : editListingId
-      ? 'Edit Set of'
-      : 'Map an existing listing';
+  const companyName = company?.name ?? fixedItem?.companyId ?? companyId ?? '';
+  const title = !fixedItem
+    ? 'Unmapped listings'
+    : setupStock
+      ? 'Set up stock sync'
+      : editListingId
+        ? 'Edit Set of'
+        : 'Map an existing listing';
 
   return (
     <MappingModal title={title} item={item} companyName={companyName} busy={busy} onClose={onClose}>
@@ -187,12 +210,15 @@ export function MappingDialog({
         </div>
       ) : listings.length > 0 ? (
         <MappingListingPicker
-          key={JSON.stringify([accountId, item.id])}
+          key={JSON.stringify([accountId, fixedItem?.id])}
           listings={listings}
-          item={item}
+          item={fixedItem}
           account={seller}
           selected={listing}
-          onChoose={setSelectedId}
+          onChoose={(id) => {
+            setSelectedId(id);
+            selectItem('');
+          }}
           busy={busy}
         />
       ) : (
@@ -202,7 +228,29 @@ export function MappingDialog({
           <p>Refresh this seller account's listings in Marketplaces.</p>
         </div>
       )}
-      {listing ? (
+      {listing && !fixedItem && !readOnly && (
+        <SearchablePicker
+          label="Tally stock item"
+          placeholder={`Search Tally items in ${companyName}`}
+          options={items}
+          selected={item}
+          getId={(entry) => entry.id}
+          getLabel={(entry) =>
+            [entry.name, entry.unit, entry.externalId].filter(Boolean).join(' · ')
+          }
+          onSelect={selectItem}
+          pageSize={20}
+          disabled={busy}
+          emptyMessage="No items match this search."
+        />
+      )}
+      {readOnly ? (
+        <div className="modal-actions">
+          <button className="button secondary" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      ) : listing && item ? (
         <PackForm
           key={JSON.stringify([
             listing.id,

@@ -69,7 +69,7 @@ test('a newer blocker is displayed separately from the previous order balance an
   const view = render(
     <ReservationDetails balance={balance} blockers={blockers} accounts={accounts} />,
   );
-  fireEvent.click(screen.getByRole('button', { name: '5 reserved' }));
+  fireEvent.click(screen.getByRole('button', { name: '5 reserved (last verified)' }));
   const blocking = within(within(popup()).getByText('Order ID OD2').closest('li')!);
   assert.ok(blocking.getByText('Outlet'));
   assert.ok(blocking.getByText('Check this cancellation.'));
@@ -79,6 +79,7 @@ test('a newer blocker is displayed separately from the previous order balance an
   view.rerender(<ReservationDetails balance={balance} accounts={accounts} />);
   assert.equal(within(popup()).queryByText('Order ID OD2'), null);
   assert.equal(within(popup()).queryByText('Last verified balance'), null);
+  assert.ok(screen.getByRole('button', { name: '5 reserved' }));
 });
 
 test('a viewer sees a blocked first check without an invented quantity or a live order request', async (t) => {

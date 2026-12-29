@@ -43,7 +43,7 @@ test('a held replacement explains the automatic check without asking the seller 
     response({
       page: 1,
       pageSize: 50,
-      total: 1,
+      total: 3,
       hasSnapshot: true,
       billed: [],
       orders: [
@@ -59,6 +59,30 @@ test('a held replacement explains the automatic check without asking the seller 
           marketplaceHold: true,
           marketplaceStatus: 'APPROVED',
           reserved: { quantity: 2, unit: 'tyres' },
+        },
+        {
+          orderId: 'OD-1',
+          orderItemId: 'original',
+          waitingForMarketplace: true,
+          orderDate: from,
+          sku: 'TYRE',
+          status: 'review',
+          marketplaceStatus: 'DELIVERED',
+          reserved: { quantity: 1, unit: 'tyres' },
+          canFindBill: false,
+          reason: 'Waiting for return confirmation.',
+        },
+        {
+          orderId: 'OD-1',
+          orderItemId: 'cancelled',
+          waitingForMarketplace: true,
+          orderDate: from,
+          sku: 'TYRE',
+          status: 'review',
+          marketplaceStatus: 'CANCELLED',
+          replacement: true,
+          canFindBill: false,
+          reason: 'Verify the sale, return or cancellation status for this order.',
         },
       ],
       check: {
@@ -76,9 +100,10 @@ test('a held replacement explains the automatic check without asking the seller 
       tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
     />,
   );
-  await screen.findByText('Waiting for Flipkart');
+  assert.equal((await screen.findAllByText('Waiting for Flipkart')).length, 3);
+  assert.equal(screen.queryByText(/Verify the sale/), null);
   assert.ok(screen.getByText('2 tyres reserved'));
-  assert.ok(screen.getByText(/checks again automatically/));
+  assert.equal(screen.getAllByText(/checks again automatically/).length, 3);
   assert.equal(screen.queryByText('Needs review'), null);
   assert.equal(screen.queryByRole('button', { name: 'Find Tally bill' }), null);
 });

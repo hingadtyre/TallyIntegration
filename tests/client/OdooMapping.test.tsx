@@ -79,6 +79,9 @@ test('Order matching opens an Odoo shop and confirms an inspected Tally bill', a
 test('Inventory shares the listing picker, fixed item, confirmation and expandable rows across marketplaces', async (t) => {
   const state = initialState('demo', 'unused');
   const item = state.items[0];
+  state.inventoryReservations = {
+    [item.companyId]: { items: {}, issues: {}, ordersCheckedThrough: '2026-12-29T14:00:00Z' },
+  };
   const product = {
     id: 115,
     name: item.name,
@@ -184,6 +187,9 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   assert.equal(toolbar.queryByRole('button', { name: 'Sync now' }), null);
   assert.ok(toolbar.getByRole('button', { name: 'Refresh inventory' }));
   assert.ok(screen.getByText('Sync history'));
+  const receipt = screen.getByText(/Flipkart orders checked through/).closest('.check-receipt')!;
+  assert.match(receipt.textContent!, /Odoo orders checked through/);
+  assert.equal(receipt.querySelectorAll('time').length, 2);
   assert.ok(screen.getByRole('button', { name: 'Unmapped listings (1)' }));
   assert.equal(
     screen.getByLabelText<HTMLInputElement>('Search stock items and listings').value,

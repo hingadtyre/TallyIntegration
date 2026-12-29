@@ -341,6 +341,7 @@ test('Inventory remembers No marketplace even with a single seller', async (t) =
   fireEvent.click(picker());
   fireEvent.click(screen.getByRole('option', { name: 'No marketplace' }));
   assert.equal(picker().value, 'No marketplace');
+  assert.equal(screen.queryByRole('button', { name: /Unmapped listings/ }), null);
   assert.ok(screen.getByText('No seller selected'));
   assert.equal(screen.queryByLabelText('Select all filtered listings'), null);
   assert.equal(screen.queryByText('No mapped listing'), null);
@@ -1705,6 +1706,40 @@ test('successful mapping closes the dialog and shows the listing under the chose
   assert.ok(screen.getByText('8 filtered listings'));
   assert.ok(screen.getByText('Mapping and Set of saved.'));
   assert.ok(screen.getByTitle('Seller confirmed 1 Tally unit per sale.'));
+});
+
+test('Flipkart unmapped listings start a seller-scoped mapping and let viewers browse only', async (t) => {
+  const state = initialState('demo', 'unused');
+  const listing = state.listings.find((row) => row.id === 'listing-9')!;
+  state.listings.push({ ...listing, id: 'different', accountId: 'another', sku: 'OTHER-SKU' });
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    assert.equal(String(input), '/api/state');
+    return response(state);
+  });
+  const app = render(<App />);
+  async function browse() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Unmapped listings (1)' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Unmapped listings' }));
+    fireEvent.click(dialog.getByRole('combobox', { name: 'Listing' }));
+    assert.equal(dialog.queryByText('OTHER-SKU'), null);
+    fireEvent.click(dialog.getByRole('option', { name: /SAMPLE-UNMAPPED-1/ }));
+    return dialog;
+  }
+  const dialog = await browse();
+  fireEvent.click(dialog.getByRole('combobox', { name: 'Tally stock item' }));
+  fireEvent.click(dialog.getByRole('option', { name: /Bridgestone Sturdo/ }));
+  const save = dialog.getByRole<HTMLButtonElement>('button', { name: 'Save mapping' });
+  assert.ok(save.disabled);
+  fireEvent.click(dialog.getByRole('checkbox', { name: /I confirm/ }));
+  assert.ok(!save.disabled);
+  app.unmount();
+  state.viewer = true;
+  render(<App />);
+  const viewer = await browse();
+  assert.equal(viewer.queryByRole('combobox', { name: 'Tally stock item' }), null);
+  assert.equal(viewer.queryByRole('button', { name: 'Save mapping' }), null);
+  fireEvent.click(viewer.getAllByRole('button', { name: 'Close' }).at(-1)!);
+  assert.equal(screen.queryByRole('dialog'), null);
 });
 
 test('selected listings keep priority through zero draft, review, publication and readback', async (t) => {

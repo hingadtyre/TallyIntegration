@@ -64,9 +64,11 @@ export function useOpeningReservationCheck(
 export function ReservationCheckResult({
   check,
   showSource,
+  beforeReceipt,
 }: {
   check?: InventoryReservationCheck;
   showSource?: boolean;
+  beforeReceipt?: React.ReactNode;
 }) {
   const { summary, lastSuccessfulAt, latestWholeCheckFailed, attemptedAt, ordersCheckedThrough } =
     check ?? {};
@@ -74,6 +76,7 @@ export function ReservationCheckResult({
   const showOrderTime = ordersCheckedThrough && ordersCheckedThrough !== lastSuccessfulAt;
   return (
     <CheckResult
+      beforeReceipt={beforeReceipt}
       indicator="Checked"
       action={
         showOrderTime || showSource
@@ -327,7 +330,9 @@ export function ReservationDetails({
         onPointerLeave={leave}
         onClick={() => setMode((current) => (current === 'pinned' ? 'closed' : 'pinned'))}
       >
-        {balance ? `${formatQuantity(balance.units)} reserved` : 'Reserved unavailable'}
+        {balance
+          ? `${formatQuantity(balance.units)} reserved${blockers?.length ? ' (last verified)' : ''}`
+          : 'Reserved unavailable'}
       </button>
       {open &&
         createPortal(

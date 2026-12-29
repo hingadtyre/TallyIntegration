@@ -559,9 +559,11 @@ function waitingForFlipkart(order: TrackedBillOrder) {
     !order.canFindBill &&
     !order.manualBillId &&
     !order.unverifiedShipmentLinks?.length &&
-    (order.marketplaceHold ||
-      order.marketplaceStatus === 'RETURN_REQUESTED' ||
-      (order.replacement && order.marketplaceStatus === 'CANCELLED'))
+    (order.waitingForMarketplace ||
+      (order.reserved &&
+        (order.marketplaceHold ||
+          order.marketplaceStatus === 'RETURN_REQUESTED' ||
+          (order.replacement && order.marketplaceStatus === 'CANCELLED'))))
   );
 }
 
@@ -657,7 +659,7 @@ function TrackedOrderRow({
         {!match &&
           !order.previouslyMatched &&
           order.reason !== billingIssue &&
-          !(waitingForFlipkart(order) && order.reserved) && <small>{order.reason}</small>}
+          (!waitingForFlipkart(order) || waiting) && <small>{order.reason}</small>}
         {order.previousBills?.map((bill, index) => (
           <Fragment key={index}>
             <small>

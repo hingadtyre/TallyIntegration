@@ -278,6 +278,10 @@ function trackedOrders(
       ...(order.stockReplacement && { replacement: true }),
       billMatchContext,
       ...((!checked || uncheckedClaim || invoiceCheckIncomplete) && { billCheckIncomplete: true }),
+      ...(checked &&
+        !uncheckedClaim &&
+        !order.stockIdentityConflict &&
+        result.reviewHoldUnits !== undefined && { waitingForMarketplace: true }),
       ...(isVerifiedCancellation(order) && { verifiedCancellation: true }),
       ...(checked &&
         expanded?.check.complete !== false &&

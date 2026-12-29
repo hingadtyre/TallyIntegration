@@ -220,6 +220,8 @@ export interface TrackedBillOrder extends BillingMarketplaceStatus, SplitBilling
   earlierShipment?: boolean;
   replacement?: boolean;
   billCheckIncomplete?: true;
+  /** A known quantity awaits marketplace evidence, including billing-only rows. */
+  waitingForMarketplace?: true;
   /** Display in Billed as a prior match. Never evidence for a new deduction. */
   previouslyMatched?: true;
   /** Compare the sale and bill assignment across checks, including split shipments. */

@@ -1207,6 +1207,9 @@ small {
 .inventory-checks .check-receipt {
   grid-column: 1/-1;
 }
+.inventory-checks .website-check-time {
+  display: block;
+}
 .inventory-checks dd time {
   white-space: normal;
 }

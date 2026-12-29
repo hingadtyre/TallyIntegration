@@ -491,7 +491,8 @@ export async function reconcileStockEvidence(
         stockDisposition: 'uncertain',
         eligibilityUnverified: true,
         ...((conflict || !active) && { stockReconciliationRequired: true }),
-        ...(prePickupCancellation && !reverse && { stockReplacementCancellationPending: true }),
+        // The parent cancellation can arrive in a later successful return check.
+        ...(prePickupCancellation && { stockReplacementCancellationPending: true }),
         ...(returned && { stockReturnObserved: true }),
         ...(dispatched && { stockDispatchObserved: true }),
         ...(prior.some((o) => o.stockReturnConflict) && { stockReturnConflict: true }),

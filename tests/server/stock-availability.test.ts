@@ -427,6 +427,62 @@ for (const billed of [true, false]) {
   );
 }
 
+test('a delivered original and two replacement cancellations reconcile independently after restart', async (t) => {
+  const { s, sale, seller, disputed } = billedDelivery(t);
+  s.setStock(11);
+  assert.equal((await s.available()).reservedUnits, 0);
+  const replacement: FlipkartBillingOrder = {
+    ...sale,
+    stockReplacement: true,
+    marketplaceStatus: 'APPROVED',
+    postDispatchWithoutCourierReturn: undefined,
+    marketplaceHold: true,
+    invoiceNumber: null,
+    orderItemId: 'next',
+    stockShipmentId: 'next-box',
+  };
+  delete replacement.stockDispatchObserved;
+  const first: FlipkartBillingOrder = {
+    ...replacement,
+    marketplaceHold: false,
+    marketplaceStatus: 'CANCELLED',
+    orderItemId: 'first',
+    stockShipmentId: 'first-box',
+    stockReconciliationRequired: true,
+  };
+  s.orders.set(seller, [disputed, first, replacement]);
+  await s.track();
+  assert.equal((await s.available()).reservedUnits, 2);
+  s.restoreService();
+  const statusVerifiedAt = new Date().toISOString();
+  const delivered = { ...sale, statusVerifiedAt };
+  const cancelled: FlipkartBillingOrder = {
+    ...replacement,
+    marketplaceHold: false,
+    marketplaceStatus: 'CANCELLED',
+    stockReplacementCancelled: true,
+    stockDisposition: 'cancelled',
+    eligibilityUnverified: undefined,
+    statusVerifiedAt,
+  };
+  s.orders.set(seller, [delivered, first, cancelled]);
+  const blocks = new Map<string, string>();
+  await s.scan(blocks);
+  assert.deepEqual([...blocks], []);
+  assert.equal((await s.available()).available, 10);
+  s.restoreService();
+  assert.equal((await s.available()).available, 10);
+});
+
+test('a cancelled customer return without an earlier bill keeps the original sale reserved', async (t) => {
+  const { s, sale, seller, voucher } = billedDelivery(t);
+  s.bills.clear();
+  s.orders.set(seller, [{ ...sale, stockCancelledReturn: true }]);
+  assert.equal((await s.available()).reservedUnits, 1);
+  s.bills.set(seller, [voucher]);
+  assert.equal((await s.available()).reservedUnits, 0);
+});
+
 test('a cancelled return requires the exact delivered sale and its original current deduction', async (t) => {
   const { s, sale, seller, voucher, disputed } = billedDelivery(t);
   assert.equal((await s.available()).reservedUnits, 0);
@@ -442,7 +498,10 @@ test('a cancelled return requires the exact delivered sale and its original curr
   s.restoreService();
   const delivery = { ...sale, statusVerifiedAt: new Date().toISOString() };
   s.orders.set(seller, [delivery]);
-  await assert.rejects(s.available(), /unresolved sale/);
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.bills.clear();
+  assert.equal((await s.available()).reservedUnits, 1);
+  s.bills.set(seller, [voucher]);
   const confirmed = {
     ...delivery,
     statusVerifiedAt: new Date().toISOString(),
@@ -460,7 +519,7 @@ test('a cancelled return requires the exact delivered sale and its original curr
   s.source.unavailableLedger = '';
   s.restoreService();
   s.orders.set(seller, [{ ...delivery, statusVerifiedAt: new Date().toISOString() }]);
-  await assert.rejects(s.available(), /unresolved sale|original Tally/);
+  assert.equal((await s.available()).reservedUnits, 0);
 });
 
 for (const conflict of [false, true]) {
@@ -487,13 +546,14 @@ for (const conflict of [false, true]) {
         ...(conflict && { marketplaceStatus: 'CANCELLED', stockReturnConflict: true }),
       },
     ]);
-    await assert.rejects(s.available(), /unresolved sale/);
+    if (conflict) await assert.rejects(s.available(), /unresolved sale/);
+    else assert.equal((await s.available()).reservedUnits, 1);
     const order = s.f.store.readStockCoverage(s.companyId)!.orders[0].order;
     assert.equal(order.stockCancelledReturn, undefined);
     assert.equal(order.stockReturnConflict, conflict ? true : undefined);
     assert.equal(order.stockReconciliationRequired, true);
     assert.equal(order.stockReturnObserved, true);
-    assert.equal(saved(), undefined);
+    if (conflict) assert.equal(saved(), undefined);
   });
 }
 
