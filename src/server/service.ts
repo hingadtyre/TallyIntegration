@@ -371,6 +371,8 @@ export class InventoryService {
       row.marketplaceListingId = listing.id;
       if (state.mode === 'live' && listing.productUrl) row.productUrl = listing.productUrl;
     }
+    state.preferenceScope = this.store.preferenceScope;
+    state.shops = this.store.shopSummaries();
     state.inventoryReservations = this.store.readInventoryReservations();
     displayWebsiteReservations(
       this.store.websitePools(),

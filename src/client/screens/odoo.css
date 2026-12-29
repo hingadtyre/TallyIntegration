@@ -1,7 +1,6 @@
 .market-heading,
 .od-line,
-.od-controls,
-.od-tabs {
+.od-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -14,12 +13,56 @@
 .od-line {
   justify-content: space-between;
 }
-.od-tabs {
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 4px;
-  gap: 2px;
+.market-heading .inventory-accounts {
+  width: min(100%, 19rem);
+  min-width: 0;
+}
+.market-heading .inventory-accounts .searchable-picker {
+  grid-template-columns: minmax(0, 1fr);
+}
+.market-heading .inventory-accounts label {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+@container (min-width: 84rem) {
+  .market-heading {
+    flex-wrap: nowrap;
+    width: max-content;
+  }
+  .market-heading .inventory-accounts {
+    width: 20rem;
+    flex: none;
+  }
+}
+.inventory-accounts .inventory-seller {
+  display: grid;
+  grid-template-columns: 1.1rem 4rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.inventory-accounts .inventory-seller strong {
+  font-size: var(--font-caption);
+  color: var(--text-muted);
+}
+.inventory-accounts .inventory-seller small {
+  grid-column: 3;
+  color: var(--text-muted);
+}
+.inventory-accounts .searchable-picker-option:has(.add-account) {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  color: var(--teal-dark);
+  font-weight: 600;
+}
+.inventory-accounts .add-account {
+  grid-template-columns: 1.1rem 1fr;
 }
 .od-shop p {
   margin: 4px 0;
@@ -125,27 +168,12 @@
 .od-dot.on {
   background: #25835d;
 }
-.od-tabs button,
 .od-product {
   border: 0;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   text-align: left;
-}
-.od-tabs button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.od-tabs button[aria-pressed='true'],
-.od-tabs button:hover {
-  background: var(--teal-light);
-  color: var(--teal-dark);
 }
 .od-state {
   display: inline-flex;
@@ -247,17 +275,17 @@
 }
 
 @container (max-width:84rem) {
-  .inventory-toolbar:has(.od-tabs) {
+  .inventory-toolbar:has(.inventory-accounts) {
     grid-template-columns: 1fr auto;
     grid-template-areas: 'title refresh' 'sync sync' 'checks checks';
   }
 }
 @container (max-width:34rem) {
-  .inventory-toolbar:has(.od-tabs) {
+  .inventory-toolbar:has(.inventory-accounts) {
     grid-template-columns: 1fr;
     grid-template-areas: 'title' 'refresh' 'sync' 'checks';
   }
-  .inventory-toolbar:has(.od-tabs) > .button {
+  .inventory-toolbar:has(.inventory-accounts) > .button {
     justify-self: start;
   }
   .od-detail {

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { Snapshot, StockItem } from '../shared/contracts.js';
+import { isWholeUnit } from '../shared/odoo.js';
 import type { ShopDashboard, ShopLink, ShopProduct, ShopRow, WebLine } from '../shared/odoo.js';
 import { OdooClient, checkHost, type ShopApi } from '../adapters/odoo.js';
+import { channels, encodeChannels } from './storage/odoo-channel.js';
 import { PollingLoop } from './polling.js';
 import { InputError } from './validation.js';
 import { websitePools } from './website-reservations.js';
@@ -17,6 +19,7 @@ import type { Store } from './store.js';
 import type { ShopKey } from './odoo-key.js';
 
 export interface Channel {
+  needsVerification?: boolean;
   feedback?: string[];
   syncQuantity: boolean;
   host: string;
@@ -94,7 +97,7 @@ class DemoShop implements ShopApi {
 }
 
 export class OdooService {
-  private data: Channel;
+  private shops: Channel[];
   private poll: PollingLoop;
   private stopped = false;
   constructor(
@@ -109,19 +112,27 @@ export class OdooService {
     ) => new OdooClient(host, key, fetch, syncQuantity),
     private readonly onPending?: (companyId: string) => void,
   ) {
-    this.data = JSON.parse(store.readOdoo() ?? 'null') ?? empty();
+    this.shops = channels(store.readOdoo());
     this.poll = new PollingLoop({
+      // One failed shop must not slow the checks for every other company.
+      backoffOnFailure: false,
       intervalMilliseconds: () =>
         this.store.readStockWithoutActivity().settings.tallySeconds * 1000,
-      enabled: () => !this.stopped && !this.blocked() && this.data.links.length > 0,
+      enabled: () => !this.stopped && !this.blocked() && this.shops.some((d) => d.links.length > 0),
       task: async () => {
-        await this.pass(this.data.enabled && this.data.links.some((l) => !l.paused));
-        return !this.data.problem;
+        let ok = true;
+        for (const shop of this.shops) {
+          if (this.stopped || this.blocked()) break;
+          if (!shop.links.length) continue;
+          try {
+            await this.worker(shop).pass(shop.enabled && shop.links.some((l) => !l.paused));
+          } catch {
+            ok = false;
+          }
+        }
+        return ok;
       },
-      unexpectedError: () => {
-        this.data.problem = 'Automatic check failed. Refresh the connection.';
-        this.persist();
-      },
+      unexpectedError: () => {},
       nextRunChanged: () => {},
     });
   }
@@ -135,18 +146,116 @@ export class OdooService {
   idle() {
     return this.poll.idle();
   }
-  private persist() {
-    const company = this.store.saveOdoo(JSON.stringify(this.data));
-    if (company) this.onPending?.(company);
+  private worker(shop: Channel) {
+    return new ShopSession(shop, {
+      store: this.store,
+      snapshot: this.snapshot,
+      key: this.key,
+      blocked: () => this.stopped || this.blocked(),
+      client: this.client,
+      save: (next) => {
+        const shops = [...this.shops];
+        const index = shops.indexOf(shop);
+        if (index >= 0) shops.splice(index, 1, ...(next.host ? [next] : []));
+        else if (next.host) shops.push(next);
+        const company = this.store.saveOdoo(encodeChannels(shops));
+        this.shops = shops;
+        if (company) this.onPending?.(company);
+      },
+      shops: () => this.shops,
+      refreshPeers: async (items) => {
+        for (const other of this.shops) {
+          if (
+            other !== shop &&
+            other.companyId === shop.companyId &&
+            other.links.some((l) => items.has(l.itemId))
+          ) {
+            await this.scan(other);
+          }
+        }
+      },
+    });
   }
-  private record(text: string) {
-    this.data.history.unshift({ at: now(), message: text });
+  private async scan(shop: Channel) {
+    try {
+      await this.worker(shop).pass(false);
+    } catch (error) {
+      // A failed read is isolated only after its stale evidence was invalidated on disk.
+      if (channels(this.store.readOdoo()).find((s) => s.host === shop.host)?.checked) throw error;
+    }
+  }
+  async refreshForStock(companyId: string) {
+    await this.poll.runScoped(async () => {
+      for (const shop of this.shops) {
+        if (this.stopped || this.blocked()) return;
+        if (shop.companyId === companyId && shop.links.length) await this.scan(shop);
+      }
+    });
+  }
+  async command(action: string, input: Record<string, unknown>): Promise<ShopDashboard> {
+    if (action === 'status') {
+      const shop = this.shops.find((s) => s.host === input.host);
+      ensure(
+        !input.host || (shop && shop.companyId === input.companyId),
+        'Reload the current Odoo connection.',
+      );
+      return this.worker(shop ?? empty()).dashboard();
+    }
+    let result: ShopDashboard | undefined;
+    await this.poll
+      .runScoped(async () => {
+        const adding = action === 'connect';
+        const host =
+          adding && this.store.mode === 'demo'
+            ? input.host
+              ? checkHost(input.host)
+              : 'sample.odoo.com'
+            : checkHost(input.host);
+        const shop = this.shops.find((s) => s.host === host);
+        ensure((adding && input.add !== false) || shop, 'Reload the current Odoo connection.');
+        ensure(
+          !adding || !shop || !input.add,
+          'This Odoo shop is already connected. Use Manage connection.',
+        );
+        result = await this.worker(shop ?? empty()).command(action, { ...input, host });
+      })
+      .finally(() => this.poll.settingsChanged());
+    return result!;
+  }
+}
+
+// One session always belongs to one host. The workspace loop serializes mutations
+// across hosts because several shops can draw on the same stock.
+interface ShopContext {
+  store: Store;
+  snapshot: () => Snapshot;
+  key: Pick<ShopKey, 'read' | 'save' | 'clear'>;
+  blocked: () => boolean;
+  client: (host: string, key: string, syncQuantity: boolean) => ShopApi;
+  save: (data: Channel) => void;
+  shops: () => Channel[];
+  refreshPeers: (items: Set<string>) => Promise<void>;
+}
+class ShopSession {
+  constructor(
+    private data: Channel,
+    private context: ShopContext,
+  ) {}
+  private persist() {
+    this.context.save(this.data);
+  }
+  private record(text: string, productId?: number) {
+    this.data.history.unshift({ at: now(), message: text, productId });
     this.data.history.length = Math.min(80, this.data.history.length);
   }
   private async remote() {
     const d = this.data;
-    if (this.store.mode === 'demo') return new DemoShop(d.products);
-    return this.client(d.host, await this.key.read(d.host, d.companyId), d.syncQuantity);
+    if (this.context.store.mode === 'demo') return new DemoShop(d.products);
+    return this.context.client(
+      d.host,
+      await this.context.key.read(d.host, d.companyId),
+      d.syncQuantity,
+    );
   }
   private rows(s: Snapshot, resuming = false) {
     const d = this.data;
@@ -157,19 +266,27 @@ export class OdooService {
     const reservations = (item: StockItem) => {
       if (s.mode === 'demo') return { units: 0, checkedAt: now(), fallback: false };
       getSaved ??= savedFlipkartReservations(
-        this.store,
+        this.context.store,
         s,
         d.companyId,
         s.listings.filter((l) => l.itemId && items.has(l.itemId)),
       );
       return getSaved(item);
     };
-    const unconfirmed = d.orders.filter((o) => !d.confirmed.includes(o.version));
-    const pools = websitePools(d);
+    const confirmed = new Set(d.confirmed);
+    const byVariant = new Map<number, WebLine[]>();
+    for (const line of d.orders) {
+      if (confirmed.has(line.version)) continue;
+      const lines = byVariant.get(line.variant) ?? [];
+      lines.push(line);
+      byVariant.set(line.variant, lines);
+    }
+    const pools = websitePools(this.context.shops());
+    const own = websitePools(d);
     const rows = d.products.map((p) => {
       const link = links.get(p.id);
       const pool = link && pools.get(link.itemId);
-      const lines = pool?.lines ?? unconfirmed.filter((o) => o.variant === p.variant);
+      const lines = pool?.lines ?? byVariant.get(p.variant) ?? [];
       const mapped = link && link.paused && resuming ? { ...link, paused: false } : link;
       const uncertain = pool?.invalid;
       const row = planRow(
@@ -179,10 +296,13 @@ export class OdooService {
         link && items.get(link.itemId),
         lines,
         reservations,
-        uncertain ? undefined : d.checked,
+        uncertain ? undefined : pool?.checked,
       );
       // Display each order on its own listing. The balance includes every pack size.
-      row.lines = lines.filter((o) => o.variant === (link?.product.variant ?? p.variant));
+      row.contributions = pool?.shops;
+      row.lines = (link ? (own.get(link.itemId)?.lines ?? []) : lines).filter(
+        (o) => o.variant === (link?.product.variant ?? p.variant),
+      );
       row.link = link;
       return row;
     });
@@ -192,14 +312,17 @@ export class OdooService {
         const row = planRow(s, link.product, link, items.get(link.itemId), lines, reservations);
         rows.push({
           ...row,
-          lines: lines.filter((o) => o.variant === link.product.variant),
+          contributions: pools.get(link.itemId)?.shops,
+          lines: (own.get(link.itemId)?.lines ?? []).filter(
+            (o) => o.variant === link.product.variant,
+          ),
           action: 'Pause',
-          reason: 'Missing from the active Tyres category. Review mapping.',
+          reason: 'Missing from the active website catalogue. Review mapping.',
         });
       }
     return rows;
   }
-  private dashboard(): ShopDashboard {
+  dashboard(): ShopDashboard {
     const { host, companyId, enabled, checked, lastRun, problem, history } = this.data;
     return {
       feedback: this.data.feedback,
@@ -212,37 +335,14 @@ export class OdooService {
       lastRun,
       problem,
       history,
-      demo: this.store.mode === 'demo',
-      rows: host ? this.rows(this.snapshot()) : [],
+      demo: this.context.store.mode === 'demo',
+      rows: host ? this.rows(this.context.snapshot()) : [],
     };
   }
-  async refreshForStock(companyId: string) {
-    if (
-      this.data.companyId !== companyId ||
-      !this.data.links.length ||
-      this.blocked() ||
-      this.stopped
-    )
-      return;
-    await this.poll.runScoped(async () => {
-      if (
-        this.data.companyId !== companyId ||
-        !this.data.links.length ||
-        this.blocked() ||
-        this.stopped
-      )
-        return;
-      // A failed scan marks only shared items unavailable. Other stock can still sync.
-      try {
-        await this.pass(false);
-      } catch (error) {
-        // Propagate storage failures if the stale check could not be invalidated.
-        for (const pool of this.store.websitePools().values())
-          if (pool.companyId === companyId && pool.checked) throw error;
-      }
-    });
-  }
   private async pull(api: ShopApi) {
+    Object.assign(this.data, await this.readCatalogue(api));
+  }
+  private async readCatalogue(api: ShopApi) {
     const products = await api.catalog();
     ensure(
       new Set(products.map((p) => p.id)).size === products.length,
@@ -250,16 +350,17 @@ export class OdooService {
     );
     const checked = now();
     const orders = await this.readOrders(api, products);
-    const d = this.data;
-    d.products = products;
-    d.orders = orders;
-    d.checked = checked;
-    d.problem = undefined;
-    d.confirmed = d.confirmed.filter((v) => orders.some((o) => o.version === v));
+    return {
+      products,
+      orders,
+      checked,
+      problem: undefined,
+      confirmed: this.data.confirmed.filter((v) => orders.some((o) => o.version === v)),
+    };
   }
   private pause(l: ShopLink, reason: string) {
     delete l.draft;
-    if (!l.paused) this.record('Paused ' + l.product.name + ' · ' + reason);
+    if (!l.paused) this.record('Paused ' + l.product.name + ' - ' + reason, l.product.id);
     l.paused = true;
     l.error = reason;
     this.persist();
@@ -296,7 +397,7 @@ export class OdooService {
         'Result differs from the intended update. Review Odoo.',
       );
     } catch (e) {
-      this.record('Check ' + p.name + ' · ' + message(e));
+      this.record('Check ' + p.name + ' - ' + message(e), p.id);
       link.error = message(e);
       this.persist();
       return;
@@ -310,12 +411,13 @@ export class OdooService {
     this.data.products = this.data.products.map((r) => (r.id === after.id ? after : r));
     this.record(
       row.action +
-        ' · ' +
+        ' - ' +
         p.name +
-        ' · ' +
+        ' - ' +
         quantity +
         ' available' +
         (row.action === 'Clear' ? ' (stale count hidden)' : ''),
+      p.id,
     );
     this.persist();
   }
@@ -348,7 +450,7 @@ export class OdooService {
     d.confirmed = d.confirmed.filter((v) => orders.some((o) => o.version === v));
     this.persist();
   }
-  private async pass(apply: boolean, limitId?: number) {
+  async pass(apply: boolean, limitId?: number) {
     const d = this.data;
     try {
       ensure(d.host, 'Connect a shop first.');
@@ -356,9 +458,12 @@ export class OdooService {
       await this.pull(api);
       if (!apply) return;
       this.persist();
-      ensure(!this.blocked(), 'Updates are disabled in this workspace.');
+      ensure(!this.context.blocked(), 'Updates are disabled in this workspace.');
+      await this.context.refreshPeers(
+        new Set(d.links.filter((l) => !l.paused).map((l) => l.itemId)),
+      );
       d.lastRun = now();
-      const rows = this.rows(this.snapshot()).filter(
+      const rows = this.rows(this.context.snapshot()).filter(
         (r) =>
           r.link &&
           !r.link.paused &&
@@ -366,7 +471,7 @@ export class OdooService {
       );
       rows.sort((a, b) => Number(b.action === 'Hide') - Number(a.action === 'Hide'));
       for (const row of rows) {
-        if (this.stopped || this.blocked()) break;
+        if (this.context.blocked()) break;
         const l = row.link!;
         if (row.action === 'Pause') {
           this.pause(l, row.reason);
@@ -377,20 +482,22 @@ export class OdooService {
           continue;
         }
         // Check the product last so an edit during the order scan cannot be overwritten.
-        if (row.action !== 'Clear') await this.refreshOrders(api);
+        if (row.action !== 'Clear') {
+          await this.context.refreshPeers(new Set([l.itemId]));
+          await this.refreshOrders(api);
+        }
         const before = await api.read(row.product.id);
         if (!sameVersion(before, row.product) || !before.canPublish) {
           this.pause(l, 'Odoo changed during review.');
           continue;
         }
         // Re-read reservations and stock after network I/O, including the zero shortcut.
-        const current = this.rows(this.snapshot()).find((r) => r.product.id === before.id);
+        const current = this.rows(this.context.snapshot()).find((r) => r.product.id === before.id);
         if (
           !current ||
           current.action !== row.action ||
           current.available !== row.available ||
-          this.stopped ||
-          this.blocked()
+          this.context.blocked()
         )
           continue;
         await this.write(api, current);
@@ -418,7 +525,7 @@ export class OdooService {
     for (const row of rows) {
       const l = row.link!;
       if ((kind === 'calculate' && l.paused) || (kind === 'resume' && !l.paused)) {
-        skipped.push(row.product.name + ' · ' + (l.paused ? 'Paused' : 'Already active'));
+        skipped.push(row.product.name + ' - ' + (l.paused ? 'Paused' : 'Already active'));
         continue;
       }
       const quantity = kind === 'zero' ? 0 : row.available;
@@ -428,7 +535,7 @@ export class OdooService {
         !sameVersion(row.product, l.product) ||
         !this.data.products.some((p) => p.id === row.product.id)
       ) {
-        skipped.push(row.product.name + ' · ' + row.reason);
+        skipped.push(row.product.name + ' - ' + row.reason);
         continue;
       }
       l.draft = {
@@ -441,8 +548,8 @@ export class OdooService {
       };
       saved++;
     }
-    this.data.feedback = [saved + ' saved · ' + skipped.length + ' skipped', ...skipped];
-    this.record('Drafts · ' + this.data.feedback[0]);
+    this.data.feedback = [saved + ' saved - ' + skipped.length + ' skipped', ...skipped];
+    this.record('Drafts - ' + this.data.feedback[0]);
   }
   private async publishDrafts(tokens: unknown, discard: boolean) {
     const d = this.data;
@@ -466,7 +573,10 @@ export class OdooService {
       const draft = l.draft!;
       try {
         const zero = draft.kind === 'zero';
-        if (!zero) await this.refreshOrders(api);
+        if (!zero) {
+          await this.context.refreshPeers(new Set([l.itemId]));
+          await this.refreshOrders(api);
+        }
         const p = await api.read(l.product.id);
         if (!p.canPublish || !sameVersion(l.product, p)) {
           this.pause(l, 'Odoo changed during review.');
@@ -478,7 +588,7 @@ export class OdooService {
             (l.packSize ?? 1) === draft.packSize,
           'Product or mapping changed. Refresh and recalculate.',
         );
-        const current = this.rows(this.snapshot(), draft.kind === 'resume').find(
+        const current = this.rows(this.context.snapshot(), draft.kind === 'resume').find(
           (r) => r.product.id === p.id,
         );
         ensure(
@@ -489,7 +599,7 @@ export class OdooService {
           zero || current.available === draft.quantity,
           'Stock changed or is unavailable. Recalculate before publishing.',
         );
-        ensure(!this.blocked() && !this.stopped, 'Updates are disabled.');
+        ensure(!this.context.blocked(), 'Updates are disabled.');
         const row: ShopRow = zero
           ? {
               ...current,
@@ -510,240 +620,228 @@ export class OdooService {
         delete l.draft;
         const message =
           p.name +
-          ' · ' +
+          ' - ' +
           draft.quantity +
           (draft.quantity === 1 ? ' set' : ' sets') +
-          (zero ? ' · Paused' : draft.kind === 'resume' ? ' · Resumed' : '');
+          (zero ? ' - Paused' : draft.kind === 'resume' ? ' - Resumed' : '');
         d.feedback.push(message);
-        this.record('Published ' + message);
+        this.record('Published ' + message, p.id);
       } catch (e) {
-        d.feedback.push(l.product.name + ' · Held · ' + message(e));
-        this.record('Held ' + l.product.name + ' · ' + message(e));
+        d.feedback.push(l.product.name + ' - Held - ' + message(e));
+        this.record('Held ' + l.product.name + ' - ' + message(e), l.product.id);
       }
       this.persist();
     }
   }
   async command(action: string, input: Record<string, unknown>): Promise<ShopDashboard> {
-    if (action === 'status') return this.dashboard();
-    let result: ShopDashboard | undefined;
-    await this.poll
-      .runScoped(async () => {
-        ensure(!this.stopped && !this.blocked(), 'Odoo changes are disabled in this workspace.');
-        const s = this.snapshot();
-        const d = this.data;
-        const company = s.companies.find((c) => c.id === input.companyId);
-        ensure(
-          company && (!d.companyId || d.companyId === company.id),
-          'Choose the company linked to Odoo.',
-        );
-        if (action === 'connect') {
-          const demo = s.mode === 'demo';
-          const host = demo ? 'sample.odoo.com' : checkHost(input.host);
+    ensure(!this.context.blocked(), 'Odoo changes are disabled in this workspace.');
+    const s = this.context.snapshot();
+    const d = this.data;
+    const company = s.companies.find((c) => c.id === input.companyId);
+    ensure(
+      company && (!d.companyId || d.companyId === company.id),
+      'Choose the company linked to Odoo.',
+    );
+    if (action === 'connect') {
+      const demo = s.mode === 'demo';
+      const host = checkHost(input.host);
+      ensure(
+        !d.host || d.host === host,
+        'Disconnect the current shop before changing its address.',
+      );
+      const key = String(input.key ?? '').trim();
+      ensure(demo || /^[a-zA-Z0-9._-]{20,256}$/.test(key), 'Enter an Odoo API key.');
+      const syncQuantity = input.syncQuantity;
+      ensure(typeof syncQuantity === 'boolean', 'Choose how to update Odoo.');
+      ensure(
+        !d.host || d.syncQuantity === syncQuantity,
+        'Disconnect before changing the stock mode.',
+      );
+      const api = demo
+        ? new DemoShop(d.host ? d.products : sample(s, company.id, syncQuantity))
+        : this.context.client(host, key, syncQuantity);
+      const catalogue = await this.readCatalogue(api);
+      if (!demo) await this.context.key.save(host, company.id, key);
+      Object.assign(d, catalogue);
+      if (!d.host) d.enabled = true;
+      delete d.needsVerification;
+      d.host = host;
+      d.syncQuantity = syncQuantity;
+      d.companyId = company.id;
+      this.record('Connected ' + host + ' - ' + company.name);
+    } else {
+      ensure(d.host && input.host === d.host, 'Reload the current Odoo connection.');
+      if (action === 'disconnect') {
+        ensure(!d.enabled, 'Pause automatic sync before disconnecting.');
+        if (d.links.length) {
+          await this.pull(await this.remote());
+          this.persist();
           ensure(
-            !d.host || d.host === host,
-            'Disconnect the current shop before changing its address.',
+            ![...websitePools(d).values()].some((pool) => pool.units > 0),
+            'Resolve outstanding Odoo order deductions before disconnecting.',
           );
-          const key = String(input.key ?? '').trim();
-          ensure(demo || /^[a-zA-Z0-9._-]{20,256}$/.test(key), 'Enter an Odoo API key.');
-          const syncQuantity = input.syncQuantity;
-          ensure(typeof syncQuantity === 'boolean', 'Choose how to update Odoo.');
-          ensure(
-            !d.host || d.syncQuantity === syncQuantity,
-            'Disconnect before changing the stock mode.',
-          );
-          const api = demo
-            ? new DemoShop(d.host ? d.products : sample(s, company.id, syncQuantity))
-            : this.client(host, key, syncQuantity);
-          const previous = structuredClone(d);
-          try {
-            await this.pull(api);
-            if (!demo) await this.key.save(host, company.id, key);
-          } catch (e) {
-            this.data = previous;
-            throw e;
-          }
-          d.host = host;
-          d.syncQuantity = syncQuantity;
-          d.companyId = company.id;
-          if (!previous.host) d.enabled = true;
-          this.record('Connected ' + host + ' · ' + company.name);
-        } else {
-          ensure(d.host && input.host === d.host, 'Reload the current Odoo connection.');
-          if (action === 'disconnect') {
-            ensure(!d.enabled, 'Pause automatic sync before disconnecting.');
-            if (d.links.length) {
-              await this.pull(await this.remote());
-              this.persist();
-              ensure(
-                ![...websitePools(d).values()].some((pool) => pool.units > 0),
-                'Resolve outstanding Odoo order deductions before disconnecting.',
-              );
-            }
-            if (s.mode !== 'demo') this.key.clear();
-            this.data = empty();
-          } else if (action === 'preview' || action === 'sync') {
-            if (action === 'sync') ensure(d.enabled, 'Resume automatic updates first.');
-            await this.pass(action === 'sync');
-          } else if (action === 'draft') {
-            this.prepare(s, input.ids, input.kind);
-          } else if (action === 'publish' || action === 'discard') {
-            await this.publishDrafts(input.tokens, action === 'discard');
-          } else if (action === 'toggle') {
-            ensure(typeof input.enabled === 'boolean', 'Select the sync state.');
-            d.enabled = input.enabled;
-            this.record(d.enabled ? 'Automatic checks enabled' : 'Automatic checks paused');
-            this.persist();
-            if (d.enabled) await this.pass(true);
-          } else {
-            const link = d.links.find((l) => l.product.id === input.id);
-            const p = d.products.find((r) => r.id === input.id) ?? link?.product;
-            ensure(p && input.edited === p.edited, 'Refresh and review the current Odoo product.');
-            if (action === 'link' || action === 'resume') {
-              const item = s.items.find(
-                (i) => i.companyId === d.companyId && i.id === input.itemId,
-              );
-              ensure(
-                item && item.name === input.itemName && item.unit === input.unit,
-                'Verify the selected Tally item again.',
-              );
-              ensure(
-                /^(units?|nos\.?|tyres?|pcs\.?|pieces?)$/i.test(item.unit),
-                'Choose a Tally item counted in individual tyres.',
-              );
-              ensure(
-                p.variant && p.unit && p.canPublish,
-                'Only publishable single-variant tyres in units are eligible.',
-              );
-              ensure(
-                action === 'link' ? !link : link && link.itemId === item.id,
-                'Review the current mapping before continuing.',
-              );
-              const packSize = input.packSize ?? 1;
-              ensure(
-                typeof packSize === 'number' &&
-                  Number.isSafeInteger(packSize) &&
-                  packSize >= 1 &&
-                  packSize <= 1000000,
-                'Enter a positive whole number for Set of.',
-              );
-              ensure(!link || packSize === (link.packSize ?? 1), 'Edit Set of separately.');
-              ensure(
-                !link || (link.product.variant === p.variant && link.product.unit === p.unit),
-                'The Odoo variant or unit changed. Resolve outstanding orders before remapping.',
-              );
-              ensure(
-                input.webOnly !== true || !s.listings.some((l) => l.itemId === item.id),
-                'Shared marketplace items need verified reservations.',
-              );
-              const hidden = !!link?.hidden && sameVersion(link.product, p) && !p.published;
-              ensure(
-                p.published || hidden,
-                'This tyre was hidden manually. Publish it in Odoo before mapping.',
-              );
-              const actual = await (await this.remote()).read(p.id);
-              ensure(
-                sameVersion(p, actual) && actual.canPublish,
-                'The product changed. Refresh before verifying.',
-              );
-              const verified: ShopLink = {
-                packSize,
-                itemId: item.id,
-                itemName: item.name,
-                unit: item.unit,
-                webOnly: input.webOnly === true,
-                product: p,
-                hidden,
-                paused: action === 'resume',
-              };
-              d.links = d.links.filter((l) => l !== link).concat(verified);
-              this.record('Verified ' + p.name + ' · ' + item.name);
-              this.persist();
-              if (action === 'resume') this.prepare(s, [String(p.id)], 'resume');
-              else if (d.enabled) await this.pass(true, p.id);
-            } else {
-              ensure(link, 'Select a verified mapping.');
-              if (action === 'pack' || action === 'unlink') {
-                const remote = await this.remote();
-                await this.pull(remote);
-                this.persist();
-                ensure(
-                  d.products.some((x) => sameVersion(p, x)) || action === 'unlink',
-                  'Listing changed. Refresh inventory.',
-                );
-                ensure(
-                  !d.orders.some(
-                    (o) => o.variant === link.product.variant && !d.confirmed.includes(o.version),
-                  ),
-                  'Confirm the existing order deductions before changing Set of or removing the mapping.',
-                );
-              }
-              if (action === 'pack') {
-                const packSize = input.packSize;
-                ensure(
-                  typeof packSize === 'number' &&
-                    Number.isSafeInteger(packSize) &&
-                    packSize >= 1 &&
-                    packSize <= 1000000,
-                  'Enter a positive whole number for Set of.',
-                );
-                ensure(
-                  input.previous === (link.packSize ?? 1) &&
-                    d.products.some((x) => x.id === p.id && sameVersion(x, link.product)),
-                  'Refresh and verify the mapping again.',
-                );
-                link.packSize = packSize;
-                delete link.draft;
-                this.record('Set of ' + packSize + ' · ' + p.name);
-                this.persist();
-                if (d.enabled) await this.pass(true, p.id);
-              } else if (action === 'pause') {
-                delete link.draft;
-                this.pause(link, 'Paused by owner.');
-              } else if (action === 'unlink') {
-                ensure(link.paused, 'Pause automation before removing this mapping.');
-                d.links = d.links.filter((l) => l !== link);
-                this.record('Removed mapping for ' + p.name + ' · shop unchanged');
-              } else if (action === 'deducted') {
-                const item = s.items.find(
-                  (i) => i.id === link.itemId && i.companyId === d.companyId,
-                );
-                ensure(
-                  item && currentStock(s, item) && item.version === input.itemVersion,
-                  'Refresh Tally and verify the deduction first.',
-                );
-                const known = d.orders.some((o) => o.version === input.version);
-                await this.refreshOrders(await this.remote());
-                const line = d.orders.find(
-                  (o) => o.version === input.version && o.variant === link.product.variant,
-                );
-                ensure(known && line, 'Order changed. Refresh before matching.');
-                const latest = this.snapshot();
-                const current = latest.items.find(
-                  (i) => i.companyId === d.companyId && i.id === link.itemId,
-                );
-                ensure(
-                  current && current.version === item.version && currentStock(latest, current),
-                  'Tally changed while checking the order. Verify the deduction again.',
-                );
-                if (!d.confirmed.includes(line.version)) d.confirmed.push(line.version);
-                this.record(
-                  'Owner confirmed Tally deduction · ' +
-                    line.order +
-                    ' · ' +
-                    line.units +
-                    ' × ' +
-                    link.product.name,
-                );
-                this.persist();
-                if (d.enabled) await this.pass(true, p.id);
-              } else throw new InputError('Unknown Odoo command.', 404);
-            }
-          }
         }
+        if (s.mode !== 'demo') this.context.key.clear(d.host);
+        this.data = empty();
+      } else if (action === 'preview' || action === 'sync') {
+        if (action === 'sync') ensure(d.enabled, 'Resume automatic updates first.');
+        await this.pass(action === 'sync');
+        if (action === 'preview') delete d.needsVerification;
+      } else if (action === 'draft') {
+        this.prepare(s, input.ids, input.kind);
+      } else if (action === 'publish' || action === 'discard') {
+        await this.publishDrafts(input.tokens, action === 'discard');
+      } else if (action === 'toggle') {
+        ensure(typeof input.enabled === 'boolean', 'Select the sync state.');
+        ensure(
+          !input.enabled || !d.needsVerification,
+          'Verify this restored shop and refresh inventory before resuming.',
+        );
+        d.enabled = input.enabled;
+        this.record(d.enabled ? 'Automatic checks enabled' : 'Automatic checks paused');
         this.persist();
-        result = this.dashboard();
-      })
-      .finally(() => this.poll.settingsChanged());
-    return result!;
+        if (d.enabled) await this.pass(true);
+      } else {
+        const link = d.links.find((l) => l.product.id === input.id);
+        const p = d.products.find((r) => r.id === input.id) ?? link?.product;
+        ensure(p && input.edited === p.edited, 'Refresh and review the current Odoo product.');
+        if (action === 'link' || action === 'resume') {
+          const item = s.items.find((i) => i.companyId === d.companyId && i.id === input.itemId);
+          ensure(
+            item && item.name === input.itemName && item.unit === input.unit,
+            'Verify the selected Tally item again.',
+          );
+          ensure(isWholeUnit(item.unit), 'Choose a Tally item counted in whole units.');
+          ensure(
+            p.variant && p.unit && p.canPublish,
+            'Only publishable single-variant products in units are eligible.',
+          );
+          ensure(
+            action === 'link' ? !link : link && link.itemId === item.id,
+            'Review the current mapping before continuing.',
+          );
+          const packSize = input.packSize ?? 1;
+          ensure(
+            typeof packSize === 'number' &&
+              Number.isSafeInteger(packSize) &&
+              packSize >= 1 &&
+              packSize <= 1000000,
+            'Enter a positive whole number for Set of.',
+          );
+          ensure(!link || packSize === (link.packSize ?? 1), 'Edit Set of separately.');
+          ensure(
+            !link || (link.product.variant === p.variant && link.product.unit === p.unit),
+            'The Odoo variant or unit changed. Resolve outstanding orders before remapping.',
+          );
+          ensure(
+            input.webOnly !== true || !s.listings.some((l) => l.itemId === item.id),
+            'Shared marketplace items need verified reservations.',
+          );
+          const hidden = !!link?.hidden && sameVersion(link.product, p) && !p.published;
+          ensure(
+            p.published || hidden,
+            'This product was hidden manually. Publish it in Odoo before mapping.',
+          );
+          const actual = await (await this.remote()).read(p.id);
+          ensure(
+            sameVersion(p, actual) && actual.canPublish,
+            'The product changed. Refresh before verifying.',
+          );
+          const verified: ShopLink = {
+            packSize,
+            itemId: item.id,
+            itemName: item.name,
+            unit: item.unit,
+            webOnly: input.webOnly === true,
+            product: p,
+            hidden,
+            paused: action === 'resume',
+          };
+          d.links = d.links.filter((l) => l !== link).concat(verified);
+          this.record('Verified ' + p.name + ' - ' + item.name, p.id);
+          this.persist();
+          if (action === 'resume') this.prepare(s, [String(p.id)], 'resume');
+          else if (d.enabled) await this.pass(true, p.id);
+        } else {
+          ensure(link, 'Select a verified mapping.');
+          if (action === 'pack' || action === 'unlink') {
+            const remote = await this.remote();
+            await this.pull(remote);
+            this.persist();
+            ensure(
+              d.products.some((x) => sameVersion(p, x)) || action === 'unlink',
+              'Listing changed. Refresh inventory.',
+            );
+            ensure(
+              !d.orders.some(
+                (o) => o.variant === link.product.variant && !d.confirmed.includes(o.version),
+              ),
+              'Confirm the existing order deductions before changing Set of or removing the mapping.',
+            );
+          }
+          if (action === 'pack') {
+            const packSize = input.packSize;
+            ensure(
+              typeof packSize === 'number' &&
+                Number.isSafeInteger(packSize) &&
+                packSize >= 1 &&
+                packSize <= 1000000,
+              'Enter a positive whole number for Set of.',
+            );
+            ensure(
+              input.previous === (link.packSize ?? 1) &&
+                d.products.some((x) => x.id === p.id && sameVersion(x, link.product)),
+              'Refresh and verify the mapping again.',
+            );
+            link.packSize = packSize;
+            delete link.draft;
+            this.record('Set of ' + packSize + ' - ' + p.name, p.id);
+            this.persist();
+            if (d.enabled) await this.pass(true, p.id);
+          } else if (action === 'pause') {
+            delete link.draft;
+            this.pause(link, 'Paused by owner.');
+          } else if (action === 'unlink') {
+            ensure(link.paused, 'Pause automation before removing this mapping.');
+            d.links = d.links.filter((l) => l !== link);
+            this.record('Removed mapping for ' + p.name + ' - shop unchanged', p.id);
+          } else if (action === 'deducted') {
+            const item = s.items.find((i) => i.id === link.itemId && i.companyId === d.companyId);
+            ensure(
+              item && currentStock(s, item) && item.version === input.itemVersion,
+              'Refresh Tally and verify the deduction first.',
+            );
+            const known = d.orders.some((o) => o.version === input.version);
+            await this.refreshOrders(await this.remote());
+            const line = d.orders.find(
+              (o) => o.version === input.version && o.variant === link.product.variant,
+            );
+            ensure(known && line, 'Order changed. Refresh before matching.');
+            const latest = this.context.snapshot();
+            const current = latest.items.find(
+              (i) => i.companyId === d.companyId && i.id === link.itemId,
+            );
+            ensure(
+              current && current.version === item.version && currentStock(latest, current),
+              'Tally changed while checking the order. Verify the deduction again.',
+            );
+            if (!d.confirmed.includes(line.version)) d.confirmed.push(line.version);
+            this.record(
+              'Owner confirmed Tally deduction - ' +
+                line.order +
+                ' - ' +
+                line.units +
+                ' × ' +
+                link.product.name,
+              p.id,
+            );
+            this.persist();
+            if (d.enabled) await this.pass(true, p.id);
+          } else throw new InputError('Unknown Odoo command.', 404);
+        }
+      }
+    }
+    this.persist();
+    return this.dashboard();
   }
 }

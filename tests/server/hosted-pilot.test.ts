@@ -124,6 +124,9 @@ test('only the authenticated dashboard and designated connector can reach a host
   const other = { ...headers, cookie: second.cookie!.split(';')[0] };
   assert.equal(JSON.parse((await call('/api/state', viewer)).text).viewer, true);
   assert.equal(JSON.parse((await call('/api/state', headers)).text).viewer, undefined);
+  assert.equal((await call('/api/odoo/status', viewer, '{}')).status, 200);
+  for (const action of ['link', 'connect', 'disconnect', 'sync', 'preview', 'deducted', 'publish'])
+    assert.equal((await call('/api/odoo/' + action, viewer, '{}')).status, 403);
   const progress = '/api/publish/progress?reviewId=inactive';
   assert.equal((await call(progress)).status, 401);
   assert.equal((await call(progress, viewer)).status, 403);

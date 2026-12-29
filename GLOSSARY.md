@@ -86,7 +86,10 @@ A selling platform, such as Flipkart, on which a seller offers products.
 _Avoid_: Using a platform name as a synonym for marketplace.
 
 **Seller account**:
-A seller's account on a particular marketplace. One marketplace can have multiple seller accounts.
+A seller's presence on a particular **marketplace**, such as a Flipkart seller or an Odoo shop. A **Stockbridge customer** can have several seller accounts on the same marketplace.
+
+**Odoo shop**:
+An Odoo Online **seller account** identified by its hostname within a **Stockbridge workspace**. Websites on that host share one shop, and several shops can draw stock from the same **Tally company**.
 
 **Marketplace listing**:
 A seller's offer for a product on a marketplace, identified in the context of its seller account. Several listings may draw from the same Tally stock item.
@@ -107,10 +110,10 @@ The association identifying which Tally stock item supplies a marketplace listin
 _Avoid_: Creating a Tally product, creating a marketplace listing
 
 **Odoo mapping**:
-An owner-verified **Stock mapping** between a **Stock item** and a single-variant Odoo tyre listing. Its **Pack size** specifies the Tally units consumed per sale.
+An owner-verified **stock mapping** between a **stock item** and a single-variant listing in one **Odoo shop**. Its **pack size** specifies the whole Tally units consumed per sale.
 
 **Website reservation**:
-The Tally units committed to a confirmed Odoo website order line until the owner verifies its deduction in Tally or Odoo confirms cancellation. A revised line requires a new review.
+The Tally units committed to a confirmed website order line in one **Odoo shop** until the owner verifies its deduction in Tally or Odoo confirms cancellation. A revised line requires a new review.
 
 **Sync hide**:
 A listing that Stockbridge has confirmed it unpublished because no complete sets were available or the owner published a manual zero. Only an unchanged sync hide is eligible for automatic reopening when stock returns and sync is active.

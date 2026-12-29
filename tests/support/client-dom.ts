@@ -27,6 +27,7 @@ export const { render, screen, within, fireEvent, waitFor, cleanup, act, renderH
 afterEach(() => {
   cleanup();
   window.history.replaceState(null, '');
+  window.localStorage.clear();
 });
 
 export function response(value: unknown, status = 200): Response {

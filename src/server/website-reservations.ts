@@ -4,6 +4,7 @@ import { sameProduct } from './odoo-policy.js';
 import { InputError, isRecentObservation } from './validation.js';
 
 interface Website {
+  host?: string;
   companyId: string;
   links: ShopLink[];
   products: ShopProduct[];
@@ -12,6 +13,7 @@ interface Website {
   checked?: string;
 }
 interface Pool {
+  shops?: import('../shared/odoo.js').ShopContribution[];
   companyId: string;
   itemName: string;
   unit: string;
@@ -23,7 +25,36 @@ interface Pool {
 
 // Never store website units in Flipkart's seller evidence. Both channels consume
 // this same projection of the current, versioned website order ledger.
-export function websitePools(shop?: Website) {
+export function websitePools(value?: Website | Website[]) {
+  const pools = new Map<string, Pool>();
+  for (const shop of Array.isArray(value) ? value : value ? [value] : []) {
+    for (const [id, part] of shopPools(shop)) {
+      const contribution = { host: shop.host ?? '', units: part.units, checkedAt: part.checked };
+      const pool = pools.get(id);
+      if (!pool) {
+        pools.set(id, { ...part, shops: [contribution] });
+        continue;
+      }
+      pool.shops!.push(contribution);
+      pool.checked =
+        pool.checked && part.checked
+          ? pool.checked < part.checked
+            ? pool.checked
+            : part.checked
+          : undefined;
+      pool.lines.push(...part.lines);
+      pool.units += part.units;
+      pool.invalid ||=
+        part.invalid ||
+        !Number.isSafeInteger(pool.units) ||
+        pool.companyId !== part.companyId ||
+        pool.itemName !== part.itemName ||
+        pool.unit !== part.unit;
+    }
+  }
+  return pools;
+}
+function shopPools(shop: Website) {
   const pools = new Map<string, Pool>();
   if (!shop?.links.length) return pools;
   const confirmed = new Set(shop.confirmed);
@@ -119,6 +150,6 @@ export function displayWebsiteReservations(
       delete check.usingSaved?.[item.id];
     }
     balance.units += pool.units;
-    balance.website = { units: pool.units, checkedAt: pool.checked };
+    balance.website = { units: pool.units, checkedAt: pool.checked, shops: pool.shops };
   }
 }

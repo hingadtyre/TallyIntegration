@@ -47,7 +47,7 @@ export const reservationCheckMaxAgeMs = 120_000;
 /** Latest reservation calculation for this stock item, in Tally base units. */
 export interface ItemReservations {
   /** Dashboard projection only. The persisted seller check excludes Odoo. */
-  website?: { units: number; checkedAt?: string };
+  website?: { units: number; checkedAt?: string; shops?: import('./odoo.js').ShopContribution[] };
   itemVersion: number;
   physical: number;
   checkedAt: string;
@@ -257,6 +257,8 @@ export interface ConnectionStatus {
   nextPoll: string | null;
 }
 export interface Snapshot {
+  preferenceScope?: string;
+  shops?: import('./odoo.js').ShopSummary[];
   inventoryRefreshes?: InventoryRefreshProgress[];
   /** Current status of the designated PC, independent of the last Tally check. */
   connectorStatus?: 'online' | 'offline' | 'update-required';

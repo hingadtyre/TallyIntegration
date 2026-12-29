@@ -72,8 +72,7 @@ export function inventoryGroups(
   const byItem = new Map<string, Listing[]>();
   if (!shop)
     for (const listing of state.listings) {
-      if (!listing.itemId || (filters.accountId && listing.accountId !== filters.accountId))
-        continue;
+      if (!listing.itemId || listing.accountId !== filters.accountId) continue;
       const siblings = byItem.get(listing.itemId);
       if (siblings) siblings.push(listing);
       else byItem.set(listing.itemId, [listing]);
@@ -173,7 +172,7 @@ export function actionScope(
         (listing) =>
           listing.itemId !== null &&
           itemIds.has(listing.itemId) &&
-          (!filters.accountId || listing.accountId === filters.accountId),
+          listing.accountId === filters.accountId,
       )
       .map((listing) => listing.id),
   );

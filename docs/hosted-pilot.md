@@ -1,6 +1,6 @@
 # Set up and manage a hosted Stockbridge customer
 
-For [Odoo](customer-setup.md#odoo-tyre-shop), the owner connects the shop from Marketplaces after Tally setup. No extra deployment variable or connector is required. The protected `live.odoo.key` lives beside the database and depends on the existing workspace key. Protect the data volume. Before migration or restore, pause sync and verify the restored mappings, confirmed deductions and publication receipts against Odoo before resuming. Never run two active publishers against the same shop.
+For [Odoo](customer-setup.md#odoo-shops), the owner connects the shop from Marketplaces after Tally setup. No extra deployment variable or connector is required. Each shop has a separate encrypted `live.odoo.key.*` file beside the database, protected by the existing workspace key. The first start or offline restore moves the original `live.odoo.key` to its shop-specific path. Verify each shop separately after upgrading. Protect the data volume. Before migration or restore, pause sync and verify the restored mappings, confirmed deductions and publication receipts against Odoo before resuming. Never run two active publishers against the same shop.
 
 HingadTyre is a Stockbridge pilot customer. Its dashboard runs on Northflank, and its Tally books stay on the shop’s Windows PC. Shop staff use the same HTTPS address on a phone or computer. The provider manages the hosted service, its backups and its software version. Other customers follow the same setup with their own service, workspace, address, key and login.
 
