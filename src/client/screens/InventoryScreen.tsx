@@ -624,24 +624,13 @@ export function InventoryScreen({
               </details>
               <div className="company-sync-actions">
                 {shopSync && shop ? (
-                  <>
-                    <button
-                      className={shopSync.enabled ? 'text-button' : 'button secondary compact'}
-                      disabled={shop.busy || !!busy}
-                      onClick={() => void shop.run('toggle', { enabled: !shopSync.enabled })}
-                    >
-                      {shopSync.enabled
-                        ? 'Turn off automatic updates'
-                        : 'Turn on automatic updates'}
-                    </button>
-                    <button
-                      className="button secondary compact"
-                      disabled={shop.busy || !!busy || !shopSync.enabled}
-                      onClick={() => void shop.run('sync')}
-                    >
-                      Sync now
-                    </button>
-                  </>
+                  <button
+                    className={shopSync.enabled ? 'text-button' : 'button secondary compact'}
+                    disabled={shop.busy || !!busy}
+                    onClick={() => void shop.run('toggle', { enabled: !shopSync.enabled })}
+                  >
+                    {shopSync.enabled ? 'Turn off automatic updates' : 'Turn on automatic updates'}
+                  </button>
                 ) : (
                   <>
                     {!company.automation && (

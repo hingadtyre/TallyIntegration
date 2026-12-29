@@ -178,7 +178,8 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   assert.ok(toolbar.getByText('Automatic stock updates'));
   assert.ok(toolbar.getByText('This Odoo shop'));
   assert.ok(toolbar.getByRole('button', { name: 'Turn off automatic updates' }));
-  assert.ok(toolbar.getByRole('button', { name: 'Sync now' }));
+  assert.equal(toolbar.queryByRole('button', { name: 'Sync now' }), null);
+  assert.ok(toolbar.getByRole('button', { name: 'Refresh inventory' }));
   assert.ok(screen.getByText('Sync history'));
   assert.ok(screen.getByRole('button', { name: 'Unmapped listings (1)' }));
   assert.equal(
@@ -245,7 +246,7 @@ test('Inventory filters shops by company, remembers the choice and exposes only 
   );
   fireEvent.click(screen.getByRole('option', { name: /second.odoo/ }));
   await screen.findByText('second.odoo.com', { selector: 'dt span' });
-  assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: 'Sync now' }).disabled);
+  assert.equal(screen.queryByRole('button', { name: 'Sync now' }), null);
   assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh inventory' }).disabled);
   assert.ok(
     screen
@@ -305,7 +306,7 @@ test('a failed command on one shop never follows the seller to another shop', as
   ];
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/state') return response(state);
-    if (url === '/api/odoo/sync') return response({ error: 'First shop offline' }, 409);
+    if (url === '/api/odoo/toggle') return response({ error: 'First shop offline' }, 409);
     return response({
       ...JSON.parse(String(init?.body)),
       enabled: true,
@@ -317,7 +318,7 @@ test('a failed command on one shop never follows the seller to another shop', as
   render(<App />);
   fireEvent.click(await screen.findByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: /first.odoo.com/ }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Turn off automatic updates' }));
   await screen.findByText('First shop offline');
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: /second.odoo.com/ }));

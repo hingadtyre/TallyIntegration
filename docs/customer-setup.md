@@ -227,7 +227,9 @@ Manual quantities must fit the 5,000-unit Flipkart location limit. For a quantit
 
 ### Use automatic stock updates
 
-Select a Flipkart account and open the automatic updates preview in **Inventory**. It covers every Flipkart seller mapped to the selected Tally company, including accounts hidden by your filter. For Odoo, **Automatic stock updates** applies to **This Odoo shop**. Turning updates on syncs eligible listings immediately. **Sync now** runs a check and applies eligible changes. Compare the observed and expected quantity for each seller, SKU and location. Paused listings stay paused. Waiting listings can start automatically once their checks pass. Newly verified mappings also follow the company setting.
+Select a Flipkart account and open the automatic updates preview in **Inventory**. It covers every Flipkart seller mapped to the selected Tally company, including accounts hidden by your filter. Compare the observed and expected quantity for each seller, SKU and location. Paused listings stay paused. Waiting listings can start automatically once their checks pass. Newly verified mappings also follow the company setting.
+
+For Odoo, **Automatic stock updates** applies to **This Odoo shop**. Turning updates on syncs eligible listings immediately. Scheduled checks then run at the Tally stock interval. Use **Refresh inventory** to get current data or **Calculate** to prepare proposals for review.
 
 **Uses saved inputs** means the next sync can use an earlier reading. Check the oldest input date and compare the target with current shop stock. Enabling sync or keeping back fewer units can raise advertised stock immediately, even with Tally offline. A one-listing trial requires fresh checks. A verified sale on its own only reduces stock when the listing’s rules produce a lower target.
 
