@@ -25,6 +25,7 @@ const viewerGet = new Set([
   '/api/logs',
 ]);
 const viewerPost = new Set([
+  '/api/odoo/status',
   '/api/hosted/logout',
   '/api/billing/workspace',
   '/api/billing/pending/saved',

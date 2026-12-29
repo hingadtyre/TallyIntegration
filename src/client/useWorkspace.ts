@@ -293,9 +293,9 @@ export function useWorkspace() {
   );
 
   const refreshInventory = useCallback(
-    async (companyId: string, accountId: string, label: string) => {
+    async (companyId: string, accountId: string, label: string, feedbackAccount = accountId) => {
       if (actionInFlight.current) return;
-      const key = inventoryScope(companyId, accountId);
+      const key = inventoryScope(companyId, feedbackAccount);
       let resultKey = key;
       let backgroundId: string | undefined;
       setInventoryRefreshes((current) => ({
@@ -317,7 +317,7 @@ export function useWorkspace() {
           if (!companyId && next.companies.length) {
             resultKey = inventoryScope(
               next.companies[0].id,
-              accountId || next.accounts[0]?.id || '',
+              feedbackAccount || (next.accounts.length === 1 ? next.accounts[0].id : ''),
             );
           }
           if (mounted.current) setState(next);

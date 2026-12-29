@@ -297,7 +297,7 @@ export function createApp(
         if (request.method !== 'POST') throw new InputError('Route not found.', 404);
         if (!hosted) requireDashboardRequest(request, path);
         if (path.startsWith('/api/odoo/')) {
-          if (!odoo || access?.role === 'viewer')
+          if (!odoo || (access?.role === 'viewer' && path !== '/api/odoo/status'))
             throw new InputError('Odoo requires workspace owner access.', 403);
           const body = await readJsonObject(request, 12000);
           return sendJson(response, 200, await odoo.command(path.slice('/api/odoo/'.length), body));

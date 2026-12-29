@@ -228,7 +228,7 @@ export function MarketplacesScreen({
         ? shopAccount?.(() => setForm(null))
         : form && (
             <MarketplaceAccountForm
-              onOdoo={!hasShop && shopAccount ? () => setForm('odoo') : undefined}
+              onOdoo={shopAccount ? () => setForm('odoo') : undefined}
               account={form === 'add' ? undefined : form}
               demo={mode === 'demo'}
               onClose={() => setForm(null)}

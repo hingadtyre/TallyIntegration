@@ -1,3 +1,4 @@
+import { migrateShopKey } from './odoo-key.js';
 import { saveCutover } from '../hosted/cutover.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -616,7 +617,8 @@ export async function restorePilotBackup(options: {
     const marketplace = restoredMarketplace(source.marketplace, currentMarketplace);
     const snapshot = restoredSnapshot(source.snapshot, current, marketplace);
     requirePreservedStockRestrictions(snapshot, current);
-    const odoo = restoredOdoo(source.odoo, readOdooChannel(database), snapshot);
+    const currentOdoo = readOdooChannel(database);
+    const odoo = restoredOdoo(source.odoo, currentOdoo, snapshot);
     if (options.hostedCutover) {
       if (
         options.mode !== 'live' ||
@@ -671,6 +673,7 @@ export async function restorePilotBackup(options: {
     database.close();
     database = undefined;
     requireNoSidecars(destination);
+    migrateShopKey(destination, options.mode, currentOdoo);
     // One same-volume rename replaces the closed database; there is no delete-then-copy gap.
     renameSync(stage, destination);
     return {

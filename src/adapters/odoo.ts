@@ -1,4 +1,4 @@
-import type { ShopProduct, WebLine } from '../shared/odoo.js';
+import { isWholeUnit, shopHostname, type ShopProduct, type WebLine } from '../shared/odoo.js';
 import { InputError } from '../server/validation.js';
 
 export interface ShopApi {
@@ -8,11 +8,7 @@ export interface ShopApi {
   update(id: number, quantity: number, publish?: boolean): Promise<void>;
 }
 export function checkHost(value: unknown) {
-  const host = String(value ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https:\/\//, '')
-    .replace(/\/$/, '');
+  const host = shopHostname(String(value ?? ''));
   if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.odoo\.com$/.test(host))
     throw new InputError('Enter the Odoo Online hostname, for example yourshop.odoo.com.');
   return host;
@@ -61,7 +57,7 @@ function product(r: RecordData, syncQuantity: boolean): ShopProduct {
     name: r.name,
     reference: r.default_code || '',
     variant: r.product_variant_ids.length === 1 ? r.product_variant_ids[0] : 0,
-    unit: /^(units?|nos\.?|tyres?|pcs\.?)$/i.test(r.uom_id[1]) ? r.uom_id[0] : 0,
+    unit: isWholeUnit(r.uom_id[1]) ? r.uom_id[0] : 0,
     published: r.is_published,
     canPublish: r.can_publish,
     quantity: syncQuantity ? r.x_available_qty : null,
@@ -71,7 +67,6 @@ function product(r: RecordData, syncQuantity: boolean): ShopProduct {
 }
 export class OdooClient implements ShopApi {
   private host: string;
-  private root?: number;
   constructor(
     host: string,
     private readonly key: string,
@@ -129,25 +124,9 @@ export class OdooClient implements ShopApi {
       after = rows.at(-1)!.id;
     }
   }
-  private async category() {
-    if (!this.root) {
-      const cats = await this.list(
-        'product.public.category',
-        [
-          ['name', '=ilike', 'Tyres'],
-          ['parent_id', '=', false],
-        ],
-        ['id'],
-      );
-      if (cats.length !== 1) throw new InputError('The shop needs one top-level Tyres category.');
-      this.root = cats[0].id;
-    }
-    return this.root;
-  }
   private async products(ids?: number[]) {
-    const root = await this.category();
     const domain: unknown[] = [
-      ['public_categ_ids', 'child_of', [root]],
+      ['public_categ_ids', '!=', false],
       ['sale_ok', '=', true],
     ];
     if (ids) domain.push(['id', 'in', ids]);
@@ -162,7 +141,7 @@ export class OdooClient implements ShopApi {
   async read(id: number) {
     const [r] = await this.products([id]);
     if (!r || r.id !== id)
-      throw new InputError('Product left the active Tyres catalogue. Check the mapping.');
+      throw new InputError('Product left the active website catalogue. Check the mapping.');
     return r;
   }
   async orders(products: ShopProduct[], reserved: WebLine[] = []) {

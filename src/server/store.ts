@@ -1,9 +1,9 @@
 import { websitePools } from './website-reservations.js';
-import { readOdooChannel, writeOdooChannel } from './storage/odoo-channel.js';
+import { channels, readOdooChannel, writeOdooChannel } from './storage/odoo-channel.js';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   billingOnlyMapping,
   type ReservationInputs,
@@ -115,6 +115,21 @@ export class Store {
     return readOdooChannel(this.database);
   }
 
+  readonly preferenceScope: string;
+  private summaries?: Snapshot['shops'];
+  shopSummaries() {
+    return (this.summaries ??= channels(this.readOdoo()).map(
+      ({ host, companyId, problem, enabled, syncQuantity, links, products }) => ({
+        enabled,
+        syncQuantity,
+        mapped: links.length,
+        total: products.length,
+        host,
+        companyId,
+        problem,
+      }),
+    ));
+  }
   private pools?: ReturnType<typeof websitePools>;
   websitePools() {
     return (this.pools ??= websitePools(JSON.parse(this.readOdoo() ?? 'null')));
@@ -128,7 +143,7 @@ export class Store {
         .filter(
           ([id, pool]) =>
             !pool.invalid &&
-            !!pool.checked &&
+            // Record changes during a peer outage too. Publication still requires fresh evidence.
             (pool.units !== (previous.get(id)?.units ?? 0) || previous.get(id)?.invalid),
         )
         .map(([id]) => id),
@@ -167,6 +182,7 @@ export class Store {
           wake = pool.companyId;
         }
       });
+    this.summaries = undefined;
     this.pools = next;
     return wake;
   }
@@ -176,6 +192,7 @@ export class Store {
     readonly file: string,
     readonly mode: Snapshot['mode'],
   ) {
+    this.preferenceScope = createHash('sha256').update(file).digest('hex');
     mkdirSync(dirname(file), { recursive: true });
     this.database = new DatabaseSync(file);
     this.quotations = new Quotations(this.database);

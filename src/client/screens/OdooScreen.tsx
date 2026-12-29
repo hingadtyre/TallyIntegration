@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Snapshot, StockItem } from '../../shared/contracts.js';
-import type { ShopDashboard, ShopRow } from '../../shared/odoo.js';
+import { shopHostname, type ShopDashboard, type ShopRow } from '../../shared/odoo.js';
 import { requestJson, errorMessage } from '../api.js';
 import { formatDateTime } from '../format.js';
 import { ListingPicker } from './MappingListingPicker.js';
@@ -20,16 +20,12 @@ const labels = {
 };
 const compact = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 function rankOptions(items: StockItem[], name: string) {
-  const size = name
-    .toUpperCase()
-    .match(/\d{3}\s*\/\s*\d{2}\s*R\s*\d{2}|\d{3}\s*R\s*\d{2}|\d\.\d{2}-\d{2}/)?.[0];
-  const pattern = name
+  const words = name
     .toLowerCase()
     .split(/\s+/)
-    .filter((w) => w.length >= 2 && !['car', 'tyre', 'type', 'commercial'].includes(w));
-  const score = (s: string) =>
-    (size && s.includes(compact(size)) ? 100 : 0) +
-    pattern.filter((word) => s.includes(compact(word))).length;
+    .map(compact)
+    .filter((w) => w.length >= 2);
+  const score = (s: string) => words.filter((word) => s.includes(word)).length;
   return items
     .map((item) => ({ item, score: score(compact(item.name)) }))
     .sort((a, b) => b.score - a.score)
@@ -37,6 +33,7 @@ function rankOptions(items: StockItem[], name: string) {
 }
 type Run = (action: string, data?: object) => Promise<boolean>;
 function Detail({
+  history = [],
   row,
   state,
   companyId,
@@ -46,6 +43,7 @@ function Detail({
   close,
   initial,
 }: {
+  history?: ShopDashboard['history'];
   row: ShopRow;
   state: Snapshot;
   companyId: string;
@@ -81,15 +79,67 @@ function Detail({
     )
       close();
   };
+  const listingHistory = history.filter((h) => h.productId === p.id);
+  const breakdown = (
+    <>
+      {row.contributions?.map((c) => (
+        <p key={c.host}>
+          {c.host} - {c.units} reserved
+        </p>
+      ))}
+      {link && (
+        <>
+          <p>
+            Last checked {formatDateTime(link.checked)} - Last change {formatDateTime(link.changed)}
+          </p>
+          {!!listingHistory.length && (
+            <details>
+              <summary>Listing history</summary>
+              {listingHistory.map((h, i) => (
+                <p key={i}>
+                  {formatDateTime(h.at)} - {h.message}
+                </p>
+              ))}
+            </details>
+          )}
+        </>
+      )}
+    </>
+  );
+  if (state.viewer)
+    return (
+      <div className="od-detail">
+        <h3>{p.name}</h3>
+        <p>
+          Odoo #{p.id} - {p.reference || 'No reference'} -{' '}
+          {p.published ? 'Published' : 'Unpublished'}
+        </p>
+        {link && (
+          <p>
+            {link.itemName} - Set of {link.packSize ?? 1}
+          </p>
+        )}
+        <p>{row.reason}</p>
+        {breakdown}
+        {row.lines.map((line) => (
+          <p key={line.version}>
+            {line.order} - {line.units} reserved
+          </p>
+        ))}
+        <button className="button secondary" onClick={close}>
+          Close
+        </button>
+      </div>
+    );
   return (
     <div className="od-detail">
       {(!initial || link) && (
         <div className="mapping-selected">
           <strong>{p.name}</strong>
           <p>
-            Odoo #{p.id} · {p.reference || 'No reference'} ·{' '}
+            Odoo #{p.id} - {p.reference || 'No reference'} -{' '}
             {p.published ? 'Published' : 'Unpublished'}
-            {p.quantity !== null && ' · Shop quantity ' + p.quantity}
+            {p.quantity !== null && ' - Shop quantity ' + p.quantity}
           </p>
         </div>
       )}{' '}
@@ -106,20 +156,18 @@ function Detail({
             ].map(([title, n]) => (
               <div key={title}>
                 <small>{title}</small>
-                <b>{n ?? '—'}</b>
+                <b>{n ?? '-'}</b>
               </div>
             ))}
           </div>
-          <p>
-            {row.reason} Last change {formatDateTime(link.changed)}
-          </p>
+          <p>{row.reason}</p>
         </>
       ) : (
         !initial && (
           <>
             <SearchablePicker
               label="Tally stock item"
-              placeholder="Search by tyre size or pattern"
+              placeholder="Search by stock item name"
               options={items}
               selected={item}
               getId={(i) => i.id}
@@ -132,7 +180,7 @@ function Detail({
               pageSize={30}
               renderOption={(i) => (
                 <span>
-                  {i.name} · {i.physical ?? '—'} {i.unit}
+                  {i.name} - {i.physical ?? '-'} {i.unit}
                 </span>
               )}
               emptyMessage="No matching stock items"
@@ -144,15 +192,15 @@ function Detail({
               }}
             />
             <p>
-              Closest size and pattern first. Check TL or TT, load rating and variant before
-              mapping. A shared CEAT code can match several tyres.
+              Check the product name, reference, variant and unit before mapping. Several products
+              can share a reference.
             </p>
           </>
         )
       )}
       {item && (
         <p>
-          Stock observed {formatDateTime(item.observedAt)} · {item.physical ?? '—'} {item.unit} ·{' '}
+          Stock observed {formatDateTime(item.observedAt)} - {item.physical ?? '-'} {item.unit} -{' '}
           {item.keepBackUnits} kept back
         </p>
       )}
@@ -174,10 +222,11 @@ function Detail({
           I verified that no Flipkart listing draws from this Tally item.
         </label>
       )}
+      {breakdown}
       {row.lines.map((line) => (
         <div className="od-line od-order" key={line.version}>
           <span>
-            {line.order} · {line.units} reserved
+            {line.order} - {line.units} reserved
           </span>
           {link && (
             <button
@@ -283,9 +332,16 @@ function Detail({
     </div>
   );
 }
-export function useOdoo(active: boolean, companyId: string, readOnly: boolean) {
+export function useOdoo(
+  active: boolean,
+  companyId: string,
+  readOnly: boolean,
+  host: string,
+  onChange?: (next: ShopDashboard) => void,
+) {
   const [data, setData] = useState<ShopDashboard>();
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [working, setWorking] = useState('');
 
   const seq = useRef(0);
@@ -295,10 +351,13 @@ export function useOdoo(active: boolean, companyId: string, readOnly: boolean) {
     const load = async () => {
       const id = seq.current;
       try {
-        const value = await requestJson<ShopDashboard>('/odoo/status', {});
-        if (mounted && id === seq.current) setData(value);
+        const value = await requestJson<ShopDashboard>('/odoo/status', { host, companyId });
+        if (mounted && id === seq.current) {
+          setData(value);
+          setLoadError('');
+        }
       } catch (e) {
-        if (mounted && id === seq.current) setError(errorMessage(e));
+        if (mounted && id === seq.current) setLoadError(errorMessage(e));
       }
     };
     void load();
@@ -307,24 +366,27 @@ export function useOdoo(active: boolean, companyId: string, readOnly: boolean) {
       mounted = false;
       clearInterval(timer);
     };
-  }, [active, working]);
+  }, [active, working, host, companyId]);
   const run: Run = async (action, extra = {}) => {
+    if (readOnly && action !== 'status') return false;
+    setLoadError('');
     setError('');
     setWorking(action);
     seq.current++;
     try {
       const next = await requestJson<ShopDashboard>('/odoo/' + action, {
         companyId,
-        host: data?.host,
+        host,
         ...extra,
       });
       setData(next);
+      if (action === 'connect' || action === 'disconnect') onChange?.(next);
 
       return true;
     } catch (e) {
       setError(errorMessage(e));
       try {
-        setData(await requestJson<ShopDashboard>('/odoo/status', {}));
+        setData(await requestJson<ShopDashboard>('/odoo/status', { host, companyId }));
       } catch {
         /* Preserve command error. */
       }
@@ -335,39 +397,65 @@ export function useOdoo(active: boolean, companyId: string, readOnly: boolean) {
     }
   };
 
-  return { data, run, error, working, busy: !!working || readOnly };
+  return {
+    data: data?.host === host ? data : undefined,
+    run,
+    error: error || loadError,
+    working,
+    busy: !!working || readOnly,
+  };
 }
 export type Shop = ReturnType<typeof useOdoo>;
 const modeLabel = (quantity: boolean) => (quantity ? 'Visibility + quantity' : 'Visibility only');
 export function OdooAccount({
-  shop,
+  host: address = '',
+  onChange,
+  fixedCompany,
   state,
   companyId,
   onOpen,
   close,
 }: {
-  shop: Shop;
+  host?: string;
+  onChange: (next: ShopDashboard) => void;
+  fixedCompany?: boolean;
   state: Snapshot;
   companyId: string;
-  onOpen: (id: string) => void;
+  onOpen?: (id: string) => void;
   close?: () => void;
 }) {
-  const { data, busy, run, error } = shop;
-  const [host, setHost] = useState('');
+  const [editing, edit] = useState(false);
+  const [managing, manage] = useState(address);
+  const existing = state.shops?.find((s) => s.host === managing);
+  const { busy, run, error, working } = useOdoo(
+    false,
+    existing?.companyId ?? companyId,
+    !!state.hostedReadOnly,
+    managing,
+    onChange,
+  );
+  const [host, setHost] = useState(
+    state.mode === 'demo' ? 'sample' + ((state.shops?.length ?? 0) + 1) + '.odoo.com' : '',
+  );
   const [company, setCompany] = useState(companyId);
   const [quantity, setQuantity] = useState(false);
   const key = useRef<HTMLInputElement>(null);
-  const [editing, edit] = useState(false);
-  const connected = data?.connected;
-  const id = connected ? data.companyId : company;
+  const duplicate = !managing && state.shops?.find((s) => s.host === shopHostname(host));
+  const connected = !!existing;
+  const id = existing?.companyId ?? company;
+  const demo = state.mode === 'demo';
   const owner = state.companies.find((c) => c.id === id);
   const done = () => {
     edit(false);
     close?.();
   };
-  if (!data) return <p role="status">{error || 'Reading Odoo connection…'}</p>;
-  if (!connected && !close) return null;
-  if (!close && !editing)
+  if (managing && !existing)
+    return (
+      <Modal title="Manage Odoo" onClose={done}>
+        <p>This connection is no longer available.</p>
+      </Modal>
+    );
+  if (!close && !editing && existing)
     return (
       <article className="panel marketplace-account" aria-label="Odoo">
         <header className="account-overview">
@@ -375,34 +463,36 @@ export function OdooAccount({
             <Icon name="odoo" />
           </span>
           <div>
-            <h2>{data.host}</h2>
-            <small>Odoo · {owner?.name ?? 'Company unavailable'}</small>
+            <h2>{managing}</h2>
+            <small>Odoo - {owner?.name ?? 'Company unavailable'}</small>
           </div>
-          <span className={'check-indicator ' + (data.problem ? 'is-warning' : 'is-ok')}>
-            {data.demo ? 'Sample shop' : data.problem ? 'Needs attention' : 'Connected'}
+          <span className={'check-indicator ' + (existing.problem ? 'is-warning' : 'is-ok')}>
+            {demo ? 'Sample shop' : existing.problem ? 'Needs attention' : 'Connected'}
           </span>
           <button
             className="button primary marketplace-open"
             disabled={!owner}
-            onClick={() => onOpen(id)}
+            onClick={() => onOpen?.(id)}
           >
             Open inventory <Icon name="arrow" />
           </button>
         </header>
         <div className="od-line">
           <span>
-            {modeLabel(data.syncQuantity)} · {data.rows.filter((r) => r.link).length} of{' '}
-            {data.rows.length} mapped
+            {modeLabel(!!existing?.syncQuantity)} - {existing.mapped} of {existing.total} mapped
           </span>
           <button className="text-button" onClick={() => edit(true)}>
             Manage connection
           </button>
         </div>
-        {data.problem && <p role="alert">{data.problem}</p>}
+        {existing.problem && <p role="alert">{existing.problem}</p>}
       </article>
     );
   return (
-    <Modal title={connected ? 'Manage Odoo' : 'Add Odoo account'} onClose={() => !busy && done()}>
+    <Modal
+      title={connected ? 'Manage Odoo' : 'Add Odoo account'}
+      onClose={() => !working && done()}
+    >
       <form
         className="marketplace-account-form od-setup"
         onSubmit={async (e) => {
@@ -411,26 +501,27 @@ export function OdooAccount({
           if (key.current) key.current.value = '';
           if (
             await run('connect', {
-              host: data.host || host,
+              host: managing || host,
+              add: !connected,
               key: value,
               companyId: id,
-              syncQuantity: connected ? data.syncQuantity : quantity,
+              syncQuantity: connected ? !!existing?.syncQuantity : quantity,
             })
           )
             done();
         }}
       >
         <p>
-          {data.demo
+          {demo
             ? 'Sample shop only. No requests will reach Odoo.'
-            : 'Connect one Odoo Online shop. The API key is encrypted on the server. Only products under Tyres are imported.'}
+            : 'Stockbridge imports products from all website categories. Only verified single-variant products sold in whole units can sync. The server encrypts your API key.'}
         </p>
         <fieldset disabled={busy}>
           <label className="field">
             Tally company
             <select
               required
-              disabled={connected}
+              disabled={connected || fixedCompany}
               value={id}
               onChange={(e) => setCompany(e.target.value)}
             >
@@ -442,18 +533,18 @@ export function OdooAccount({
               ))}
             </select>
           </label>
-          {!data.demo && (
-            <>
-              <label className="field">
-                Odoo address
-                <input
-                  required
-                  placeholder="yourshop.odoo.com"
-                  disabled={connected}
-                  value={data.host || host}
-                  onChange={(e) => setHost(e.target.value)}
-                />
-              </label>
+          <>
+            <label className="field">
+              Odoo address
+              <input
+                required
+                placeholder="yourshop.odoo.com"
+                disabled={connected}
+                value={managing || host}
+                onChange={(e) => setHost(e.target.value)}
+              />
+            </label>
+            {!demo && (
               <label className="field">
                 API key
                 <input
@@ -464,8 +555,8 @@ export function OdooAccount({
                   ref={key}
                 />
               </label>
-            </>
-          )}
+            )}
+          </>
 
           <fieldset className="od-options" disabled={connected}>
             <legend>How should stock changes update Odoo?</legend>
@@ -474,7 +565,7 @@ export function OdooAccount({
                 <input
                   name="stockMode"
                   type="radio"
-                  checked={(connected ? data.syncQuantity : quantity) === q}
+                  checked={(connected ? !!existing?.syncQuantity : quantity) === q}
                   onChange={() => setQuantity(q)}
                 />
                 <span>
@@ -498,24 +589,45 @@ export function OdooAccount({
                 : 'Verified mappings sync automatically. Zero complete sets hide a product. Only products hidden by Stockbridge reopen.'}
           </small>
         </fieldset>
+        {duplicate && (
+          <p role="status">
+            This shop is already connected to{' '}
+            {state.companies.find((c) => c.id === duplicate.companyId)?.name ?? 'another company'}.{' '}
+            {fixedCompany && duplicate.companyId !== companyId ? (
+              'Open Marketplaces to manage it.'
+            ) : (
+              <button
+                className="text-button"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (key.current) key.current.value = '';
+                  manage(duplicate.host);
+                }}
+              >
+                Manage connection
+              </button>
+            )}
+          </p>
+        )}
         {error && (
           <p role="alert" className="message error">
             {error}
           </p>
         )}
         <div className="od-controls">
-          <button className="button primary" disabled={busy || !owner}>
+          <button className="button primary" disabled={busy || !owner || !!duplicate}>
             {connected
               ? 'Verify connection'
-              : data.demo
+              : demo
                 ? 'Open sample shop'
                 : 'Connect & read products'}
           </button>
-          {connected && (
+          {connected && address && (
             <button
               type="button"
               className="button secondary"
-              disabled={busy || data.enabled}
+              disabled={busy || existing?.enabled}
               onClick={async () => {
                 if (
                   window.confirm(
@@ -610,7 +722,7 @@ export function OdooTools({
             {data.host}
           </strong>
           <p>
-            {data.enabled ? 'Automatic updates on' : 'Updates paused'} ·{' '}
+            {data.enabled ? 'Automatic updates on' : 'Updates paused'} -{' '}
             {modeLabel(data.syncQuantity)}
           </p>
         </div>
@@ -675,13 +787,15 @@ export function OdooTools({
         selection && (
           <Modal
             title={
-              row
-                ? row.link
-                  ? row.link.paused
-                    ? 'Resume sync'
-                    : 'Listing details'
-                  : 'Map an existing listing'
-                : 'Unmapped listings'
+              row && state.viewer
+                ? 'Listing details'
+                : row
+                  ? row.link
+                    ? row.link.paused
+                      ? 'Resume sync'
+                      : 'Listing details'
+                    : 'Map an existing listing'
+                  : 'Unmapped listings'
             }
             onClose={close}
             wide
@@ -692,6 +806,7 @@ export function OdooTools({
                 <Detail
                   key={row.product.id + '-' + row.product.edited}
                   row={row}
+                  history={data.history}
                   state={state}
                   companyId={companyId}
                   run={run}
@@ -702,14 +817,14 @@ export function OdooTools({
                 />
               ) : (
                 <>
-                  <p>Choose a listing to map to a Tally stock item.</p>
+                  {!state.viewer && <p>Choose a listing to map to a Tally stock item.</p>}
                   <label className="search-input">
                     <Icon name="search" />
                     <input
                       autoFocus
                       type="search"
                       aria-label="Find unmapped listing"
-                      placeholder="Search size, name or reference"
+                      placeholder="Search name or reference"
                       value={search}
                       onChange={(e) => {
                         find(e.target.value);
@@ -729,9 +844,9 @@ export function OdooTools({
                       <span>
                         <strong>{p.name}</strong>
                         <small>
-                          #{p.id} · {p.reference || 'No reference'} ·{' '}
+                          #{p.id} - {p.reference || 'No reference'} -{' '}
                           {p.published ? 'Published' : 'Hidden'}
-                          {link ? ' · Tally item missing' : ''}
+                          {link ? ' - Tally item missing' : ''}
                         </small>
                       </span>
                       <Icon name="chevron" />
@@ -786,16 +901,16 @@ function OdooMapping({
           busy={busy}
           selected={selected}
           onChoose={choose}
-          seller={<span>Odoo · {data.host}</span>}
+          seller={<span>Odoo - {data.host}</span>}
           placeholder="Reference, title or listing ID"
           emptyMessage="No matching listings. Try another reference, title or listing ID."
-          getLabel={(l) => [l.sku, '#' + l.id].filter(Boolean).join(' · ')}
+          getLabel={(l) => [l.sku, '#' + l.id].filter(Boolean).join(' - ')}
           details={(l) => (
             <span className="mapping-listing-details">
               <strong>{l.title}</strong>
               <span className="mapping-listing-meta">
                 <span>
-                  <b>Reference</b> {l.sku || '—'}
+                  <b>Reference</b> {l.sku || '-'}
                 </span>
                 <span>
                   <b>Listing ID</b> {l.id}
@@ -868,18 +983,18 @@ export function OdooReview({
             <div>
               <strong>{r.product.name}</strong>
               <p>
-                {l.itemName} · Set of {d.packSize} · #{r.product.id}
+                {l.itemName} - Set of {d.packSize} - #{r.product.id}
               </p>
               <p>
                 {d.kind === 'zero'
-                  ? 'Manual zero · Pause automation'
+                  ? 'Manual zero - Pause automation'
                   : d.kind === 'resume'
                     ? 'Resume sync'
                     : 'Calculated'}{' '}
-                · {r.product.published ? 'Published' : 'Hidden'} →{' '}
+                - {r.product.published ? 'Published' : 'Hidden'} →{' '}
                 {d.quantity ? 'Published' : 'Hidden'}
                 {shop.data?.syncQuantity
-                  ? ' · ' +
+                  ? ' - ' +
                     r.product.quantity +
                     ' → ' +
                     d.quantity +
@@ -1001,7 +1116,7 @@ export function OdooListing({
   if (!link) return null;
   const { busy, run, data } = shop;
   const identity = { id: p.id, edited: p.edited };
-  const title = (p.reference ? p.reference + ' · ' : '') + '#' + p.id;
+  const title = (p.reference ? p.reference + ' - ' : '') + '#' + p.id;
   return (
     <tr className={'listing-row ' + (selected ? 'row-selected' : '')}>
       <td className="select-column">
@@ -1032,7 +1147,7 @@ export function OdooListing({
               {p.name}
             </p>
             <small>
-              Odoo · {data?.host} · {p.published ? 'Published' : 'Hidden'}
+              Odoo - {data?.host} - {p.published ? 'Published' : 'Hidden'}
             </small>
             {row.lines.length > 0 && (
               <button className="text-button" onClick={() => open()}>
@@ -1053,11 +1168,11 @@ export function OdooListing({
         </button>
       </td>
       <td data-label="Observed stock" className="number-column">
-        {p.quantity ?? '—'}
+        {p.quantity ?? '-'}
         <small>{p.quantity === null ? 'Visibility only' : 'Shop qty'}</small>
       </td>
       <td data-label="Proposed stock">
-        {link.draft?.quantity ?? row.available ?? '—'}
+        {link.draft?.quantity ?? row.available ?? '-'}
         <small>
           {link.draft
             ? link.draft.kind === 'zero'

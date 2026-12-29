@@ -16,7 +16,9 @@ import { BillingScreen } from './screens/BillingScreen.js';
 
 import type { TrackedOrderViews } from './screens/useTrackedOrderPage.js';
 
-import { useOdoo, OdooAccount } from './screens/OdooScreen.js';
+import { shopId, useInventoryAccount, useOrderSeller } from './InventoryAccountPicker.js';
+import { MarketplaceAccountForm } from './screens/MarketplaceAccountForm.js';
+import { OdooAccount } from './screens/OdooScreen.js';
 const DocumentsScreen = lazy(() => import('./screens/DocumentsScreen.js'));
 const QuotationsScreen = lazy(() => import('./screens/QuotationsScreen.js'));
 const screens = {
@@ -60,17 +62,14 @@ export function App() {
   const company =
     state?.companies.find((value) => value.id === selectedCompanyId) ?? state?.companies[0];
   const companyId = company?.id ?? '';
-  const accountId =
-    state?.accounts.find((account) => account.id === selectedAccountId)?.id ??
-    state?.accounts[0]?.id ??
-    '';
-  const [shopSelected, setShopSelected] = useState(savedView?.marketplace === 'odoo');
-  const odoo = shopSelected && !state?.viewer;
-  const shop = useOdoo(
-    !!state && !state.viewer && (screen === 'marketplaces' || (screen === 'inventory' && odoo)),
-    companyId,
-    !!state?.hostedReadOnly,
-  );
+  const inventory = useInventoryAccount(state, companyId);
+  const accountId = useOrderSeller(state, companyId, selectedAccountId, inventory.id);
+  const [adding, setAdding] = useState<'account' | 'odoo'>();
+  const inventorySearch = useRef('');
+  const odoo = !!inventory.host;
+  useLayoutEffect(() => {
+    if (accountId && !selectedAccountId) setSelectedAccountId(accountId);
+  }, [accountId, selectedAccountId]);
   const loaded = !!state;
   useLayoutEffect(() => {
     if (!loaded) return;
@@ -132,6 +131,7 @@ export function App() {
   function changeCompany(id: string) {
     if (id === companyId || !canSwitch(true)) return;
     setMarketplaceTarget(null);
+    inventorySearch.current = '';
     setSelectedCompanyId(id);
     workspace.clearActionFeedback();
   }
@@ -141,6 +141,22 @@ export function App() {
     setSelectedAccountId(id);
     workspace.clearActionFeedback();
     return true;
+  }
+  function chooseSeller(id: string) {
+    if (id === inventory.id || !canSwitch(true)) return false;
+    inventory.choose(id);
+    if (state?.accounts.some((a) => a.id === id)) setSelectedAccountId(id);
+    setMarketplaceTarget(null);
+    workspace.clearActionFeedback();
+    return true;
+  }
+  async function added(id: string) {
+    setAdding(undefined);
+    setMarketplaceTarget(null);
+    const result = await workspace.refreshSnapshot();
+    if (!result.ok) return;
+    inventory.choose(id);
+    if (result.value.accounts.some((a) => a.id === id)) setSelectedAccountId(id);
   }
   function selectScreen(value: Screen, savedInventoryLoaded = false) {
     if (value !== screen && !canSwitch(false)) return;
@@ -319,13 +335,10 @@ export function App() {
 
           <div hidden={screen !== 'inventory'}>
             <InventoryScreen
-              shop={odoo ? shop : undefined}
-              onMarketChange={(next) => {
-                if (next !== odoo && canSwitch(true)) {
-                  setMarketplaceTarget(null);
-                  setShopSelected(next);
-                  workspace.clearActionFeedback();
-                }
+              shopHost={inventory.host}
+              searchMemory={inventorySearch}
+              onAdd={() => {
+                if (canSwitch(true)) setAdding('account');
               }}
               openAccounts={() => selectScreen('marketplaces')}
               openingCheck={openingCheck}
@@ -339,13 +352,13 @@ export function App() {
                   ? marketplaceTarget.review
                   : null
               }
-              key={JSON.stringify([companyId, accountId, inventoryReset])}
+              key={JSON.stringify([companyId, inventory.id, inventoryReset])}
               active={screen === 'inventory'}
               state={state}
               companyId={companyId}
-              accountId={accountId}
+              accountId={inventory.id}
               workspace={workspace}
-              onAccountChange={changeAccount}
+              onAccountChange={chooseSeller}
               onUnsavedChange={setUnsavedInventory}
               onOpenConnections={() => selectScreen('connections')}
             />
@@ -353,28 +366,56 @@ export function App() {
           <div hidden={screen !== 'activity'}>
             <ActivityScreen state={state} companyId={companyId} active={screen === 'activity'} />
           </div>
+          {adding === 'account' && (
+            <MarketplaceAccountForm
+              demo={state.mode === 'demo'}
+              onOdoo={() => setAdding('odoo')}
+              onSaved={(next) => void added(next.id)}
+              onClose={() => setAdding(undefined)}
+            />
+          )}
+          {adding === 'odoo' && (
+            <OdooAccount
+              companyId={companyId}
+              state={state}
+              fixedCompany
+              close={() => setAdding(undefined)}
+              onChange={(next) => void added(shopId(next.host))}
+            />
+          )}
           <MarketplacesScreen
             active={screen === 'marketplaces'}
             accountChecks={state.accounts}
-            hasShop={!!shop.data?.connected}
+            hasShop={!state.viewer && !!state.shops?.length}
             shopAccount={
               state.viewer
                 ? undefined
-                : (close) => (
-                    <OdooAccount
-                      state={state}
-                      shop={shop}
-                      companyId={companyId}
-                      close={close}
-                      onOpen={(id) => {
-                        if (!canSwitch(true)) return;
-                        setMarketplaceTarget(null);
-                        setSelectedCompanyId(id);
-                        setShopSelected(true);
-                        selectScreen('inventory');
-                      }}
-                    />
-                  )
+                : (close) =>
+                    close ? (
+                      <OdooAccount
+                        state={state}
+                        companyId={companyId}
+                        close={close}
+                        onChange={() => void workspace.refreshSnapshot()}
+                      />
+                    ) : (
+                      state.shops?.map((s) => (
+                        <OdooAccount
+                          key={s.host}
+                          host={s.host}
+                          state={state}
+                          companyId={s.companyId}
+                          onChange={() => void workspace.refreshSnapshot()}
+                          onOpen={(id) => {
+                            if (!canSwitch(true)) return;
+                            setMarketplaceTarget(null);
+                            setSelectedCompanyId(id);
+                            inventory.choose(shopId(s.host), id);
+                            selectScreen('inventory');
+                          }}
+                        />
+                      ))
+                    )
             }
             mode={state.mode}
             onOpenInventory={async (target, stillOpen) => {
@@ -400,7 +441,10 @@ export function App() {
               if (!canSwitch(true)) return;
               setSelectedCompanyId('review' in target ? target.review.companyId : target.companyId);
               setSelectedAccountId(target.accountId);
-              setShopSelected(false);
+              inventory.choose(
+                target.accountId,
+                'review' in target ? target.review.companyId : target.companyId,
+              );
               setMarketplaceTarget(target);
               setInventoryReset((count) => count + 1);
               selectScreen('inventory', 'listingId' in target);

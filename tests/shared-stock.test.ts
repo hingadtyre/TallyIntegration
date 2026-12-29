@@ -45,12 +45,13 @@ async function sharedShop(t: TestContext, syncQuantity = true) {
   await refresh();
   s.service.automation(companyId, true);
   await refresh();
+  const shops = new Map<string, ShopApi>();
   const shop = new OdooService(
     s.f.store,
     () => s.service.snapshot(),
     { save: async () => {}, read: async () => key, clear: () => {} },
     () => false,
-    () => api,
+    (host) => shops.get(host) ?? api,
     (id) => {
       wakes.push(id);
       s.service.ordersPending(id);
@@ -77,6 +78,7 @@ async function sharedShop(t: TestContext, syncQuantity = true) {
   return {
     s,
     shop,
+    shops,
     api,
     orders,
     p,
@@ -286,4 +288,37 @@ test('rejected deduction checks refresh revised commitments or invalidate stale 
   const pool = h.s.f.store.websitePools().get(h.itemId)!;
   assert.equal(pool.checked, undefined);
   assert.equal(pool.units, 8);
+});
+
+test('a sale and a release on a healthy shop queue stock changes even while another shop is offline', async (t) => {
+  const h = await sharedShop(t, false);
+  const other = { ...h.base, host: 'second.odoo.com' };
+  const orders: WebLine[] = [];
+  h.shops.set(other.host, { ...h.api, orders: async () => structuredClone(orders) });
+  await h.shop.command('connect', {
+    ...other,
+    key: 'dummy-credential-for-test',
+    syncQuantity: false,
+  });
+  await h.shop.command('link', { ...h.identity(), ...other });
+  const read = h.api.orders;
+  for (const sale of [true, false]) {
+    await h.calculate();
+    h.api.orders = async () => {
+      throw Error('offline');
+    };
+    await assert.rejects(h.shop.command('preview', h.base), /offline/);
+    if (sale) orders.push(h.line);
+    else orders.length = 0;
+    await h.shop.command('preview', other);
+    assert.equal(h.s.service.snapshot().proposals[0]?.stale, true);
+    assert.equal(h.s.f.store.websitePools().get(h.itemId)?.checked, undefined);
+    const listing = h.s.f.store.read().listings.find((l) => l.id === h.s.listing.id)!;
+    assert.ok(listing.orderSyncPending);
+    assert.equal(listing.syncPendingItemVersion != null, !sale);
+    assert.equal(h.advertised(), sale ? 8 : 6);
+    h.api.orders = read;
+    await h.refresh();
+    assert.equal(h.advertised(), sale ? 6 : 8);
+  }
 });

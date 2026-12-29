@@ -18,7 +18,8 @@ import {
   type StockView,
 } from '../selectors.js';
 import { CheckResult, Icon, Stat } from '../components.js';
-import { MarketplaceLogo, SellerAccountPicker } from '../MarketplaceSeller.js';
+import { InventoryAccountPicker } from '../InventoryAccountPicker.js';
+import { MarketplaceLogo } from '../MarketplaceSeller.js';
 import { formatCompanyStockIssue, tallyStockCheck } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
 import { ItemRows } from './InventoryTable.js';
@@ -33,10 +34,11 @@ import { AutomationDialog } from './AutomationDialog.js';
 import { CalculationFeedback } from './CalculationFeedback.js';
 import { ReservationCheckResult } from './InventoryReservations.js';
 
-import { OdooReview, OdooTools, type Shop, type OdooSelection } from './OdooScreen.js';
+import { OdooReview, OdooTools, useOdoo, type OdooSelection } from './OdooScreen.js';
 interface InventoryScreenProps {
-  shop?: Shop;
-  onMarketChange?: (odoo: boolean) => void;
+  shopHost: string;
+  onAdd: () => void;
+  searchMemory: { current: string };
   openAccounts?: () => void;
   initialReview?: Review | null;
   initialListing?: { listingId: string; sku: string } | null;
@@ -65,8 +67,9 @@ function initialExpansion() {
 
 /** App keys this screen by company and seller so pending reviews stay in their original scope. */
 export function InventoryScreen({
-  shop,
-  onMarketChange,
+  shopHost,
+  onAdd,
+  searchMemory,
   openAccounts,
   initialReview,
   initialListing,
@@ -81,18 +84,24 @@ export function InventoryScreen({
   onOpenConnections,
 }: InventoryScreenProps) {
   const { mutate } = workspace;
+  const dashboard = useOdoo(
+    active && !!shopHost,
+    companyId,
+    !!state.hostedReadOnly || !!state.viewer,
+    shopHost,
+  );
+  const shop = shopHost ? dashboard : undefined;
   const busy = workspace.busy || shop?.working;
   const tableRef = useRef<HTMLTableElement>(null);
-  const [query, setQuery] = useState(initialListing?.sku ?? '');
+  const [query, setQuery] = useState(initialListing?.sku ?? searchMemory.current);
+  useEffect(() => {
+    searchMemory.current = query;
+  }, [query, searchMemory]);
   const pendingFocus = useRef(initialListing?.listingId);
   const [view, setView] = useState<StockView>('all');
   const [brand, setBrand] = useState('');
-  const flipPack = useState('');
-  const shopPack = useState('');
-  const [pack, setPack] = shop ? shopPack : flipPack;
-  const flipSelection = useState<string[]>([]);
-  const shopSelection = useState<string[]>([]);
-  const [selected, setSelected] = shop ? shopSelection : flipSelection;
+  const [pack, setPack] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
   const [shopReview, reviewShop] = useState<import('../../shared/odoo.js').ShopRow[]>();
   const [dirtyListings, setDirtyListings] = useState<string[]>([]);
   const hasUnsaved = dirtyListings.length > 0;
@@ -273,8 +282,7 @@ export function InventoryScreen({
   );
   const company = state.companies.find((value) => value.id === companyId);
   const reservations = state.inventoryReservations?.[companyId];
-  const refreshAccount = shop ? '' : accountId;
-  const refreshFeedback = workspace.inventoryRefreshFeedback(companyId, refreshAccount);
+  const refreshFeedback = workspace.inventoryRefreshFeedback(companyId, accountId);
   const checkingReservations =
     openingCheck.pending ||
     company?.checkingReservations ||
@@ -314,11 +322,12 @@ export function InventoryScreen({
   async function refreshInventory() {
     if (busy || refreshFeedback?.pending) return;
     setLastCalculation(null);
-    const scope = [company?.name, shop ? undefined : account?.name].filter(Boolean).join(' / ');
+    const scope = [company?.name, shopHost || account?.name].filter(Boolean).join(' / ');
     await workspace.refreshInventory(
       companyId,
-      refreshAccount,
+      shop ? '' : accountId,
       scope ? 'Refreshing inventory for ' + scope : 'Refreshing inventory',
+      accountId,
     );
     if (shop && connected && !shop.busy) await shop.run('preview');
   }
@@ -332,7 +341,7 @@ export function InventoryScreen({
     (listing) =>
       listing.itemId !== null &&
       companyItemIds.has(listing.itemId) &&
-      (!accountId || listing.accountId === accountId),
+      listing.accountId === accountId,
   );
   const selectedIds = new Set(selected);
   const selectedPausedIds = shop
@@ -548,20 +557,15 @@ export function InventoryScreen({
         <div className="inventory-toolbar">
           <div className="market-heading">
             <h1>Inventory</h1>
-            {onMarketChange && !state.viewer && (
-              <div className="od-tabs" role="group" aria-label="Inventory marketplace">
-                {['Flipkart', 'Odoo'].map((name, i) => (
-                  <button
-                    key={name}
-                    aria-pressed={!!shop === !!i}
-                    disabled={!!busy || !!shop?.working}
-                    onClick={() => onMarketChange(!!i)}
-                  >
-                    {name}
-                  </button>
-                ))}
-              </div>
-            )}
+            <InventoryAccountPicker
+              state={state}
+              companyId={companyId}
+              inputId={sellerPickerId}
+              selectedId={accountId}
+              onSelect={changeAccount}
+              onAdd={onAdd}
+              disabled={!!shop?.working}
+            />
           </div>
           {!shop && (
             <>
@@ -573,12 +577,12 @@ export function InventoryScreen({
                       <span className={company.automation ? 'sync-enabled' : 'sync-disabled'}>
                         {company.automation ? 'On' : 'Off'}
                       </span>
-                      <span className="sync-scope">Across all sellers</span>
+                      <span className="sync-scope">All Flipkart sellers</span>
                       <Icon name="chevron" />
                     </summary>
                     <small>
                       {state.mode === 'demo' ? 'Simulates updates' : 'Updates marketplace stock'}{' '}
-                      for eligible listings across all seller accounts for {company.name}. Checks
+                      for eligible listings across all Flipkart sellers for {company.name}. Checks
                       include Tally stock changes, changes to stock kept back, and verified
                       marketplace sales that reduce shared stock. When automatic updates are on,
                       eligible listings can sync while a review is open.
@@ -720,7 +724,7 @@ export function InventoryScreen({
               aria-label="Dismiss refresh result"
               onClick={() => {
                 refreshButton.current?.focus();
-                workspace.dismissInventoryRefresh(companyId, refreshAccount);
+                workspace.dismissInventoryRefresh(companyId, accountId);
               }}
             >
               <Icon name="close" />
@@ -729,14 +733,6 @@ export function InventoryScreen({
         </div>
       )}
     </>
-  );
-  const sellerPicker = (
-    <SellerAccountPicker
-      inputId={sellerPickerId}
-      accounts={state.accounts}
-      selected={account}
-      onSelect={changeAccount}
-    />
   );
   if (companyItems.length === 0)
     return (
@@ -766,7 +762,6 @@ export function InventoryScreen({
             </div>
           )}
         </section>
-        {!shop && state.accounts.length > 0 && sellerPicker}
         {!shop && company?.automation && (
           <button
             className="button secondary"
@@ -833,7 +828,7 @@ export function InventoryScreen({
               disabled={dirtyListings.length > 0}
               label="Mapped listings"
               value={companyListings.length}
-              detail={account?.name || 'Across seller accounts'}
+              detail={account?.name || 'Choose a seller account'}
             />
             <Stat
               selected={view === 'low'}
@@ -916,9 +911,7 @@ export function InventoryScreen({
               {shopFilter === 'review' ? 'Show all' : 'Needs review'} (
               {mapped.filter(checkShop).length})
             </button>
-          ) : (
-            sellerPicker
-          )}
+          ) : null}
         </div>
         <div className="filters">
           <label className="search-input">
@@ -1191,7 +1184,7 @@ export function InventoryScreen({
                         ? {
                             source: shop,
                             rows: matches ?? [],
-                            disabled: !connected || !!shop.working || !!busy,
+                            disabled: !connected || shop.busy || !!busy,
                             open: (productId, editPack) =>
                               selectProduct({ item, productId, editPack }),
                           }
@@ -1238,7 +1231,11 @@ export function InventoryScreen({
                     }}
                     onToggleCollapse={() => setItemsExpanded([item.id], !isExpanded(item.id))}
                     onSelect={toggleSelection}
-                    onMap={() => setMapping({ item })}
+                    onMap={() =>
+                      accountId
+                        ? setMapping({ item })
+                        : document.getElementById(sellerPickerId)?.click()
+                    }
                     onEditPack={(listing, setupStock) =>
                       setMapping({ item, listingId: listing.id, setupStock })
                     }

@@ -1072,7 +1072,8 @@ test('an empty live workspace puts Tally setup first and hides unavailable stock
   assert.ok(times.getByText('Marketplace listings'));
   assert.match(times.getAllByRole('definition')[1].textContent!, /^No seller selected\.?$/);
   assert.equal(times.queryByRole('img', { name: 'Flipkart' }), null);
-  assert.equal(screen.queryByRole('combobox', { name: 'Seller account' }), null);
+  fireEvent.click(screen.getByRole('combobox', { name: 'Seller account' }));
+  assert.ok(screen.getByRole('option', { name: 'Add account' }));
   assert.equal(screen.queryByRole('group', { name: 'Inventory views' }), null);
   for (const name of ['Calculate', /Set to zero/, /Review changes/])
     assert.equal(screen.queryByRole('button', { name }), null);
@@ -1114,7 +1115,7 @@ test('a company with no stock items retains seller selection and the option to s
   const setup = await screen.findByRole('region', { name: 'Inventory setup' });
   assert.ok(within(setup).getByRole('heading', { name: 'No stock items imported yet' }));
   const seller = screen.getByRole('combobox', { name: 'Seller account' });
-  assert.ok(setup.compareDocumentPosition(seller) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(seller.compareDocumentPosition(setup) & window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.ok(screen.getByRole('button', { name: 'Turn off automatic updates' }));
 });
 
@@ -1302,6 +1303,8 @@ test('opening Inventory from a marketplace stock policy focuses the right seller
     throw new Error('Unexpected request: ' + path);
   });
   render(<App />);
+  fireEvent.click(await screen.findByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
   fireEvent.click(await screen.findByRole('button', { name: 'Collapse all' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Marketplaces' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Open listings' }));
@@ -1477,6 +1480,8 @@ test('Inventory offers brands from the company and pack sizes from its selected 
   ];
   t.mock.method(globalThis, 'fetch', async () => response(state));
   render(<App />);
+  fireEvent.click(await screen.findByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
 
   await screen.findByRole('checkbox', { name: 'Select ' + listing.sku });
   assert.equal(screen.queryByLabelText('Filter by brand'), null);
@@ -2395,6 +2400,8 @@ test('Inventory shows saved source check times for the selected company and sell
     });
   });
   render(<App />);
+  fireEvent.click(await screen.findByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
   await screen.findByRole('group', { name: 'Inventory check times' });
   const checks = () => within(screen.getByRole('group', { name: 'Inventory check times' }));
   function checkReceipt(index: number, action: string, at: string | null, failed = false) {
@@ -2423,6 +2430,8 @@ test('Inventory shows saved source check times for the selected company and sell
   checkReceipt(1, 'Listings last refreshed', null);
   checkReceipt(2, 'Orders checked through', ordersThrough, true);
   fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: branch.id } });
+  fireEvent.click(screen.getByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart Outlet' }));
   checkReceipt(0, 'Last read', null);
   checkReceipt(1, 'Listings last refreshed', null);
   checkReceipt(2, 'Orders checked through', null);
@@ -3389,6 +3398,8 @@ test('a pending Inventory review stays with the screen and seller that requested
     });
   });
   render(<App />);
+  fireEvent.click(await screen.findByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
   const prepare = await screen.findByRole('button', { name: /Review changes/ });
   fireEvent.click(prepare);
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));

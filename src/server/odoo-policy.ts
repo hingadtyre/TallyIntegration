@@ -114,7 +114,7 @@ export function planRow(
     : availableForMarketplaces(item.physical, (row.flipkart ?? 0) + row.web, item.keepBackUnits);
   row.balance = balance;
   const qty = completePacks(balance, link.packSize ?? 1);
-  if (!Number.isSafeInteger(qty) || qty > 2147483647) return hold('Check whole tyre units.');
+  if (!Number.isSafeInteger(qty) || qty > 2147483647) return hold('Check whole product units.');
   row.available = qty;
   if (!qty && product.published) return result('Hide', 'No complete sets available.');
   if (qty > 0 && !product.published && link.hidden)

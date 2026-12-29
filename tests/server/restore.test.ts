@@ -15,6 +15,8 @@ import { acquireWorkspaceOwnership } from '../../src/server/runtime.js';
 import { initialState } from '../../src/server/seed.js';
 import { InventoryService } from '../../src/server/service.js';
 import { writeOdooChannel, readOdooChannel } from '../../src/server/storage/odoo-channel.js';
+import { HostedCredentialProtector } from '../../src/hosted/access.js';
+import { ShopKey } from '../../src/server/odoo-key.js';
 import { Store } from '../../src/server/store.js';
 import { readSnapshot } from '../../src/server/storage/records.js';
 import { backupDigest } from '../../src/server/storage/backup.js';
@@ -1024,12 +1026,72 @@ for (const local of [false, true]) {
     },
   );
 }
-test('restore refuses conflicting Odoo shop identities before replacement', async (t) => {
+test('restore keeps current shops and recovers missing shops paused without mixing their histories', async (t) => {
+  const f = await fixture(t);
+  const base = {
+    companyId: f.saved.companies[0].id,
+    enabled: true,
+    links: [],
+    products: [],
+    orders: [],
+    confirmed: [],
+    syncQuantity: false,
+    history: [],
+  };
+  const local = { ...base, host: 'local.odoo.com' };
+  const shared = { ...base, host: 'shared.odoo.com' };
+  const missing = { ...base, host: 'missing.odoo.com' };
+  customizeBackup(f.backupFile, (db) => writeOdooChannel(db, JSON.stringify([shared, missing])));
+  queryFile(f.destination, (db) =>
+    writeOdooChannel(db, JSON.stringify([local, { ...shared, confirmed: ['newer'] }])),
+  );
+  await restorePilotBackup(restoreOptions(f));
+  const result = JSON.parse(queryFile(f.destination, readOdooChannel)!) as (typeof shared)[];
+  assert.deepEqual(result.map((s) => s.host).sort(), [local.host, missing.host, shared.host]);
+  assert.ok(result.every((s) => !s.enabled));
+  assert.deepEqual(result.find((s) => s.host === shared.host)?.confirmed, ['newer']);
+});
+test('restore refuses conflicting company assignments for the same Odoo host before replacement', async (t) => {
   const f = await fixture(t);
   const shop = { companyId: f.saved.companies[0].id, host: 'sample.odoo.com', links: [] };
   customizeBackup(f.backupFile, (db) => writeOdooChannel(db, JSON.stringify(shop)));
-  shop.host = 'other.odoo.com';
+  shop.companyId = 'other-company';
   queryFile(f.destination, (db) => writeOdooChannel(db, JSON.stringify(shop)));
   await assert.rejects(restorePilotBackup(restoreOptions(f)), /conflicts with the current Odoo/);
   assert.equal(queryFile(f.destination, readOdooChannel), JSON.stringify(shop));
+});
+
+test('offline restore before first upgraded startup retains the legacy key only for the current host', async (t) => {
+  const f = await fixture(t);
+  const current = {
+    companyId: f.saved.companies[0].id,
+    host: 'local.odoo.com',
+    enabled: true,
+    links: [],
+    products: [],
+    orders: [],
+    confirmed: [],
+    history: [],
+    syncQuantity: false,
+  };
+  const missing = { ...current, host: 'missing.odoo.com' };
+  customizeBackup(f.backupFile, (db) => writeOdooChannel(db, JSON.stringify(missing)));
+  queryFile(f.destination, (db) => writeOdooChannel(db, JSON.stringify(current)));
+  const protector = new HostedCredentialProtector(Buffer.alloc(32, 5));
+  const context = Buffer.from(
+    JSON.stringify(['stockbridge-odoo', current.host, current.companyId]),
+  );
+  writeFileSync(
+    join(dirname(f.destination), 'live.odoo.key'),
+    await protector.protect(Buffer.from('sample'), context),
+  );
+  await restorePilotBackup(restoreOptions(f));
+  const store = new Store(f.destination, f.mode);
+  try {
+    const keys = new ShopKey(store, protector);
+    assert.equal(await keys.read(current.host, current.companyId), 'sample');
+    await assert.rejects(keys.read(missing.host, missing.companyId), /Reconnect/);
+  } finally {
+    store.close();
+  }
 });

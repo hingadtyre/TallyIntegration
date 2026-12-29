@@ -1,3 +1,14 @@
+export function isWholeUnit(unit: string) {
+  return /^(units?|nos\.?|tyres?|pcs\.?|pieces?)$/i.test(unit);
+}
+
+export function shopHostname(value: string) {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^https:\/\//, '')
+    .replace(/\/$/, '');
+}
 export interface ShopProduct {
   id: number;
   name: string;
@@ -39,7 +50,22 @@ export interface ShopLink {
   checked?: string;
   changed?: string;
 }
+export interface ShopSummary {
+  enabled?: boolean;
+  syncQuantity?: boolean;
+  mapped?: number;
+  total?: number;
+  host: string;
+  companyId: string;
+  problem?: string;
+}
+export interface ShopContribution {
+  host: string;
+  units: number;
+  checkedAt?: string;
+}
 export interface ShopRow {
+  contributions?: ShopContribution[];
   product: ShopProduct;
   link?: ShopLink;
   lines: WebLine[];
@@ -64,5 +90,5 @@ export interface ShopDashboard {
   problem?: string;
   checked?: string;
   rows: ShopRow[];
-  history: { at: string; message: string }[];
+  history: { at: string; message: string; productId?: number }[];
 }

@@ -6,6 +6,10 @@ import { join } from 'node:path';
 import { checkHost, OdooClient, type ShopApi } from '../src/adapters/odoo.js';
 import { OdooService } from '../src/server/odoo-service.js';
 import { planRow } from '../src/server/odoo-policy.js';
+import { ShopKey } from '../src/server/odoo-key.js';
+import { HostedCredentialProtector } from '../src/hosted/access.js';
+import { writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { Store } from '../src/server/store.js';
 import { initialState } from '../src/server/seed.js';
 import type { ShopProduct, WebLine } from '../src/shared/odoo.js';
@@ -63,6 +67,7 @@ function harness(t: TestContext, syncQuantity = true) {
     },
   };
   const key = 'dummy-credential-for-test';
+  const apis = new Map<string, ShopApi>();
   const service = () =>
     new OdooService(
       store,
@@ -71,7 +76,7 @@ function harness(t: TestContext, syncQuantity = true) {
       () => flags.blocked,
       (_h, _k, q) => {
         assert.equal(q, syncQuantity);
-        return api;
+        return apis.get(_h) ?? api;
       },
     );
   const shop = service();
@@ -106,6 +111,7 @@ function harness(t: TestContext, syncQuantity = true) {
     flags,
     listings,
     api,
+    apis,
     key,
   };
 }
@@ -149,7 +155,7 @@ for (const quantity of [true, false]) {
     },
   );
   test('JSON-2 adapter limits fields and writes to the selected mode ' + quantity, async () => {
-    const bodies: { fields?: string[]; vals?: object }[] = [];
+    const bodies: { domain?: unknown[]; fields?: string[]; vals?: object }[] = [];
     const transport: typeof fetch = async (url, init) => {
       assert.equal(init?.redirect, 'error');
       bodies.push(JSON.parse(String(init?.body)));
@@ -176,10 +182,11 @@ for (const quantity of [true, false]) {
     const api = new OdooClient('https://example.odoo.com/', 'sample', transport, quantity);
     const [p] = await api.catalog();
     assert.equal(p.quantity, quantity ? 4 : null);
-    assert.equal(bodies[1].fields?.includes('x_available_qty'), quantity);
+    assert.deepEqual(bodies[0].domain?.[0], ['public_categ_ids', '!=', false]);
+    assert.equal(bodies[0].fields?.includes('x_available_qty'), quantity);
     await api.update(1, 0, false);
     assert.deepEqual(
-      bodies[2].vals,
+      bodies[1].vals,
       quantity ? { x_available_qty: 0, is_published: false } : { is_published: false },
     );
     if (!quantity) await assert.rejects(api.update(1, 4), /publication/);
@@ -448,4 +455,122 @@ test('a missing reserved website sale needs visible cancellation evidence', asyn
   await assert.rejects(api.orders([p], [line]), /Cannot verify/);
   cancelled = true;
   assert.deepEqual(await api.orders([p], [line]), []);
+});
+
+test('Odoo hosts isolate identical product and order IDs but share verified Tally units across restarts', async (t) => {
+  const h = harness(t, false);
+  const second = { ...h.base, host: 'outlet.odoo.com' };
+  const line = { id: 42, order: 'SO42', variant: h.p.variant, units: 1, version: '42-1' };
+  h.orders.push(line);
+  let offline = false;
+  h.apis.set(second.host, {
+    ...h.api,
+    orders: async () => {
+      if (offline) throw Error('offline');
+      return [{ ...line, units: 2 }];
+    },
+  });
+  await h.connect();
+  await h.link();
+  const connect = { ...second, add: true, key: h.key, syncQuantity: false };
+  await h.shop.command('connect', connect);
+  await assert.rejects(
+    h.shop.command('connect', { ...connect, host: 'https://OUTLET.odoo.com/' }),
+    /already connected/,
+  );
+  const both = await h.shop.command('link', { ...h.identity(), ...second });
+  assert.equal(both.rows[0].available, 1);
+  assert.equal(both.rows[0].web, 3);
+  assert.deepEqual(
+    both.rows[0].lines.map((l) => l.units),
+    [2],
+  );
+  const restarted = h.service();
+  assert.equal(h.store.shopSummaries().length, 2);
+  assert.equal((await restarted.command('status', h.base)).rows[0].lines[0].units, 1);
+  await assert.rejects(restarted.command('status', { ...second, companyId: 'other' }), /Reload/);
+  await restarted.command('toggle', { ...second, enabled: false });
+  offline = true;
+  await restarted.refreshForStock(h.base.companyId);
+  const held = (await restarted.command('status', h.base)).rows[0];
+  assert.equal(held.available, null);
+  assert.equal(held.web, 3);
+  assert.equal(h.store.websitePools().get(h.item.id)?.checked, undefined);
+  assert.equal(held.lines.length, 1);
+  offline = false;
+  await restarted.refreshForStock(h.base.companyId);
+  assert.equal((await restarted.command('status', h.base)).rows[0].available, 1);
+  await restarted.command('deducted', {
+    ...second,
+    id: h.p.id,
+    edited: h.p.edited,
+    version: line.version,
+    itemVersion: h.item.version,
+  });
+  assert.equal((await restarted.command('status', h.base)).rows[0].web, 1);
+  await restarted.command('disconnect', second);
+  assert.deepEqual(
+    h.store.shopSummaries().map((s) => s.host),
+    [h.base.host],
+  );
+  assert.equal((await h.service().command('status', h.base)).enabled, true);
+});
+
+test('legacy encrypted key survives adding, replacing and removing a second shop key', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  const protector = new HostedCredentialProtector(Buffer.alloc(32, 5));
+  const { host, companyId } = h.base;
+  const context = Buffer.from(JSON.stringify(['stockbridge-odoo', host, companyId]));
+  writeFileSync(
+    join(dirname(h.store.file), 'live.odoo.key'),
+    await protector.protect(Buffer.from(h.key), context),
+  );
+  const keys = new ShopKey(h.store, protector);
+  const other = 'second.odoo.com';
+  await keys.save(other, companyId, 'test-key');
+  assert.equal(await keys.read(host, companyId), h.key);
+  await keys.save(other, companyId, 'replacement');
+  assert.equal(await keys.read(other, companyId), 'replacement');
+  keys.clear(other);
+  await assert.rejects(keys.read(other, companyId), /Reconnect/);
+  assert.equal(await keys.read(host, companyId), h.key);
+});
+
+test('a failed order check during key verification stays stale in memory and after restart', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  h.api.orders = async () => {
+    throw new Error('order check failed');
+  };
+  await assert.rejects(h.connect(), /order check failed/);
+  for (const shop of [h.shop, h.service()])
+    assert.equal((await shop.command('status', h.base)).checked, undefined);
+});
+test('an offline shop does not delay the next healthy shop poll', async (t) => {
+  const h = harness(t, false);
+  await h.connect();
+  await h.link();
+  const other = { host: 'other.odoo.com', companyId: h.base.companyId };
+  const api = { ...h.api };
+  h.apis.set(other.host, api);
+  await h.shop.command('connect', { ...other, add: true, key: h.key, syncQuantity: false });
+  await h.shop.command('link', { ...h.identity(), ...other });
+  api.orders = async () => {
+    throw new Error('offline');
+  };
+  const healthy = t.mock.method(h.api, 'catalog');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const interval = h.store.readStockWithoutActivity().settings.tallySeconds * 1000;
+  h.shop.start();
+  try {
+    for (let i = 1; i <= 2; i++) {
+      t.mock.timers.tick(interval);
+      await h.shop.idle();
+      assert.equal(healthy.mock.callCount(), i);
+    }
+  } finally {
+    h.shop.stop();
+  }
 });

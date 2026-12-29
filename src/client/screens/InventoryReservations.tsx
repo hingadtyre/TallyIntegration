@@ -148,6 +148,12 @@ function ReservationBreakdown({
               <span>Odoo website</span>
               <b>{formatQuantity(balance.website.units)}</b>
             </div>
+            {balance.website.shops?.map((s) => (
+              <div key={s.host} className="reservation-line">
+                <span>{s.host}</span>
+                <b>{formatQuantity(s.units)}</b>
+              </div>
+            ))}
             {balance.website.checkedAt && (
               <small>Orders checked through {formatDateTime(balance.website.checkedAt)}</small>
             )}

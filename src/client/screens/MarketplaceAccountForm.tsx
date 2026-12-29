@@ -86,7 +86,7 @@ export function MarketplaceAccountForm({
               <span className="service-logo od-brand">O</span>
               <span>
                 <strong>Odoo</strong>
-                <small>Online shop · Tyre availability</small>
+                <small>Online shop - Product availability</small>
               </span>
               <span aria-hidden="true">→</span>
             </button>
