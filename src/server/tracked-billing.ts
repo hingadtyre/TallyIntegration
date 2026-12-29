@@ -14,13 +14,7 @@ import {
   type TrackedBillHistory,
 } from '../shared/billing-contracts.js';
 import { ConnectorUnavailableError } from '../shared/connector.js';
-import {
-  trackedSince,
-  isBillEligible,
-  isVerifiedReturn,
-  isVerifiedSale,
-  type StockSyncCoverage,
-} from '../shared/stock-coverage.js';
+import { trackedSince, isBillEligible, type StockSyncCoverage } from '../shared/stock-coverage.js';
 import {
   canMatchWithoutCourierReturn,
   isInspectedBillLink,
@@ -567,10 +561,9 @@ export class TrackedBillingService {
     const stockOrders = new Set(
       stockCoverageCurrent
         ? coverage.orders
-            .filter(
-              (e) =>
-                e.accountId === accountId && (isVerifiedSale(e.order) || isVerifiedReturn(e.order)),
-            )
+            // The stock journal includes bounded holds as well as billable sales.
+            // The result and fulfilment group decide which rows show a reservation.
+            .filter((e) => e.accountId === accountId)
             .map((e) => e.order.orderItemId)
         : [],
     );

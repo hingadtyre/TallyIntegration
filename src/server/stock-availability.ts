@@ -38,6 +38,7 @@ import {
   isBillEligible,
   trackedSince,
   isActiveReplacement,
+  isPendingReturn,
   isVerifiedCancellation,
   isVerifiedReturn,
   isVerifiedSale,
@@ -1416,6 +1417,7 @@ export function reconcileOrders(
       const terminal = isVerifiedReturn(order) || isVerifiedCancellation(order);
       if (
         !terminal &&
+        !isPendingReturn(order) &&
         !terminalParts?.length &&
         !hasUnverifiedCourierReturn(order) &&
         !order.shipments?.some((part) => hasUnverifiedCourierReturn(shipmentOrder(order, part)))
@@ -1503,7 +1505,17 @@ export function reconcileOrders(
       const prior = earlierBill ?? order.verifiedDeduction!;
       if (
         prior.stockToken === token &&
-        !prior.linkFingerprint &&
+        (!prior.linkFingerprint ||
+          (isPendingReturn(order) &&
+            ctx.billing.links.some(
+              (link) =>
+                link.companyId === ctx.company.id &&
+                link.accountId === rule.accountId &&
+                link.orderItemId === order.orderItemId &&
+                !link.shipmentId &&
+                link.billId === prior.billId &&
+                link.fingerprint === prior.linkFingerprint,
+            ))) &&
         (!order.verifiedDeduction || order.verifiedDeduction.billId === prior.billId)
       )
         previouslyMatchedBills.set(order.orderItemId, prior.billId);
@@ -1745,7 +1757,17 @@ export function reconcileOrders(
         !order.stockReturnObserved &&
         !order.stockReturnConflict &&
         !order.stockReconciliationRequired &&
-        order.stockDisposition !== 'cancelled' &&
+        order.stockDisposition !== 'cancelled';
+      const pendingReturn = isPendingReturn(order);
+      const pendingCancellation =
+        order.stockReplacement &&
+        order.marketplaceStatus === 'CANCELLED' &&
+        !order.shipments &&
+        !order.stockDispatchObserved &&
+        !order.stockReturnConflict &&
+        !order.stockReturnObserved;
+      const holdOutstanding =
+        (heldBeforeDispatch || pendingReturn || pendingCancellation) &&
         !row?.bill &&
         !ctx.billing.links.some(
           (link) =>
@@ -1755,7 +1777,7 @@ export function reconcileOrders(
         );
       const bound =
         lifecycleHolds.get(order.orderItemId) ??
-        (heldBeforeDispatch ? maximumUnits : null) ??
+        (holdOutstanding ? maximumUnits : null) ??
         (!order.shipments &&
         row?.status === 'unmatched' &&
         (hasUnverifiedCourierReturn(order) || isActiveReplacement(order))
@@ -1808,6 +1830,15 @@ export function reconcileOrders(
             ' ' +
             item.unit +
             ' reserved. Stock updates continue for the remaining units.';
+        if (pendingReturn || pendingCancellation)
+          result.reason =
+            'Waiting for Flipkart to confirm the ' +
+            (pendingReturn ? 'return' : 'replacement cancellation') +
+            '. ' +
+            bound +
+            ' ' +
+            item.unit +
+            ' reserved. Stock updates continue for the remaining units.';
         result.reviewHoldUnits = bound;
         // A billed sibling still participates in voucher-ownership checks below.
         if (!row?.shipments?.some((part) => part.bill)) continue;
@@ -1818,7 +1849,12 @@ export function reconcileOrders(
         !returned &&
         !isVerifiedCancellation(order) &&
         !(
-          (hasUnverifiedCourierReturn(order) || isActiveReplacement(order)) &&
+          (hasUnverifiedCourierReturn(order) ||
+            isActiveReplacement(order) ||
+            (pendingReturn &&
+              !!row?.bill &&
+              !entry.changedBillAssignment &&
+              previouslyMatchedBills.get(order.orderItemId) === row.bill.id)) &&
           row?.status === 'matched'
         ) &&
         !(
@@ -2003,7 +2039,7 @@ export class BillingClaimsChanged extends InputError {
   }
 }
 
-class BlockedReservations extends InputError {
+export class BlockedReservations extends InputError {
   constructor(
     message: string,
     readonly orders: ReservationBlocker[],
@@ -3457,12 +3493,12 @@ export class StockAvailabilityService {
               checkedAt = saved.checkedAt;
               for (const entry of entries) {
                 const { order, result } = entry;
-                // A saved deduction can bridge a missing bill read only while the
-                // order itself is settled. A later delivery can lose return proof.
+                // A pending return leaves the earlier sale deduction in place.
+                // A conflicting delivery or cancellation still requires current proof.
                 const awaitingBill =
                   !!billIssue &&
                   entry.missingVerifiedBill &&
-                  !order.stockReconciliationRequired &&
+                  (!order.stockReconciliationRequired || isPendingReturn(order)) &&
                   !order.stockReturnConflict &&
                   order.invoiceLookup !== 'failed' &&
                   !order.shipments?.some((part) => part.invoiceLookup === 'failed');

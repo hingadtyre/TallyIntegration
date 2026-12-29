@@ -500,7 +500,13 @@ class ShopSession {
       problem,
       history,
       demo: this.context.store.mode === 'demo',
-      rows: host ? this.rows(this.context.snapshot()) : [],
+      rows: host
+        ? this.rows(this.context.snapshot()).map((row) => {
+            // Saved drafts from an earlier calculation can become current during sync.
+            if (row.action !== 'Current' || row.link?.draft?.kind !== 'calculate') return row;
+            return { ...row, link: { ...row.link, draft: undefined } };
+          })
+        : [],
     };
   }
   private async pull(api: ShopApi) {
@@ -571,7 +577,8 @@ class ShopSession {
     link.product = after;
     link.paused = manualZero;
     link.error = manualZero ? 'Manual zero. Resume sync to restore automatic updates.' : undefined;
-    if (manualZero) delete link.draft;
+    if (manualZero || (link.draft?.kind === 'calculate' && row.action !== 'Clear'))
+      delete link.draft;
     link.checked = link.changed = now();
     if (visibility !== undefined) link.hidden = !visibility;
     this.data.products = this.data.products.map((r) => (r.id === after.id ? after : r));
@@ -644,6 +651,7 @@ class ShopSession {
           continue;
         }
         if (row.action === 'Hold' || row.action === 'Current') {
+          if (row.action === 'Current' && l.draft?.kind === 'calculate') delete l.draft;
           l.checked = now();
           continue;
         }
@@ -692,6 +700,11 @@ class ShopSession {
       const l = row.link!;
       if ((kind === 'calculate' && l.paused) || (kind === 'resume' && !l.paused)) {
         skipped.push(row.product.name + ' - ' + (l.paused ? 'Paused' : 'Already active'));
+        continue;
+      }
+      if (kind === 'calculate' && row.action === 'Current') {
+        if (l.draft?.kind === 'calculate') delete l.draft;
+        skipped.push(row.product.name + ' - Already in sync');
         continue;
       }
       const quantity = kind === 'zero' ? 0 : row.available;

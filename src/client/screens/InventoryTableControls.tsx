@@ -60,7 +60,7 @@ export function useInventoryTable() {
 
 type InventoryTable = ReturnType<typeof useInventoryTable>;
 
-export function StockHeadings({ table }: { table: InventoryTable }) {
+export function StockHeadings({ table, tallyOnly }: { table: InventoryTable; tallyOnly: boolean }) {
   const { sort, hidden, change } = table;
   function sortButton(column: StockSort['column'], label: string) {
     return (
@@ -76,7 +76,7 @@ export function StockHeadings({ table }: { table: InventoryTable }) {
     <>
       {sortButton('name', 'Stock item')}
       {columns.map(({ id, label }) =>
-        hidden.includes(id) ? null : (
+        hidden.includes(id) || (tallyOnly && id === 'actions') ? null : (
           <span key={id} className={id === 'actions' ? 'stock-actions-heading' : 'stock-column'}>
             {id === 'physical' || id === 'available' ? sortButton(id, label) : label}
           </span>
@@ -88,9 +88,11 @@ export function StockHeadings({ table }: { table: InventoryTable }) {
 
 export function InventoryTableControls({
   table,
+  tallyOnly,
   editingKeepBack,
 }: {
   table: InventoryTable;
+  tallyOnly: boolean;
   editingKeepBack: boolean;
 }) {
   const { sort, hidden, change } = table;
@@ -116,7 +118,7 @@ export function InventoryTableControls({
       </select>
       <ColumnPicker
         label="Stock item columns"
-        columns={columns}
+        columns={tallyOnly ? columns.filter((c) => c.id !== 'actions') : columns}
         hidden={hidden}
         locked={editingKeepBack ? 'keepBack' : undefined}
         onToggle={(id) =>

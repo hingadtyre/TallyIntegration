@@ -3887,6 +3887,107 @@ test('bulk Calculate keeps a verified zero draft when shared order coverage bloc
   assert.equal(s.f.writes.length, 0);
 });
 
+test('automatic stock sync publishes the balance after the original and outstanding replacement packs', async (t) => {
+  const s = await mappedInventory(t, 'manual', { physical: 14, packSize: 2, tyreFloor: false });
+  s.service.automation(s.item.companyId, true);
+  await s.service.refresh();
+  assert.equal(s.remote.locations[0].quantity, 7);
+  recordMappedSale(s);
+  const sale = s.orders[0];
+  const at = new Date().toISOString();
+  const replacement = { ...sale, stockReplacement: true as const, statusVerifiedAt: at };
+  s.orders.push(
+    {
+      ...replacement,
+      orderItemId: 'on-hold',
+      stockShipmentId: 'next',
+      marketplaceHold: true,
+      marketplaceStatus: 'APPROVED',
+      stockDisposition: 'uncertain',
+      eligibilityUnverified: true,
+    },
+    {
+      ...replacement,
+      orderItemId: 'cancelled',
+      stockShipmentId: 'previous',
+      marketplaceHold: false,
+      marketplaceStatus: 'CANCELLED',
+      stockReplacementCancelled: true,
+      stockDisposition: 'cancelled',
+    },
+  );
+  Object.assign(sale, {
+    stockShipmentId: 'original',
+    marketplaceStatus: 'RETURN_REQUESTED',
+    statusVerifiedAt: at,
+    stockReturnObserved: true,
+    stockDispatchObserved: true,
+    stockDisposition: 'uncertain',
+    stockReconciliationRequired: true,
+    eligibilityUnverified: true,
+  });
+  await s.service.refresh();
+  assert.equal(s.remote.locations[0].quantity, 5);
+  await s.service.refresh();
+  assert.deepEqual(
+    s.f.writes.map((w) => w.quantity),
+    [7, 5],
+  );
+});
+
+test('a shared reservation conflict logs once and retries all pickups on the next stock pass', async (t) => {
+  const s = await mappedInventory(t, 'manual', { coverage: false });
+  const sibling = s.service.snapshot().listings.find((row) => row.location === 'warehouse-b')!;
+  s.service.mapping({
+    itemId: s.item.id,
+    listingId: sibling.id,
+    listingVersion: sibling.version,
+    confirmPackEvidence: true,
+    packSource: 'manual',
+    packSize: 2,
+    sourceScope: 'company',
+    tyreFloor: false,
+  });
+  await s.enableCoverage();
+  recordMappedSale(s);
+  s.bills.push({
+    externalId: 'voucher',
+    number: 'B1',
+    reference: 'sale-line',
+    narration: '',
+    date: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
+    lines: [{ itemExternalId: 'item', unit: 'pieces', quantity: 5 }],
+  });
+  s.service.automation(s.item.companyId, true);
+  const publish = t.mock.method(s.f.service, 'publishInventory');
+  await s.service.refresh();
+  assert.equal(s.f.writes.length, 0);
+  const warnings = s.service
+    .snapshot()
+    .activity.filter((a) => a.operation === 'inventory-sync-blocked');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /2 listings/);
+  assert.ok(publish.mock.callCount() <= 1);
+  await s.service.refresh();
+  assert.equal(
+    s.service.snapshot().activity.filter((a) => a.operation === 'inventory-sync-blocked').length,
+    1,
+  );
+  // The new order's first proposal still needs verification. Its sibling
+  // can publish a physical zero independently even with that check pending.
+  s.setPhysical(0);
+  publish.mock.resetCalls();
+  await s.service.refresh();
+  assert.equal(publish.mock.callCount(), 2);
+  assert.equal(s.remote.locations[1].quantity, 0);
+  s.bills.length = 0;
+  await s.service.refresh();
+  assert.deepEqual(
+    s.remote.locations.map((loc) => loc.quantity),
+    [0, 0],
+  );
+});
+
 test('unknown order coverage and failed reads keep positive work pending and retry on unchanged Tally stock', async (t) => {
   const s = await mappedInventory(t, 'manual', { coverage: false });
   s.service.automation(s.item.companyId, true);

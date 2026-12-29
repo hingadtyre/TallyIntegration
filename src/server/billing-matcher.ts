@@ -10,6 +10,7 @@ import {
   hasUnverifiedCourierReturn,
   isBillEligible,
   isActiveReplacement,
+  isPendingReturn,
   isVerifiedCancellation,
   isVerifiedReturn,
   isVerifiedSale,
@@ -256,6 +257,7 @@ interface VoucherOrder {
   item?: StockItem;
   mapping?: Listing;
   inspectMatchingBill: boolean;
+  pendingBillId?: string;
 }
 
 interface KnownVoucherOrder {
@@ -334,16 +336,18 @@ function inspectVoucher(
   const targetIdentities = knownOrders.filter(
     (entry) => entry.accountId === scope.accountId && entry.order.orderItemId === order.orderItemId,
   );
+  const checkingReturn = target.pendingBillId === bill.externalId;
   if (
     !validSplitQuantities(parent) ||
-    !isWholeOrderBillEligible(order) ||
+    (!isWholeOrderBillEligible(order) && !checkingReturn) ||
     targetIdentities.some(({ order: other }) => {
       if (!sameOrderIdentity(parent, other) || other.stockIdentityConflict) return true;
       const sibling =
         part && other.shipments?.find((candidate) => candidate.shipmentId === part.shipmentId);
       if (part && !sibling) return true;
       const observed = sibling ? shipmentOrder(other, sibling) : other;
-      if (conflictingBillStatus(order, observed)) return true;
+      if (checkingReturn ? !isPendingReturn(observed) : conflictingBillStatus(order, observed))
+        return true;
       return (
         !part &&
         parent.shipments?.some((current) => {
@@ -712,8 +716,18 @@ export function matchBills(
       rule.field !== 'manual' &&
       rule.reference === 'orderId' &&
       !!(order.outstandingFrom || recorded?.outstandingFrom);
+    // An open return may revalidate only its own earlier deduction. It
+    // cannot acquire a new automatic or seller-selected bill.
+    const pendingBillId =
+      isPendingReturn(order) && (!recorded || isPendingReturn(recorded))
+        ? evidence.previouslyMatchedBills?.get(order.orderItemId)
+        : undefined;
     const inspectMatchingBill =
-      missingReturn || terminal || isActiveReplacement(order) || earlierOrderReference;
+      !!pendingBillId ||
+      missingReturn ||
+      terminal ||
+      isActiveReplacement(order) ||
+      earlierOrderReference;
     if (
       lookup?.orderItemId === order.orderItemId ||
       order.shipments?.length ||
@@ -721,14 +735,14 @@ export function matchBills(
       inspectMatchingBill ||
       (prior?.companyId === scope.companyId && isInspectedBillLink(prior))
     ) {
-      voucherOrders.push({ order, row, item, mapping, inspectMatchingBill });
+      voucherOrders.push({ order, row, item, mapping, inspectMatchingBill, pendingBillId });
     }
     if (!item) continue;
     if (order.shipments?.length) row.baseUnits = mappedUnits(order, mapping);
     if (
-      !isWholeOrderBillEligible(order) ||
+      (!pendingBillId && !isWholeOrderBillEligible(order)) ||
       (recorded &&
-        (!isWholeOrderBillEligible(recorded) ||
+        ((!pendingBillId && !isWholeOrderBillEligible(recorded)) ||
           (isVerifiedSale(order) && !isVerifiedSale(recorded)) ||
           !sameOrderIdentity(order, recorded)))
     ) {
@@ -774,7 +788,7 @@ export function matchBills(
     const units = mappedUnits(order, mapping);
     if (units === null) continue;
     row.baseUnits = units;
-    row.canFindBill = !prior;
+    row.canFindBill = !prior && !pendingBillId;
     const issue = evidence.uncheckedVoucherOrders?.get(order.orderItemId);
     if (issue) {
       row.status = 'review';
@@ -800,6 +814,7 @@ export function matchBills(
     let disputedExactReference = false;
     for (const bill of billsByStock.get(signature) ?? []) {
       if (bill.date < saleDay(order.orderDate)) continue;
+      if (pendingBillId && pendingBillId !== bill.externalId) continue;
       const lineId = billItemKey(bill.externalId, item.externalId);
       const owner = used.get(lineId);
       if (

@@ -354,7 +354,7 @@ export function InventoryScreen({
   const tallyOnly = sellerSelection === noMarketplace;
   const blockedOrders = new Map<
     string,
-    { accountId: string; orderId: string; listings: Set<string> }
+    { accountId: string; orderId: string; reason: string; listings: Set<string> }
   >();
   for (const listing of companyListings) {
     for (const blocker of reservations?.blockers?.[listing.itemId!] ?? []) {
@@ -463,13 +463,14 @@ export function InventoryScreen({
       </nav>
     );
   }
+  const savedDrafts = companyListings.filter((listing) => reviewDraftIds.has(listing.id));
+  for (const { id } of savedDrafts) {
+    const draft = proposals.get(id);
+    if (draft?.stale || draft?.reviewProblem) blockedIds.add(id);
+  }
+  const blockedDrafts = savedDrafts.filter(({ id }) => blockedIds.has(id)).length;
   const reviewIds = scope.filter((id) => reviewDraftIds.has(id) && !blockedIds.has(id));
   const scopedProposalCount = shop ? shopDrafts.length : reviewIds.length;
-  const savedDrafts = companyListings.filter((listing) => reviewDraftIds.has(listing.id));
-  const blockedDrafts = savedDrafts.filter(({ id }) => {
-    const draft = proposals.get(id);
-    return blockedIds.has(id) || draft?.stale || draft?.reviewProblem;
-  }).length;
   const brandOptions = [
     ...new Set(companyItems.map((item) => item.brand).filter((value) => value.trim().length > 0)),
   ].sort();
@@ -843,15 +844,16 @@ export function InventoryScreen({
       {Array.from(blockedOrders, ([key, order]) => (
         <div className="message warning" key={key}>
           <span>
-            Order {order.orderId} needs review · {order.listings.size}{' '}
-            {order.listings.size === 1 ? 'listing' : 'listings'} affected
+            {sellerAccounts.get(order.accountId)?.name ?? 'Flipkart'} · Order {order.orderId} ·{' '}
+            {order.listings.size} {order.listings.size === 1 ? 'listing' : 'listings'} affected.{' '}
+            {order.reason}
           </span>
           {onOpenOrder && (
             <button
               className="text-button"
               onClick={() => onOpenOrder(order.accountId, order.orderId)}
             >
-              Review in Order matching
+              View order details
             </button>
           )}
         </div>
@@ -981,7 +983,7 @@ export function InventoryScreen({
         )}
         <div className="panel-heading">
           <div className="panel-title">
-            <h2>Stock & listings</h2>
+            <h2>{tallyOnly ? 'Tally stock' : 'Stock & listings'}</h2>
             <span className="count-badge">
               {groups.length.toLocaleString()} {groups.length === 1 ? 'item' : 'items'}
             </span>
@@ -1001,7 +1003,7 @@ export function InventoryScreen({
           <label className="search-input">
             <Icon name="search" />
             <input
-              aria-label="Search stock items and listings"
+              aria-label={tallyOnly ? 'Search Tally items' : 'Search stock items and listings'}
               placeholder={
                 tallyOnly
                   ? 'Search Tally items…'
@@ -1073,6 +1075,7 @@ export function InventoryScreen({
             </button>
           )}
           <InventoryTableControls
+            tallyOnly={tallyOnly}
             table={table}
             editingKeepBack={dirtyListings.some((id) => id.startsWith('keep-back:'))}
           />
@@ -1238,35 +1241,44 @@ export function InventoryScreen({
               ref={tableRef}
               id="inventory-stock-items"
               className="inventory-table"
-              data-hidden={table.hidden.join(' ')}
+              data-hidden={[...table.hidden, ...(tallyOnly ? ['actions'] : [])].join(' ')}
             >
               <thead>
                 <tr>
                   <td colSpan={7} className="stock-heading">
                     <div className="stock-group">
-                      <input
-                        type="checkbox"
-                        aria-label="Select all filtered listings"
-                        checked={
-                          visibleIds.length > 0 && visibleIds.every((id) => selected.includes(id))
-                        }
-                        disabled={!visibleIds.length}
-                        onChange={toggleAll}
-                      />
-                      <span className="mobile-select-label">Select all filtered listings</span>
-                      <StockHeadings table={table} />
+                      {tallyOnly ? (
+                        <span />
+                      ) : (
+                        <>
+                          <input
+                            type="checkbox"
+                            aria-label="Select all filtered listings"
+                            checked={
+                              visibleIds.length > 0 &&
+                              visibleIds.every((id) => selected.includes(id))
+                            }
+                            disabled={!visibleIds.length}
+                            onChange={toggleAll}
+                          />
+                          <span className="mobile-select-label">Select all filtered listings</span>
+                        </>
+                      )}
+                      <StockHeadings table={table} tallyOnly={tallyOnly} />
                     </div>
                   </td>
                 </tr>
-                <tr className="sr-only">
-                  <th>Select</th>
-                  <th>Stock item / listing</th>
-                  <th>Set of</th>
-                  <th className="number-column">Observed stock</th>
-                  <th>Proposed stock</th>
-                  <th>Policy & automation</th>
-                  <th className="actions-heading">Actions</th>
-                </tr>
+                {!tallyOnly && (
+                  <tr className="sr-only">
+                    <th>Select</th>
+                    <th>Stock item / listing</th>
+                    <th>Set of</th>
+                    <th className="number-column">Observed stock</th>
+                    <th>Proposed stock</th>
+                    <th>Policy & automation</th>
+                    <th className="actions-heading">Actions</th>
+                  </tr>
+                )}
               </thead>
               <tbody>
                 {Array.from(mountedGroups.values(), ({ item, listings, shop: matches }) => (

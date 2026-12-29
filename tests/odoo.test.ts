@@ -431,7 +431,9 @@ for (const quantity of [true, false]) {
       const draft = async (kind: string) =>
         (await h.shop.command('draft', { ...h.base, kind, ids: ['115'] })).rows[0].link!.draft!;
       const publish = (id: string) => h.shop.command('publish', { ...h.base, tokens: [id] });
+      assert.equal(await draft('calculate'), undefined);
       const zero = await draft('zero');
+      assert.equal((await draft('calculate')).id, zero.id);
       assert.equal(zero.quantity, 0);
       assert.equal(h.p.published, true);
       const result = await publish(zero.id);

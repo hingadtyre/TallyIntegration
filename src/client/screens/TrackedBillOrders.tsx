@@ -550,6 +550,21 @@ export function TrackedBillOrders({
   );
 }
 
+function waitingForFlipkart(order: TrackedBillOrder) {
+  return (
+    order.status === 'review' &&
+    !order.canReviewConflict &&
+    !order.returnReceipt &&
+    !order.mapping &&
+    !order.canFindBill &&
+    !order.manualBillId &&
+    !order.unverifiedShipmentLinks?.length &&
+    (order.marketplaceHold ||
+      order.marketplaceStatus === 'RETURN_REQUESTED' ||
+      (order.replacement && order.marketplaceStatus === 'CANCELLED'))
+  );
+}
+
 function trackedBillingLabel(
   order: TrackedBillOrder,
   match: BilledOrderItem | undefined,
@@ -566,6 +581,7 @@ function trackedBillingLabel(
     return 'Partially billed';
   if (waiting && !order.canReviewConflict && order.status !== 'unmapped')
     return 'Waiting for bill check';
+  if (waitingForFlipkart(order)) return 'Waiting for Flipkart';
   return statusLabel[order.status];
 }
 
@@ -638,9 +654,10 @@ function TrackedOrderRow({
             <small>{match.method === 'seller-confirmed' ? 'Seller-confirmed' : 'Automatic'}</small>
           </>
         )}
-        {!match && !order.previouslyMatched && order.reason !== billingIssue && (
-          <small>{order.reason}</small>
-        )}
+        {!match &&
+          !order.previouslyMatched &&
+          order.reason !== billingIssue &&
+          !(waitingForFlipkart(order) && order.reserved) && <small>{order.reason}</small>}
         {order.previousBills?.map((bill, index) => (
           <Fragment key={index}>
             <small>
@@ -674,6 +691,13 @@ function TrackedOrderRow({
           )}
       </td>
       <td data-label="Action">
+        {!match &&
+          !waiting &&
+          !order.previouslyMatched &&
+          !order.verifiedCancellation &&
+          waitingForFlipkart(order) && (
+            <small>Stockbridge checks again automatically. No action needed here.</small>
+          )}
         {order.canReviewConflict && (
           <ReviewOrderConflict
             companyId={scope.companyId}

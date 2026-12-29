@@ -342,6 +342,9 @@ test('Inventory remembers No marketplace even with a single seller', async (t) =
   fireEvent.click(screen.getByRole('option', { name: 'No marketplace' }));
   assert.equal(picker().value, 'No marketplace');
   assert.ok(screen.getByText('No seller selected'));
+  assert.equal(screen.queryByLabelText('Select all filtered listings'), null);
+  assert.equal(screen.queryByText('No mapped listing'), null);
+  assert.ok(screen.getByLabelText('Search Tally items'));
   assert.equal(screen.queryByText('All Flipkart sellers'), null);
   assert.equal(screen.queryByRole('button', { name: 'Map listing' }), null);
   assert.equal(screen.queryByRole('button', { name: 'Turn off automatic updates' }), null);
@@ -3014,7 +3017,8 @@ test('a background stock change removes a stale draft from the ready count', asy
   await act(async () => t.mock.timers.tick(15_000));
   await screen.findByText('0 drafts ready · 1 listing needs attention');
   assert.ok(screen.getByText(/The saved draft is out of date/));
-  assert.ok(screen.getByRole('button', { name: /Show saved proposals, 1\. 1 blocked/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Show saved proposals, 1\. 1 blocked/ }));
+  // Switching scope removes the transient Calculate result, not the saved block.
   assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: /Review changes/ }).disabled);
 });
 

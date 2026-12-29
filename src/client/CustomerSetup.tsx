@@ -214,18 +214,21 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           In Inventory, choose No marketplace under Seller account to see Tally stock without seller
           listings. This keeps existing mappings, reservations and automatic updates in effect. A
           held Flipkart order with a known quantity and mapping reserves those units while the
-          remaining stock can sync.
+          remaining stock can sync. Each replacement reserves its own outstanding quantity. View
+          order details opens the affected order. Waiting for Flipkart means Stockbridge checks
+          again automatically.
         </p>
         <p>
           Choose Saved proposals at the top of Inventory to see blocked drafts and drafts awaiting
-          review. Choose Tally stock items to see all items. You can search with words from the item
-          name, listing title or SKU in any order. The brand filter appears when the company has
-          saved brands. The pack size filter appears when a mapped listing for this seller has a Set
-          of. Use Collapse all to hide the mapped listings in your filtered view, or Expand all to
-          show them again. Your browser remembers that choice across companies and sellers. The
-          arrow beside one item changes only the current view. Inventory groups up to 50 stock items
-          on a page. Select all filtered listings includes every matching page. Show unsaved edits
-          returns you to a pending edit.
+          review. Review changes counts only ready drafts. Calculate skips Odoo listings that are
+          already in sync. Choose Tally stock items to see all items. You can search with words from
+          the item name, listing title or SKU in any order. The brand filter appears when the
+          company has saved brands. The pack size filter appears when a mapped listing for this
+          seller has a Set of. Use Collapse all to hide the mapped listings in your filtered view,
+          or Expand all to show them again. Your browser remembers that choice across companies and
+          sellers. The arrow beside one item changes only the current view. Inventory groups up to
+          50 stock items on a page. Select all filtered listings includes every matching page. Show
+          unsaved edits returns you to a pending edit.
         </p>
         <p>
           Inventory starts in Stock item order from A to Z. Choose Tally stock or Available for the

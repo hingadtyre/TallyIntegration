@@ -134,11 +134,13 @@ export function ItemRows({
               <div className="item-name">{item.name}</div>
               <div className="item-meta">
                 {item.brand && <span>{item.brand}</span>}
-                <span>
-                  {matchingListings
-                    ? `${matchingListings} matching listing${matchingListings === 1 ? '' : 's'}`
-                    : 'No mapped listing'}
-                </span>
+                {(shop || onMap) && (
+                  <span>
+                    {matchingListings
+                      ? `${matchingListings} matching listing${matchingListings === 1 ? '' : 's'}`
+                      : 'No mapped listing'}
+                  </span>
+                )}
               </div>
             </div>
             <div className="group-stock">

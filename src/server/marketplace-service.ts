@@ -54,6 +54,7 @@ import {
 import { desiredStock, needsStockEvidence } from './proposals.js';
 import {
   BillingClaimsChanged,
+  BlockedReservations,
   StockAvailabilityService,
   StockCheckChanged,
   type StockEvidencePurpose,
@@ -175,6 +176,7 @@ function resetCredentialChecks(
 /** Automatic refreshes can outlast the background confirmation of an accepted write. */
 export type InventoryPublication = InventoryPublishRow & {
   pendingChangeId?: string;
+  blockedReservation?: boolean;
   /** The sale receipt or full-sync target actually checked with saved inputs. */
   confirmedRetry?: string | number;
 };
@@ -1591,6 +1593,9 @@ export class MarketplaceService {
       return {
         ...identity,
         status: 'blocked',
+        ...(error instanceof BlockedReservations &&
+          !intent.trial &&
+          !intent.draft && { blockedReservation: true }),
         message:
           error instanceof InputError || error instanceof FlipkartListingError
             ? error.message

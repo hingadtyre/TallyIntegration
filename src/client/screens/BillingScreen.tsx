@@ -45,6 +45,8 @@ export function BillingScreen({
   onConnect,
   onUnsavedChange,
   onOpenInventory,
+  initialShopHost,
+  onShopChange,
   onSwitchShop,
   onMapProduct,
 }: Scope &
@@ -52,11 +54,13 @@ export function BillingScreen({
     onAccountChange: (id: string) => boolean | void;
     onConnect: () => void;
     onMapProduct?: (host: string, productId: number) => void;
+    initialShopHost?: string;
+    onShopChange?: (host: string) => void;
     onSwitchShop?: () => boolean;
   }) {
   const accounts = inventory.accounts;
   const pickerId = useId();
-  const [shopHost, selectShop] = useState('');
+  const [shopHost, selectShop] = useState(initialShopHost ?? '');
   const shops = (inventory.shops ?? []).filter((shop) => shop.companyId === companyId);
   const shop =
     shops.find((item) => item.host === shopHost) ??
@@ -84,6 +88,7 @@ export function BillingScreen({
               const allowed = next || id === accountId ? onSwitchShop?.() : onAccountChange(id);
               if (allowed === false) return;
               selectShop(next?.host ?? '');
+              onShopChange?.(next?.host ?? '');
             }}
           />
         ) : (

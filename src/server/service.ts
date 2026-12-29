@@ -75,6 +75,8 @@ interface StockPass {
   reservationIssues: string[];
   blockedItems: Map<string, string>;
   updates: Map<string, InventoryPublication>;
+  refusedVersions: Map<string, string>;
+  warnings: Map<string, { companyId: string; name: string; reason: string; listings: Listing[] }>;
 }
 
 interface ReservationScan {
@@ -1714,6 +1716,8 @@ export class InventoryService {
       reservationIssues: [],
       blockedItems: new Map(),
       updates: new Map(),
+      refusedVersions: new Map(),
+      warnings: new Map(),
     };
     if (!this.marketplaces) return pass;
     this.publishingBatches.add(batch);
@@ -1737,6 +1741,7 @@ export class InventoryService {
       for (const [key, owner] of this.plannedUpdates)
         if (owner === pass) this.plannedUpdates.delete(key);
       if (Date.now() - started >= 10_000) report('ended');
+      this.recordSyncWarnings(pass);
     }
   }
 
@@ -1859,10 +1864,12 @@ export class InventoryService {
       work.push({ listing, item, zero, retry, intent, key, failedPoll });
     }
     work.sort((a, b) => Number(b.zero) - Number(a.zero) || Number(a.retry) - Number(b.retry));
+    const { refusedVersions, warnings } = pass;
     for (const { listing, item, zero, intent, key, failedPoll } of work) {
       if (failedPoll && this.plannedUpdates.get(key) !== pass) continue;
       const started = Date.now();
-      const block = !zero && pass.blockedItems.get(item.id);
+      const versionKey = JSON.stringify([item.companyId, item.id, intent.itemVersion]);
+      const block = !zero && (pass.blockedItems.get(item.id) ?? refusedVersions.get(versionKey));
       let result: InventoryPublication;
       if (block) {
         // Share only this pass's refusal. Leave every pending marker for the next check.
@@ -1876,6 +1883,8 @@ export class InventoryService {
           this.automaticUpdates.set(key, pending);
         }
         result = await pending;
+        // Only a shared reservation failure can skip another positive job.
+        if (!zero && result.blockedReservation) refusedVersions.set(versionKey, result.message);
       }
       if (this.plannedUpdates.get(key) === pass) this.plannedUpdates.delete(key);
       attempted.set(listing.id, result);
@@ -1889,16 +1898,40 @@ export class InventoryService {
       }
       if (this.marketplaces.blockedSyncReasons.get(listing.id) === result.message) continue;
       this.marketplaces.blockedSyncReasons.set(listing.id, result.message);
-      const message = `${listing.sku}: automatic stock update waiting. ${result.message}`;
-      this.store.update((current) => {
+      const warningKey = JSON.stringify([versionKey, result.message]);
+      const warning = warnings.get(warningKey) ?? {
+        companyId: item.companyId,
+        name: item.name,
+        reason: result.message,
+        listings: [],
+      };
+      warning.listings.push(listing);
+      warnings.set(warningKey, warning);
+    }
+  }
+
+  private recordSyncWarnings({ warnings }: StockPass) {
+    if (!warnings.size) return;
+    const events = Array.from(warnings.values(), ({ companyId, name, reason, listings }) => {
+      const single = listings.length === 1;
+      const label = single ? listings[0].sku : name + ' · ' + listings.length + ' listings';
+      const message =
+        label +
+        ': automatic stock update waiting. ' +
+        reason +
+        (single
+          ? ''
+          : ' Affected SKUs: ' + [...new Set(listings.map((row) => row.sku))].join(', '));
+      return { companyId, message, ...(single && { listingId: listings[0].id }) };
+    });
+    this.store.update((current) => {
+      for (const { message, ...context } of events)
         recordActivity(current, 'inventory-sync-blocked', message, {
-          companyId: item.companyId,
-          listingId: listing.id,
+          ...context,
           level: 'warning',
         });
-      });
-      this.diagnostics.write('inventory-sync', message, 'warning');
-    }
+    });
+    for (const { message } of events) this.diagnostics.write('inventory-sync', message, 'warning');
   }
 
   private wakeForOrders() {

@@ -67,6 +67,24 @@ export function isVerifiedCancellation(order: StockCoverageOrder): boolean {
   );
 }
 
+// A request is not proof of receipt. Only a previous sale deduction can
+// settle this line while Flipkart is processing the return.
+export function isPendingReturn(order: StockCoverageOrder): boolean {
+  return !!(
+    !order.shipments &&
+    order.stockShipmentId &&
+    order.marketplaceStatus === 'RETURN_REQUESTED' &&
+    order.stockReturnObserved &&
+    order.stockDispatchObserved &&
+    !isVerifiedReturn(order) &&
+    !order.stockCancelledReturn &&
+    !order.stockReturnConflict &&
+    !order.stockIdentityConflict &&
+    !order.marketplaceHold &&
+    order.stockDisposition === 'uncertain'
+  );
+}
+
 export function isVerifiedReturn(order: StockCoverageOrder): boolean {
   return !!(
     order.stockReturnVerified &&

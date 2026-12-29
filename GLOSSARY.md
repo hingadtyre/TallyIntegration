@@ -220,7 +220,7 @@ Evidence that a Flipkart order item was billed through the selected Tally compan
 An **order-to-bill match** verified on an earlier check and awaiting confirmation from Tally. The bill number, date and matching method identify what was verified then.
 
 **Unbilled stock reservation**:
-The units of a **Tally stock item** committed to a verified order while its stock deduction is outstanding. Releasing the reservation removes that commitment from shared availability and leaves the recorded Tally balance untouched.
+The units of a **Tally stock item** committed to a verified order while its stock deduction is outstanding. Each replacement has its own outstanding quantity, even when it shares the original order ID. Releasing the reservation removes that commitment from shared availability and leaves the recorded Tally balance untouched.
 
 **Order conflict**:
 Conflicting observations about the same seller’s order item, such as different listing identities, shipment quantities or dispatch histories. Its stock impact depends on which Tally stock items can supply the listings and pickups involved.

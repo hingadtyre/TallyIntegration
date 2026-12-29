@@ -204,6 +204,17 @@ function setup(t: TestContext, sellerPacks = [1], flipkart?: FlipkartBillingClie
     preview: () => service.forItem(companyId, itemId, undefined, 'preview'),
     checkForResume: () => service.forItem(companyId, itemId, undefined, 'resume'),
     review: () => service.reviewOrders(companyId, 'seller-0'),
+    trackedHistory: () =>
+      new BillLookupService(
+        f.store,
+        service,
+        new BillingService(f.store),
+        new TrackedBillingService(f.store, sources, access, service),
+      ).command(
+        '/api/billing/tracked-bills',
+        { companyId },
+        scope.accountId,
+      ) as Promise<TrackedBillHistory>,
     track: () => new TrackedBillingService(f.store, sources, access, service).check(scope),
     returnRow: async () =>
       (await service.readBillEvidence(companyId, 'seller-0', 'line')).orders[0].result,
@@ -356,6 +367,66 @@ function billedDelivery(t: TestContext) {
   return { s, sale, seller, voucher, disputed };
 }
 
+for (const billed of [true, false]) {
+  test(
+    'return, cancelled replacement and held replacement reserve only outstanding packs, billed=' +
+      billed,
+    async (t) => {
+      const { s, sale, seller, disputed } = billedDelivery(t);
+      s.setStock(11);
+      if (!billed) s.bills.clear();
+      assert.equal((await s.available()).reservedUnits, billed ? 0 : 1);
+      const held: FlipkartBillingOrder = {
+        ...sale,
+        orderItemId: 'held',
+        stockShipmentId: 'next',
+        invoiceNumber: null,
+        postDispatchWithoutCourierReturn: undefined,
+        stockReplacement: true,
+        marketplaceStatus: 'APPROVED',
+        marketplaceHold: true,
+      };
+      delete held.stockDispatchObserved;
+      const cancelled: FlipkartBillingOrder = {
+        ...held,
+        orderItemId: 'cancelled',
+        stockShipmentId: 'first',
+        stockDisposition: 'cancelled',
+        marketplaceStatus: 'CANCELLED',
+        marketplaceHold: false,
+        stockReplacementCancelled: true,
+        eligibilityUnverified: undefined,
+      };
+      s.orders.set(seller, [disputed, cancelled, held]);
+      await s.track();
+      const blocks = new Map<string, string>();
+      await s.scan(blocks);
+      assert.deepEqual([...blocks], []);
+      assert.equal((await s.available()).available, billed ? 10 : 9);
+      s.restoreService();
+      assert.equal((await s.available()).reservedUnits, billed ? 1 : 2);
+      const tracked = await s.trackedHistory();
+      assert.equal(tracked.orders.find((o) => o.orderItemId === 'held')?.reserved?.quantity, 1);
+      assert.equal(tracked.orders.find((o) => o.orderItemId === 'held')?.canFindBill, false);
+      s.source.unavailableLedger = seller;
+      assert.equal((await s.available()).reservedUnits, billed ? 1 : 2);
+      s.source.unavailableLedger = '';
+      const uncertain: FlipkartBillingOrder = {
+        ...cancelled,
+        orderItemId: 'unverified',
+        stockShipmentId: 'other',
+        stockDisposition: 'uncertain',
+        stockReconciliationRequired: true,
+        eligibilityUnverified: true,
+        stockReplacementCancelled: undefined,
+        invoiceLookup: 'failed',
+      };
+      s.orders.set(seller, [disputed, cancelled, held, uncertain]);
+      assert.equal((await s.available()).reservedUnits, billed ? 2 : 3);
+    },
+  );
+}
+
 test('a cancelled return requires the exact delivered sale and its original current deduction', async (t) => {
   const { s, sale, seller, voucher, disputed } = billedDelivery(t);
   assert.equal((await s.available()).reservedUnits, 0);
@@ -363,10 +434,11 @@ test('a cancelled return requires the exact delivered sale and its original curr
   await s.track();
   const blocks = new Map<string, string>();
   await s.scan(blocks);
-  assert.match(blocks.get(s.itemId)!, /unresolved sale/);
-  const attempt = s.f.store.readInventoryReservations()[s.companyId];
-  assert.equal(attempt.blockers?.[s.itemId][0].orderId, sale.orderId);
-  assert.equal(attempt.summary?.mappedIssues, 1);
+  assert.equal(blocks.size, 0);
+  assert.equal((await s.available()).reservedUnits, 0);
+  s.bills.clear();
+  await assert.rejects(s.available(), /unresolved sale/);
+  s.bills.set(seller, [voucher]);
   s.restoreService();
   const delivery = { ...sale, statusVerifiedAt: new Date().toISOString() };
   s.orders.set(seller, [delivery]);
@@ -397,7 +469,7 @@ for (const conflict of [false, true]) {
     assert.equal((await s.available()).reservedUnits, 0);
     if (!conflict) {
       s.orders.set(seller, [disputed]);
-      await assert.rejects(s.available(), /unresolved sale/);
+      assert.equal((await s.available()).reservedUnits, 0);
       s.orders.set(seller, [
         { ...sale, stockCancelledReturn: true, statusVerifiedAt: new Date().toISOString() },
       ]);

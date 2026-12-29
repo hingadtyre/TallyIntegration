@@ -38,6 +38,51 @@ function showOrders() {
   );
 }
 
+test('a held replacement explains the automatic check without asking the seller to review it', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    response({
+      page: 1,
+      pageSize: 50,
+      total: 1,
+      hasSnapshot: true,
+      billed: [],
+      orders: [
+        {
+          orderId: 'OD-1',
+          orderItemId: 'held',
+          orderDate: from,
+          sku: 'TYRE',
+          status: 'review',
+          reason: 'Order on hold.',
+          canFindBill: false,
+          replacement: true,
+          marketplaceHold: true,
+          marketplaceStatus: 'APPROVED',
+          reserved: { quantity: 2, unit: 'tyres' },
+        },
+      ],
+      check: {
+        id: 'latest',
+        from,
+        to: from,
+        complete: true,
+        groups: [{ group: 'standard', count: 1 }],
+      },
+    }),
+  );
+  render(
+    <BillingResults
+      busy={false}
+      tracking={{ ...scope, revision: 0, onFind: assert.fail, onRelease: assert.fail }}
+    />,
+  );
+  await screen.findByText('Waiting for Flipkart');
+  assert.ok(screen.getByText('2 tyres reserved'));
+  assert.ok(screen.getByText(/checks again automatically/));
+  assert.equal(screen.queryByText('Needs review'), null);
+  assert.equal(screen.queryByRole('button', { name: 'Find Tally bill' }), null);
+});
+
 test('partial counts distinguish retained identities, verified statuses, reserved units and the last complete check', async (t) => {
   const verifiedAt = '2026-11-26T02:00:00Z';
   const order = {

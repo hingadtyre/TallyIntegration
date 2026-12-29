@@ -167,6 +167,9 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   const mapping = within(await screen.findByRole('dialog', { name: 'Map an existing listing' }));
   assert.ok(mapping.getByText(/TEST-CODE/));
   fireEvent.click(mapping.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Order matching' }));
+  await screen.findByRole('cell', { name: 'Mapping required' });
+  fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
   const search = await screen.findByLabelText<HTMLInputElement>('Search stock items and listings');

@@ -152,7 +152,9 @@ Choose **No marketplace** under **Seller account** in **Inventory** to see Tally
 
 An approved Flipkart order on hold reserves its full mapped quantity while the remaining stock continues syncing. A conflicting item, quantity or prior bill can still require review. For shared stock, a temporary conflict between reservation checks can leave the displayed Odoo quantity unchanged until the next scheduled check. A verified zero takes effect immediately.
 
-The four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check.
+With a marketplace selected, the four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check.
+
+**Review changes** counts only drafts ready for review in your selection or filtered view. Blocked drafts remain in **Saved proposals**. Open a listing to inspect or discard its draft. **Calculate** skips Odoo listings that are already in sync. A pending **Set to zero** or **Resume** action still needs your decision.
 
 Mapped listings start expanded beneath their Tally stock items on your first visit. Choose **Collapse all** to hide matching listings across all filtered pages or **Expand all** to show them again. Your browser remembers the last of these two choices for all items when you reload or switch companies or sellers. The arrow beside one item changes only the current view. Stockbridge keeps your listing selections and unsaved edits when you collapse rows.
 
@@ -330,13 +332,15 @@ If the bill is missing, check the number, company and ledger. If its stock detai
 
 Choose **Open returns** in **Order matching** for this seller's open customer and courier returns. The 90-day window uses the date the return started in India. A tyre sold in October and sent back in December can appear even when bill tracking began in December. Choose **Refresh returns** for a fresh check. If either return type fails, retry before relying on the count. Viewing a return leaves all stock and bills unchanged.
 
+From Inventory, **View order details** opens the seller and order in **Order matching**. Use **Needs action** to find orders you can map, match or resolve. **Waiting for Flipkart** means there is no action to take in Stockbridge. The scheduled check follows the order. Only confirm receipt when the goods have arrived and are sellable.
+
 A replacement has its own order item ID. An order placed before tracking started can still appear when a shipment is on hold, awaiting dispatch or in transit. For example, if the sale was on 4 December and tracking began on 5 December, a new replacement awaiting dispatch on 25 December can reserve its own tyres. Check Tally for bills before 5 December. The comparison still starts on 5 December. When two items share an order ID, a bill for the original sale could match the wrong shipment. For an earlier order, use **Find Tally bill** to confirm the bill for this item if your rule uses only the order ID.
 
 **Current availability unverified** means a reservation check failed. The earlier balance is for reference. With a verified starting balance, Stockbridge can keep syncing during a Tally outage and reserve new orders against saved stock. Without a usable starting balance, the affected listing waits for a successful check.
 
 ### Set the starting stock for automatic updates
 
-Stockbridge can reserve a covered sale as soon as Flipkart verifies it, including while it awaits dispatch. An **Upcoming** label in Seller Hub alone is insufficient. Held orders, replacements and conflicting order details require review.
+Stockbridge can reserve a covered sale as soon as Flipkart verifies it, including while it awaits dispatch. An **Upcoming** label in Seller Hub alone is insufficient. For held orders and replacements with a verified mapping and quantity, Stockbridge reserves the outstanding units and continues syncing the rest. A disputed mapping, pack size or bill can still prevent an update.
 
 1. In **Order matching**, confirm the billing setup for each participating seller account. You can map a few listings in **Inventory** now and map others from their orders later.
 2. Choose **Set starting stock** and select **Track orders from (India)**. Choose an Indian calendar date within the last 30 days. Tracking starts at midnight on that day and continues even with company sync off. Every earlier sale from a participating seller account must already be recorded in Tally. If your oldest unbilled sale is from Monday, choose Monday or earlier.

@@ -42,6 +42,7 @@ function isNarrowViewport() {
 export function App() {
   const workspace = useWorkspace();
   const { state, busy, error, notice } = workspace;
+  const [billingShop, setBillingShop] = useState('');
   const [trackedViews] = useState<TrackedOrderViews>(() => new Map());
   const savedView = window.history.state?.stockbridgeView;
   const [selectedScreen, setScreen] = useState<Screen | null>(() =>
@@ -133,18 +134,21 @@ export function App() {
     setMarketplaceTarget(null);
     inventorySearch.current = '';
     setSelectedCompanyId(id);
+    setBillingShop('');
     workspace.clearActionFeedback();
   }
   function changeAccount(id: string) {
     if (id === accountId || !canSwitch(true)) return false;
     setMarketplaceTarget(null);
     setSelectedAccountId(id);
+    setBillingShop('');
     workspace.clearActionFeedback();
     return true;
   }
   function chooseSeller(id: string) {
     if (id === inventory.selection || !canSwitch(true)) return false;
     inventory.choose(id);
+    setBillingShop('');
     if (state?.accounts.some((a) => a.id === id)) setSelectedAccountId(id);
     setMarketplaceTarget(null);
     workspace.clearActionFeedback();
@@ -356,6 +360,7 @@ export function App() {
                   scrollTop: 0,
                 });
                 setSelectedAccountId(seller);
+                setBillingShop('');
                 selectScreen('billing');
               }}
               initialListing={
@@ -484,8 +489,11 @@ export function App() {
           {screen === 'billing' && (
             <BillingScreen
               trackedViews={trackedViews}
+              initialShopHost={billingShop}
+              onShopChange={setBillingShop}
               onMapProduct={(host, productId) => {
                 if (!canSwitch(true)) return;
+                setBillingShop(host);
                 const shop = shopId(host);
                 inventory.choose(shop, companyId);
                 setMarketplaceTarget({ accountId: shop, companyId, productId });
