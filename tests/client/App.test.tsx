@@ -328,6 +328,29 @@ test('Inventory explains which source times and seller units a fallback calculat
   assert.ok(popup.getByText('Tally stock observed ' + formatDateTime(calculatedAt)));
 });
 
+test('Inventory remembers No marketplace even with a single seller', async (t) => {
+  const state = initialState('demo', 'unused');
+  state.preferenceScope = 'no-marketplace-test';
+  state.accounts = [state.accounts[0]];
+  t.mock.method(globalThis, 'fetch', async () => response(state));
+  const first = render(<App />);
+  const picker = () => screen.getByLabelText<HTMLInputElement>('Seller account');
+  await screen.findByLabelText('Seller account');
+  assert.equal(picker().value, state.accounts[0].name);
+  fireEvent.click(picker());
+  fireEvent.click(screen.getByRole('option', { name: 'No marketplace' }));
+  assert.equal(picker().value, 'No marketplace');
+  assert.ok(screen.getByText('No seller selected'));
+  assert.ok(screen.getByText('Tally stock items'));
+  first.unmount();
+  render(<App />);
+  await screen.findByLabelText('Seller account');
+  assert.equal(picker().value, 'No marketplace');
+  fireEvent.click(picker());
+  fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
+  assert.equal(picker().value, state.accounts[0].name);
+});
+
 test('the seller filter changes listing identities while preserving the shared item reservation breakdown', async (t) => {
   const state = initialState('demo', 'unused');
   const item = state.items[0];

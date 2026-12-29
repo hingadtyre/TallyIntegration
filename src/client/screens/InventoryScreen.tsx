@@ -47,6 +47,7 @@ interface InventoryScreenProps {
   state: Snapshot;
   companyId: string;
   accountId: string;
+  sellerSelection?: string;
   workspace: Workspace;
   onAccountChange: (id: string) => boolean;
   onUnsavedChange: (unsaved: boolean) => void;
@@ -78,6 +79,7 @@ export function InventoryScreen({
   state,
   companyId,
   accountId,
+  sellerSelection = accountId,
   workspace,
   onAccountChange,
   onUnsavedChange,
@@ -561,7 +563,8 @@ export function InventoryScreen({
               state={state}
               companyId={companyId}
               inputId={sellerPickerId}
-              selectedId={accountId}
+              selectedId={sellerSelection}
+              allowNoMarketplace
               onSelect={changeAccount}
               onAdd={onAdd}
               disabled={!!shop?.working}

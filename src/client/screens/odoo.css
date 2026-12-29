@@ -61,7 +61,7 @@
   color: var(--teal-dark);
   font-weight: 600;
 }
-.inventory-accounts .add-account {
+.inventory-accounts .inventory-seller:not(:has(strong)) {
   grid-template-columns: 1.1rem 1fr;
 }
 .od-shop p {

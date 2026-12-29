@@ -6,7 +6,7 @@
 
 Place one searchable **Seller account** dropdown beside **Inventory**. Remove the Flipkart/Odoo toggle and the second picker in **Stock & listings**. Show the marketplace logo and name alongside the seller name or Odoo hostname. Give identically named accounts a stable visible identifier. New marketplaces can add accounts to this list without adding a switch to the header.
 
-List the workspace's eligible Flipkart sellers, including those awaiting their first mapping, and the Odoo shops linked to the selected Tally company. Keep accounts with connection problems visible with their status. When there is no valid remembered choice, select the only available account or ask the user to choose if several are available. Keep Tally stock visible without a seller.
+List the workspace's eligible Flipkart sellers, including those awaiting their first mapping, and the Odoo shops linked to the selected Tally company. Keep accounts with connection problems visible with their status. When there is no valid remembered choice, select the only available account or ask the user to choose if several are available. Place **No marketplace** after the sellers and before **Add account** in Inventory. Remember this choice even with a single seller. Show Tally stock without seller listings and keep the Order matching picker limited to marketplace accounts.
 
 Owners can choose **+ Add account** even when the list is empty. Open the existing **Marketplaces** setup and return to Inventory with the newly connected account selected. Use the current company for Odoo setup started from Inventory. Owners starting in Marketplaces can choose the company. Cancelling restores the previous selection.
 

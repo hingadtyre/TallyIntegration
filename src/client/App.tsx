@@ -143,7 +143,7 @@ export function App() {
     return true;
   }
   function chooseSeller(id: string) {
-    if (id === inventory.id || !canSwitch(true)) return false;
+    if (id === inventory.selection || !canSwitch(true)) return false;
     inventory.choose(id);
     if (state?.accounts.some((a) => a.id === id)) setSelectedAccountId(id);
     setMarketplaceTarget(null);
@@ -357,6 +357,7 @@ export function App() {
               state={state}
               companyId={companyId}
               accountId={inventory.id}
+              sellerSelection={inventory.selection}
               workspace={workspace}
               onAccountChange={chooseSeller}
               onUnsavedChange={setUnsavedInventory}

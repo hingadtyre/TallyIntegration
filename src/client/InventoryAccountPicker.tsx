@@ -5,6 +5,8 @@ import { marketplaceName } from '../shared/marketplaces.js';
 import { MarketplaceLogo, OdooLogo } from './MarketplaceSeller.js';
 import { Icon } from './components.js';
 
+const noMarketplace = 'inventory:no-marketplace';
+
 export function shopId(host: string) {
   return 'odoo:' + host;
 }
@@ -82,27 +84,31 @@ export function useInventoryAccount(state: Snapshot | null, company: string) {
   const accounts = state ? choices(state, company) : [];
   const key = storageKey(state, company);
   const saved = current[key] ?? readPreference(key);
-  const id =
-    accounts.find((a) => a.id === saved)?.id ?? (accounts.length === 1 ? accounts[0].id : '');
+  const selection =
+    saved === noMarketplace
+      ? saved
+      : (accounts.find((a) => a.id === saved)?.id ?? (accounts.length === 1 ? accounts[0].id : ''));
   // Pin the sole seller before another tab or a background refresh adds accounts.
   useEffect(() => {
-    if (id && current[key] !== id) {
-      setCurrent((old) => ({ ...old, [key]: id }));
-      remember(key, id);
+    if (selection && current[key] !== selection) {
+      setCurrent((old) => ({ ...old, [key]: selection }));
+      remember(key, selection);
     }
-  }, [current, id, key]);
+  }, [current, selection, key]);
   function choose(next: string, target = company) {
     const k = storageKey(state, target);
     setCurrent((old) => ({ ...old, [k]: next }));
     remember(k, next);
   }
-  return { id, choose, host: accounts.find((a) => a.id === id)?.host ?? '' };
+  const id = selection === noMarketplace ? '' : selection;
+  return { id, selection, choose, host: accounts.find((a) => a.id === id)?.host ?? '' };
 }
 
 export function InventoryAccountPicker({
   state,
   companyId,
   selectedId,
+  allowNoMarketplace = false,
   inputId,
   onSelect,
   onAdd,
@@ -111,12 +117,22 @@ export function InventoryAccountPicker({
   state: Snapshot;
   companyId: string;
   selectedId: string;
+  allowNoMarketplace?: boolean;
   inputId: string;
   onSelect: (id: string) => void;
   onAdd: () => void;
   disabled: boolean;
 }) {
   const accounts = choices(state, companyId);
+  if (allowNoMarketplace)
+    accounts.push({
+      id: noMarketplace,
+      host: '',
+      name: 'No marketplace',
+      platform: '',
+      icon: <Icon name="database" />,
+      problem: false,
+    });
   const selected = accounts.find((a) => a.id === selectedId);
   if (!state.viewer && !state.hostedReadOnly)
     accounts.push({
@@ -145,7 +161,7 @@ export function InventoryAccountPicker({
           )
         }
         renderOption={(a) => (
-          <span className={a.platform ? 'inventory-seller' : 'inventory-seller add-account'}>
+          <span className={a.id ? 'inventory-seller' : 'inventory-seller add-account'}>
             {a.icon}
             {a.platform && <strong aria-hidden="true">{a.platform}</strong>} <span>{a.name}</span>
             {a.problem && <small>Needs attention</small>}

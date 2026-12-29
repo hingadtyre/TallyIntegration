@@ -207,6 +207,10 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           checks these bills again when Tally reconnects.
         </p>
         <p>
+          In Inventory, choose No marketplace under Seller account to see Tally stock without seller
+          listings. This keeps existing mappings, reservations and automatic updates in effect.
+        </p>
+        <p>
           Choose Saved proposals at the top of Inventory to see blocked drafts and drafts awaiting
           review. Choose Tally stock items to see all items. You can search with words from the item
           name, listing title or SKU in any order. The brand filter appears when the company has

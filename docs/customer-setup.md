@@ -148,6 +148,8 @@ Credentials are protected for the current Windows user outside the database and 
 
 ### How imported listings relate to Inventory
 
+Choose **No marketplace** under **Seller account** in **Inventory** to see Tally stock without seller listings. Your browser remembers this choice for the company. Existing mappings, reservations and automatic updates stay in effect.
+
 The four totals at the top of **Inventory** also select what appears below. Choose **Low physical stock** to check items at or below their threshold, or **Saved proposals** to find drafts that still need review. Choose **Tally stock items** to see all items, including listings whose calculated stock already matches the last Flipkart check.
 
 Mapped listings start expanded beneath their Tally stock items on your first visit. Choose **Collapse all** to hide matching listings across all filtered pages or **Expand all** to show them again. Your browser remembers the last of these two choices for all items when you reload or switch companies or sellers. The arrow beside one item changes only the current view. Stockbridge keeps your listing selections and unsaved edits when you collapse rows.
