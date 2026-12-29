@@ -1098,6 +1098,10 @@ small {
 .pack-fields p {
   margin: 0;
 }
+.pack-fields .mapping-stock {
+  color: var(--muted);
+  font-size: var(--font-caption);
+}
 .pack-fields .checkbox-label {
   align-items: flex-start;
 }
@@ -3815,6 +3819,10 @@ small {
   flex-wrap: wrap;
   gap: 16px;
 }
+.marketplace-account-actions small {
+  flex-basis: 100%;
+  color: var(--muted);
+}
 .account-overview > div {
   min-width: 0;
 }
@@ -3826,6 +3834,9 @@ small {
   display: grid;
   grid-template-columns: 1.4fr 2fr;
   gap: 16px;
+}
+.account-receipts dl > div + div {
+  margin-top: 8px;
 }
 .account-receipts dl,
 .account-receipts dd {

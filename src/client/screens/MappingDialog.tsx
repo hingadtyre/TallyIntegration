@@ -14,6 +14,54 @@ import { MappingListingPicker } from './MappingListingPicker.js';
 
 export type SaveMapping = (mapping: MappingInput) => Promise<ActionResult<Snapshot>>;
 
+export function MappingPackFields({
+  item,
+  busy,
+  children,
+}: {
+  item?: StockItem;
+  busy: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <fieldset className="pack-fields" disabled={busy}>
+      <legend>Set of</legend>
+      {item && (
+        <p className="mapping-stock">
+          Stock observed {formatDateTime(item.observedAt)} · {item.physical ?? '–'} {item.unit} ·{' '}
+          {item.keepBackUnits} kept back
+        </p>
+      )}
+      <p>How many {item?.unit || 'Tally units'} of this item does one sale consume?</p>
+      {children}
+    </fieldset>
+  );
+}
+
+export function MappingConfirmation({
+  checked,
+  disabled,
+  onChange,
+  children,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="checkbox-label mapping-confirmation">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span>I confirm the item and Set of value{children}</span>
+    </label>
+  );
+}
+
 export function PackSizeInput({
   value,
   onChange,
@@ -274,9 +322,7 @@ export function PackForm({
   }
   return (
     <form onSubmit={(event) => void save(event)}>
-      <fieldset className="pack-fields" disabled={busy}>
-        <legend>Set of</legend>
-        <p>How many {item.unit || 'Tally units'} of this item does one sale consume?</p>
+      <MappingPackFields item={item} busy={busy}>
         {!listing.location && !order && (
           <label className="field">
             <span>Pickup location</span>
@@ -479,39 +525,34 @@ export function PackForm({
             )}
           </>
         )}
-        <label className="checkbox-label mapping-confirmation">
-          <input
-            type="checkbox"
-            checked={confirmed}
-            disabled={!valid}
-            onChange={(event) => setConfirmedSize(event.target.checked ? size : null)}
-          />
-          <span>
-            I confirm the item and Set of value
-            {billingOnly ? (
-              <>
-                {' '}
-                for orders at <strong>{order?.location ?? listing.location}</strong> in{' '}
-                <strong>{company}</strong>
-              </>
-            ) : listing.location || pickup ? (
-              <>
-                , and that the full stock of this item in <strong>{company}</strong> supplies{' '}
-                <strong>{listing.location || pickup}</strong>
-              </>
-            ) : (
-              <>
-                {' '}
-                for <strong>{company}</strong>. Stock updates will wait for a pickup location
-              </>
-            )}
-            .
-            {startingStockUse &&
-              ' This stock source and Set of apply to eligible orders from the tracking date.'}
-            {order && !order.billingOnly && ' This Set of applies to the orders being checked.'}
-          </span>
-        </label>
-      </fieldset>
+        <MappingConfirmation
+          checked={confirmed}
+          disabled={!valid}
+          onChange={(checked) => setConfirmedSize(checked ? size : null)}
+        >
+          {billingOnly ? (
+            <>
+              {' '}
+              for orders at <strong>{order?.location ?? listing.location}</strong> in{' '}
+              <strong>{company}</strong>
+            </>
+          ) : listing.location || pickup ? (
+            <>
+              , and that the full stock of this item in <strong>{company}</strong> supplies{' '}
+              <strong>{listing.location || pickup}</strong>
+            </>
+          ) : (
+            <>
+              {' '}
+              for <strong>{company}</strong>. Stock updates will wait for a pickup location
+            </>
+          )}
+          .
+          {startingStockUse &&
+            ' This stock source and Set of apply to eligible orders from the tracking date.'}
+          {order && !order.billingOnly && ' This Set of applies to the orders being checked.'}
+        </MappingConfirmation>
+      </MappingPackFields>
       {error && (
         <p className="message error" role="alert">
           {error}

@@ -117,6 +117,49 @@ function baseResponse(input: string | URL | Request, item = listing()) {
   throw new Error(`Unexpected request: ${String(input)}`);
 }
 
+test('both seller cards expose mapping counts and the same owner actions', async (t) => {
+  const state = initialState('demo', 'unused');
+  const companyId = state.companies[0].id;
+  const host = 'shop.odoo.com';
+  state.shops = [{ host, companyId, enabled: true, total: 3, mapped: 1 }];
+  const actions: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/marketplaces')
+      return response({ accounts: [{ ...account(), mapped: 1, total: 3 }] });
+    actions.push(url);
+    assert.deepEqual(JSON.parse(String(init?.body)), { host, companyId });
+    return response({ host, companyId });
+  });
+  render(
+    <MarketplacesScreen
+      mode="live"
+      odoo={{
+        state: { ...state, mode: 'live' },
+        companyId,
+        onChange: () => {},
+        onOpenInventory: () => {},
+      }}
+      onOpenInventory={() => {}}
+    />,
+  );
+  for (const name of ['Main store', host]) {
+    const card = within(await screen.findByRole('article', { name }));
+    assert.ok(card.getByText('Connected'));
+    assert.ok(card.getByText('1 of 3 listings'));
+    for (const action of [
+      'Check connection',
+      'Update credentials',
+      'Open listings',
+      'Disconnect locally',
+    ])
+      assert.ok(card.getByRole('button', { name: action }));
+  }
+  const shop = within(screen.getByRole('article', { name: host }));
+  assert.ok(shop.getByRole<HTMLButtonElement>('button', { name: 'Disconnect locally' }).disabled);
+  fireEvent.click(shop.getByRole('button', { name: 'Check connection' }));
+  await waitFor(() => assert.deepEqual(actions, ['/api/odoo/check']));
+});
+
 test('Odoo opens its full saved catalogue and links to the selected shop’s Inventory for a Viewer', async (t) => {
   const state = initialState('demo', 'unused');
   state.viewer = true;

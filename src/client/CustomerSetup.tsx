@@ -70,20 +70,23 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <summary>Connect an Odoo shop</summary>
         <p>
           As owner, choose Marketplaces → Add account → Odoo. Select the Tally company and enter the
-          shop address and API key. Connect each hostname once. All website categories are included.
-          Only single-variant products in whole units can sync. Publish / unpublish only leaves
-          quantities untouched. Quantity updates require the integer field x_available_qty and do
-          not limit checkout.
+          shop address and API key. Connect each hostname once. Use Check connection to test saved
+          catalogue access or Update credentials to replace the key. All website categories are
+          included. Only single-variant products in whole units can sync. Publish / unpublish only
+          leaves quantities untouched. Quantity updates require the integer field x_available_qty
+          and do not limit checkout.
         </p>
         <p>
           In Inventory, choose the shop under Seller account and refresh. Use Map listing or
           Unmapped listings. Choose the listing, confirm the item and Set of, then select Save
-          mapping. Expand the Tally row to manage the mapping. Verify the product, unit and shared
-          listings. Verification starts automatic updates. Zero complete sets hide the product.
-          Stockbridge restores only products it hid. Orders on either marketplace reserve units on
-          both. Confirm website deductions after checking Tally. Keep company updates enabled for
-          automatic Flipkart updates. Pausing Odoo writes keeps order checks running. If a reserved
-          order goes missing, check API access and refresh before resuming.
+          mapping. Expand the Tally row to manage the mapping. Map every listing that uses the same
+          stock. Stockbridge counts reservations from saved mappings. Saving starts automatic
+          updates when the shop is enabled. Zero complete sets hide the product. Stockbridge
+          restores only products it hid. Orders on either marketplace reserve units on both. Confirm
+          website deductions after checking Tally. Keep company updates enabled for automatic
+          Flipkart updates. Turn off automatic updates in the Inventory header to pause the selected
+          Odoo shop. Order checks keep running. If a reserved order goes missing, check API access
+          and refresh before resuming.
         </p>
         <p>
           In Order matching, choose the Odoo shop and set its Tally sales ledger and reference

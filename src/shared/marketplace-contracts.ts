@@ -14,6 +14,8 @@ export interface MarketplaceAccountRecord {
 }
 
 export interface MarketplaceAccount extends MarketplaceAccountRecord {
+  mapped?: number;
+  total?: number;
   catalogOwnershipVerified?: boolean;
   catalogImportError?: string;
   marketplace: 'flipkart';

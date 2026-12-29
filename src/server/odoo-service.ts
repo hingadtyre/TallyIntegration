@@ -35,6 +35,9 @@ import type { Store } from './store.js';
 import type { ShopKey } from './odoo-key.js';
 
 export interface Channel {
+  connectionCheckedAt?: string;
+  connectionCheckFailed?: boolean;
+  catalogueCheckedAt?: string;
   needsVerification?: boolean;
   feedback?: string[];
   syncQuantity: boolean;
@@ -485,6 +488,7 @@ class ShopSession {
   dashboard(): ShopDashboard {
     const { host, companyId, enabled, checked, lastRun, problem, history } = this.data;
     return {
+      catalogueCheckedAt: this.data.catalogueCheckedAt,
       feedback: this.data.feedback,
       connected: !!host,
       syncQuantity: this.data.syncQuantity,
@@ -514,6 +518,7 @@ class ShopSession {
       products,
       orders,
       checked,
+      catalogueCheckedAt: checked,
       problem: undefined,
       confirmed: this.data.confirmed.filter((v) => orders.some((o) => o.version === v)),
     };
@@ -823,6 +828,8 @@ class ShopSession {
       const catalogue = await this.readCatalogue(api);
       if (!demo) await this.context.key.save(host, company.id, key);
       Object.assign(d, catalogue);
+      d.connectionCheckedAt = now();
+      d.connectionCheckFailed = false;
       if (!d.host) d.enabled = true;
       delete d.needsVerification;
       d.host = host;
@@ -831,6 +838,20 @@ class ShopSession {
       this.record('Connected ' + host + ' - ' + company.name);
     } else {
       ensure(d.host && input.host === d.host, 'Reload the current Odoo connection.');
+      if (action === 'check') {
+        // Test saved catalogue access without importing orders or changing stock evidence.
+        try {
+          await (await this.remote()).catalog();
+          d.connectionCheckFailed = false;
+        } catch (error) {
+          d.connectionCheckFailed = true;
+          throw error;
+        } finally {
+          d.connectionCheckedAt = now();
+          this.persist();
+        }
+        return this.dashboard();
+      }
       if (action === 'disconnect') {
         ensure(!d.enabled, 'Pause automatic sync before disconnecting.');
         if (d.links.length) {
@@ -893,10 +914,6 @@ class ShopSession {
             !link || (link.product.variant === p.variant && link.product.unit === p.unit),
             'The Odoo variant or unit changed. Resolve outstanding orders before remapping.',
           );
-          ensure(
-            input.webOnly !== true || !s.listings.some((l) => l.itemId === item.id),
-            'Shared marketplace items need verified reservations.',
-          );
           const hidden = !!link?.hidden && sameVersion(link.product, p) && !p.published;
           ensure(
             p.published || hidden,
@@ -912,7 +929,6 @@ class ShopSession {
             itemId: item.id,
             itemName: item.name,
             unit: item.unit,
-            webOnly: input.webOnly === true,
             product: p,
             hidden,
             paused: action === 'resume',

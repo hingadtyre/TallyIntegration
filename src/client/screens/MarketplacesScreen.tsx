@@ -1,4 +1,5 @@
 import { useViewer } from '../viewer.js';
+import { MarketplaceAccountCard } from './MarketplaceAccountCard.js';
 import { MarketplaceLogo } from '../MarketplaceSeller.js';
 import { marketplaceBrand, marketplaceName } from '../../shared/marketplaces.js';
 import { useEffect, useRef, useState } from 'react';
@@ -37,7 +38,7 @@ const statuses: Array<{ value: MarketplaceListingStatus | ''; label: string }> =
 ];
 const connectionLabels = {
   'not-configured': 'Not configured',
-  verified: 'Credentials verified',
+  verified: 'Connected',
   'needs-attention': 'Needs attention',
   unavailable: 'Unavailable',
 };
@@ -225,7 +226,10 @@ export function MarketplacesScreen({
             <div className="panel marketplace-empty">
               <Icon name="box" />
               <h2>Add your first marketplace account</h2>
-              <p>Add a seller account to view its listings. A Tally company is not required.</p>
+              <p>
+                Add a seller account to view its listings. Odoo requires a Tally company. Flipkart
+                can be connected before Tally.
+              </p>
             </div>
           )}
           <div className="marketplace-account-grid">
@@ -323,24 +327,36 @@ function MarketplaceAccountRow({
     }
   }
   return (
-    <article className="panel marketplace-account" aria-label={account.name} aria-busy={!!pending}>
-      <header className="account-overview">
-        <MarketplaceLogo marketplace={account.marketplace} size={24} />
+    <MarketplaceAccountCard
+      name={account.name}
+      platform={marketplaceName(account.marketplace) ?? 'Flipkart'}
+      logo={<MarketplaceLogo marketplace={account.marketplace} size={24} />}
+      demo={demo}
+      status={connectionLabels[account.connection.state]}
+      mapped={account.mapped}
+      total={account.total}
+      details={
         <div>
-          <h2>{account.name}</h2>
-          <small>{marketplaceName(account.marketplace)}</small>
+          <dt>Seller identity</dt>
+          <dd>
+            {account.sellerId ??
+              (account.catalogOwnershipVerified
+                ? `Listing ownership verified · ${marketplaceName(account.marketplace)} did not supply a seller ID`
+                : 'Not yet verified')}
+          </dd>
         </div>
-        <span
-          className={
-            'check-indicator ' + (account.connection.state === 'verified' ? 'is-ok' : 'is-warning')
-          }
-        >
-          {demo ? 'Sample account' : connectionLabels[account.connection.state]}
-        </span>
-        <button className="button primary marketplace-open" onClick={onOpen}>
-          Open listings <Icon name="arrow" />
-        </button>
-      </header>
+      }
+      checkedAt={account.connection.checkedAt}
+      checkFailed={account.connectionCheckFailed}
+      refreshedAt={account.lastRefreshedAt}
+      refreshFailed={account.lastRefreshFailed}
+      pending={pending}
+      disabled={viewer || !!pending || demo}
+      onCheck={() => void connect('check')}
+      onOpen={onOpen}
+      onCredentials={onCredentials}
+      onDisconnect={() => void connect('disconnect')}
+    >
       {(demo || account.connection.state !== 'verified' || !account.catalogOwnershipVerified) && (
         <p>{account.connection.message}</p>
       )}
@@ -349,62 +365,12 @@ function MarketplaceAccountRow({
           {account.catalogImportError} Choose Open listings, then Refresh listings to retry.
         </p>
       )}
-      <div className="account-receipts">
-        <dl>
-          <div>
-            <dt>Seller identity</dt>
-            <dd>
-              {account.sellerId ??
-                (account.catalogOwnershipVerified
-                  ? `Listing ownership verified · ${marketplaceName(account.marketplace)} did not supply a seller ID`
-                  : 'Not yet verified')}
-            </dd>
-          </div>
-        </dl>
-        <div className="source-check-times">
-          {!demo && (
-            <CheckTime
-              source={`${marketplaceName(account.marketplace)} connection`}
-              action="Last checked"
-              at={account.connection.checkedAt}
-              failed={account.connectionCheckFailed}
-            />
-          )}
-          <CheckTime
-            source={`${marketplaceName(account.marketplace)} listings (${account.name})`}
-            action="Last refreshed"
-            at={account.lastRefreshedAt}
-            failed={account.lastRefreshFailed}
-          />
-        </div>
-      </div>
       {error && (
         <p className="marketplace-error" role="alert">
           {error}
         </p>
       )}
-      <div className="marketplace-account-actions">
-        <button
-          className="text-button"
-          disabled={viewer || !!pending || demo}
-          onClick={() => void connect('check')}
-        >
-          <Icon name="refresh" /> {pending === 'check' ? 'Checking…' : 'Check connection'}
-        </button>
-        {!demo && (
-          <button className="text-button" disabled={viewer || !!pending} onClick={onCredentials}>
-            Update credentials
-          </button>
-        )}
-        <button
-          className="text-button text-danger"
-          disabled={viewer || !!pending || demo}
-          onClick={() => void connect('disconnect')}
-        >
-          {pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect locally'}
-        </button>
-      </div>
-    </article>
+    </MarketplaceAccountCard>
   );
 }
 

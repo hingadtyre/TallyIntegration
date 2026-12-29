@@ -335,7 +335,10 @@ export class MarketplaceService {
     return this.connections.get(id)!;
   }
 
-  private async publicAccount(account: MarketplaceAccountRecord): Promise<MarketplaceAccount> {
+  private async publicAccount(
+    account: MarketplaceAccountRecord,
+    counts = this.mappingCounts(),
+  ): Promise<MarketplaceAccount> {
     const connection =
       this.mode === 'demo' ? { ...sampleStatus } : await this.connection(account.id).status();
     const catalogOwnershipVerified = this.verifiedAccounts.has(account.id);
@@ -345,6 +348,7 @@ export class MarketplaceService {
         : 'API access and listing ownership verified. Flipkart did not supply a seller ID.';
     return {
       ...account,
+      ...(counts.get(account.id) ?? { mapped: 0, total: 0 }),
       marketplace: 'flipkart',
       catalogOwnershipVerified,
       ...(this.verifiedImportErrors.has(account.id) && {
@@ -390,12 +394,33 @@ export class MarketplaceService {
     return this.serial('account-directory', () => this.adoptLegacyAccount());
   }
 
+  private mappingCounts(market = this.store.readMarketplace()) {
+    // One offer may have multiple mapped pickups. Count each catalogue listing once.
+    const skus = new Map<string, Set<string>>();
+    for (const row of this.store.read().listings) {
+      if (row.itemId === null) continue;
+      const mapped = skus.get(row.accountId) ?? new Set<string>();
+      mapped.add(row.sku);
+      skus.set(row.accountId, mapped);
+    }
+    const counts = new Map<string, { mapped: number; total: number }>();
+    for (const listing of market.listings) {
+      const count = counts.get(listing.accountId) ?? { mapped: 0, total: 0 };
+      count.total++;
+      if (skus.get(listing.accountId)?.has(listing.sku)) count.mapped++;
+      counts.set(listing.accountId, count);
+    }
+    return counts;
+  }
+
   async accounts(savedOnly = false): Promise<{ accounts: MarketplaceAccount[] }> {
     return this.serial('account-directory', async () => {
       if (!savedOnly) await this.adoptLegacyAccount();
+      const market = this.store.readMarketplace();
+      const counts = this.mappingCounts(market);
       return {
         accounts: await Promise.all(
-          this.store.readMarketplace().accounts.map((account) => this.publicAccount(account)),
+          market.accounts.map((account) => this.publicAccount(account, counts)),
         ),
       };
     });

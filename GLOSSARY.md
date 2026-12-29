@@ -109,6 +109,9 @@ Flipkart’s identifier for a seller’s offer. Stockbridge also uses the seller
 The association identifying which Tally stock item supplies a marketplace listing.
 _Avoid_: Creating a Tally product, creating a marketplace listing
 
+**Shared stock**:
+The balance of a single **stock item** in one **Tally company** that supplies multiple listings through their **stock mappings**. Sales on those listings draw from the same balance, even across seller accounts and marketplaces.
+
 **Odoo mapping**:
 An owner-verified **stock mapping** between a **stock item** and a single-variant listing in one **Odoo shop**. Its **pack size** specifies the whole Tally units consumed per sale.
 

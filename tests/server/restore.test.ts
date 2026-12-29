@@ -997,7 +997,6 @@ for (const local of [false, true]) {
             packSize: 2,
             paused: false,
             hidden: false,
-            webOnly: false,
             itemId: item.id,
             itemName: item.name,
             unit: item.unit,

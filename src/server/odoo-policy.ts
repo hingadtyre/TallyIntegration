@@ -87,14 +87,13 @@ export function planRow(
   if (!currentStock(s, item) || item.physical === null || !Number.isSafeInteger(item.physical))
     return hold('Waiting for fresh Tally stock.');
   const listings = s.listings.filter((l) => l.itemId === item.id);
-  if (link.webOnly && listings.length)
-    return result('Pause', 'This item now has marketplace mappings. Review reservations.');
   const knownZero =
     item.physical <= item.keepBackUnits && !listings.some((l) => l.orderProposalPending);
   if (!knownZero) {
     if (!ordersAt || !isRecentObservation(ordersAt, s.settings.marketplaceSeconds * 1000))
       return hold('Check website orders again.');
-    if (link.webOnly) row.flipkart = 0;
+    // Re-evaluate shared stock on every calculation, including legacy mappings.
+    if (!listings.length) row.flipkart = 0;
     else {
       try {
         const saved = reservations(item);

@@ -125,7 +125,10 @@
   background: #f4f9f6;
 }
 .od-strip {
-  margin: 0 0 16px;
+  justify-content: flex-end;
+  gap: 18px;
+  font-size: var(--font-control);
+  margin: 0 0 12px;
 }
 .od-log {
   max-width: 100%;
@@ -155,17 +158,6 @@
 }
 .od-sync {
   margin: 20px 0 16px;
-}
-.od-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #a77525;
-  margin-right: 8px;
-}
-.od-dot.on {
-  background: #25835d;
 }
 .od-product {
   border: 0;
@@ -218,32 +210,10 @@
   margin: 0;
   font-size: 13px;
 }
-.od-check {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.od-check input {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--teal);
-}
 .od-numbers {
   display: flex;
   gap: 24px;
   flex-wrap: wrap;
-}
-.od-pack {
-  min-width: 0;
-  margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px 12px 12px;
-}
-.od-pack legend {
-  padding: 0 4px;
-  font-size: 14px;
-  font-weight: 500;
 }
 .od-numbers,
 .od-order,
@@ -261,6 +231,7 @@
   padding-top: 12px;
 }
 .od-log summary {
+  color: var(--teal-dark);
   font-weight: 600;
   cursor: pointer;
 }

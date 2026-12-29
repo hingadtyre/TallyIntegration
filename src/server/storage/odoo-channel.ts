@@ -66,6 +66,8 @@ export function restoredOdoo(
     shop.enabled = false;
     shop.needsVerification = true;
     delete shop.checked;
+    delete shop.connectionCheckedAt;
+    delete shop.connectionCheckFailed;
     delete shop.feedback;
     shop.problem =
       'Restored from backup. Check Odoo access and refresh orders and stock before resuming.';

@@ -52,15 +52,21 @@ export function OdooListings({
           <p>All Odoo listings, including those without a Tally mapping</p>
         </div>
         <div className="marketplace-refresh-note">
-          <span className={`badge ${problem ? 'badge-amber' : 'badge-green'}`}>
-            {demo ? 'Sample simulation' : problem ? 'Needs attention' : 'Connected'}
+          <span
+            className={`badge ${problem || shop.connectionCheckFailed ? 'badge-amber' : 'badge-green'}`}
+          >
+            {demo
+              ? 'Sample simulation'
+              : problem || shop.connectionCheckFailed
+                ? 'Needs attention'
+                : 'Connected'}
           </span>
         </div>
         <div className="source-check-times">
           <CheckTime
             source={`Odoo listings (${shop.host})`}
             action="Last refreshed"
-            at={data?.checked}
+            at={data?.catalogueCheckedAt ?? shop.catalogueCheckedAt}
             failed={!!data?.problem}
           />
         </div>

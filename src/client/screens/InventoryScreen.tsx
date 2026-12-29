@@ -553,6 +553,8 @@ export function InventoryScreen({
         : [...new Set([...current, ...visibleIds])],
     );
   }
+  const shopSync = connected ? shop?.data : undefined;
+  const updatesEnabled = shopSync ? shopSync.enabled : company?.automation;
   const heading = (
     <>
       <header className="inventory-heading">
@@ -570,28 +572,59 @@ export function InventoryScreen({
               disabled={!!shop?.working}
             />
           </div>
-          {!shop && (
-            <>
-              {company && companyItems.length > 0 && (
-                <div className="company-sync">
-                  <details className="sync-description">
-                    <summary>
-                      <strong>Automatic stock updates</strong>
-                      <span className={company.automation ? 'sync-enabled' : 'sync-disabled'}>
-                        {company.automation ? 'On' : 'Off'}
-                      </span>
-                      <span className="sync-scope">All Flipkart sellers</span>
-                      <Icon name="chevron" />
-                    </summary>
-                    <small>
+          {company && (shopSync || (!shop && companyItems.length > 0)) && (
+            <div className="company-sync">
+              <details className="sync-description">
+                <summary>
+                  <strong>Automatic stock updates</strong>
+                  <span className={updatesEnabled ? 'sync-enabled' : 'sync-disabled'}>
+                    {updatesEnabled ? 'On' : 'Off'}
+                  </span>
+                  <span className="sync-scope">
+                    {shopSync ? 'This Odoo shop' : 'All Flipkart sellers'}
+                  </span>
+                  <Icon name="chevron" />
+                </summary>
+                <small>
+                  {shopSync ? (
+                    <>
+                      {shopSync.syncQuantity ? 'Visibility + quantity' : 'Visibility only'}. Turning
+                      on updates syncs eligible listings immediately. Turning them off keeps order
+                      checks running.
+                    </>
+                  ) : (
+                    <>
                       {state.mode === 'demo' ? 'Simulates updates' : 'Updates marketplace stock'}{' '}
                       for eligible listings across all Flipkart sellers for {company.name}. Checks
                       include Tally stock changes, changes to stock kept back, and verified
                       marketplace sales that reduce shared stock. When automatic updates are on,
                       eligible listings can sync while a review is open.
-                    </small>
-                  </details>
-                  <div className="company-sync-actions">
+                    </>
+                  )}
+                </small>
+              </details>
+              <div className="company-sync-actions">
+                {shopSync && shop ? (
+                  <>
+                    <button
+                      className={shopSync.enabled ? 'text-button' : 'button secondary compact'}
+                      disabled={shop.busy || !!busy}
+                      onClick={() => void shop.run('toggle', { enabled: !shopSync.enabled })}
+                    >
+                      {shopSync.enabled
+                        ? 'Turn off automatic updates'
+                        : 'Turn on automatic updates'}
+                    </button>
+                    <button
+                      className="button secondary compact"
+                      disabled={shop.busy || !!busy || !shopSync.enabled}
+                      onClick={() => void shop.run('sync')}
+                    >
+                      Sync now
+                    </button>
+                  </>
+                ) : (
+                  <>
                     {!company.automation && (
                       <button
                         className="button secondary compact"
@@ -612,10 +645,10 @@ export function InventoryScreen({
                         ? 'Turn off automatic updates'
                         : 'Review automatic updates'}
                     </button>
-                  </div>
-                </div>
-              )}
-            </>
+                  </>
+                )}
+              </div>
+            </div>
           )}
           <div className="inventory-checks" role="group" aria-label="Inventory check times">
             <dl>
@@ -638,7 +671,10 @@ export function InventoryScreen({
                   {shop ? (
                     <>
                       <OdooLogo compact decorative />
-                      Odoo listings
+                      <span>
+                        <span className="sr-only">Listings for </span>
+                        {shop.data?.host || 'Odoo'}
+                      </span>
                     </>
                   ) : account ? (
                     <>
@@ -661,7 +697,7 @@ export function InventoryScreen({
                       <CheckResult
                         indicator="Refreshed"
                         action="Listings last refreshed"
-                        at={shop.data?.checked}
+                        at={shop.data?.catalogueCheckedAt}
                         failed={!!shop.data?.problem}
                       />
                     ) : !shop.data ? (
@@ -802,7 +838,7 @@ export function InventoryScreen({
               disabled={false}
               label="Mapped listings"
               value={mapped.length}
-              detail="Odoo"
+              detail={shop.data?.host || 'Odoo'}
             />
             <Stat
               selected={shopFilter === 'low'}

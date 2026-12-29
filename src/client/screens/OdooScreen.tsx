@@ -4,9 +4,16 @@ import { shopHostname, type ShopDashboard, type ShopRow } from '../../shared/odo
 import { requestJson, errorMessage } from '../api.js';
 import { formatDateTime } from '../format.js';
 import { ListingPicker } from './MappingListingPicker.js';
-import { MappingModal, EmptyMappingActions, PackSizeInput } from './MappingDialog.js';
+import {
+  MappingModal,
+  EmptyMappingActions,
+  PackSizeInput,
+  MappingPackFields,
+  MappingConfirmation,
+} from './MappingDialog.js';
 import { Icon, Modal, ResumeSyncButton } from '../components.js';
 import { SearchablePicker } from '../SearchablePicker.js';
+import { MarketplaceAccountCard } from './MarketplaceAccountCard.js';
 import { OdooLogo } from '../MarketplaceSeller.js';
 
 const labels = {
@@ -58,13 +65,32 @@ function Detail({
   const [selected, select] = useState(link?.itemId ?? initial ?? '');
   const [pack, setPack] = useState(String(link?.packSize ?? 1));
   const [confirmed, confirmMapping] = useState(false);
-  const [webOnly, setWebOnly] = useState(link?.webOnly ?? false);
   const items = rankOptions(
     state.items.filter((i) => i.companyId === companyId),
     p.name,
   );
   const item = items.find((i) => i.id === selected);
-  const shared = !!item && state.listings.some((l) => l.itemId === item.id);
+  const validPack =
+    Number.isSafeInteger(Number(pack)) && Number(pack) >= 1 && Number(pack) <= 1000000;
+  const confirmation = (
+    <MappingConfirmation
+      checked={confirmed}
+      disabled={busy || !item || !validPack}
+      onChange={confirmMapping}
+    >
+      {' '}
+      for{' '}
+      <strong>
+        {state.companies.find((company) => company.id === companyId)?.name ?? companyId}
+      </strong>
+      .{' '}
+      {link
+        ? 'Review and publish the calculated proposal to resume sync.'
+        : enabled
+          ? 'Saving starts automatic updates immediately. Zero complete sets will unpublish this listing.'
+          : 'Updates are off until you turn them on for this shop.'}
+    </MappingConfirmation>
+  );
   const identity = { id: p.id, edited: p.edited };
   const verify = async () => {
     if (
@@ -75,7 +101,6 @@ function Detail({
         itemId: item.id,
         itemName: item.name,
         unit: item.unit,
-        webOnly: !shared && webOnly,
       }))
     )
       close();
@@ -189,7 +214,6 @@ function Detail({
               onSelect={(id) => {
                 select(id);
                 confirmMapping(false);
-                setWebOnly(false);
               }}
             />
             <p>
@@ -199,15 +223,14 @@ function Detail({
           </>
         )
       )}
-      {item && (
+      {link && item && (
         <p>
           Stock observed {formatDateTime(item.observedAt)} - {item.physical ?? '-'} {item.unit} -{' '}
           {item.keepBackUnits} kept back
         </p>
       )}
       {!link && (
-        <fieldset className="od-pack">
-          <legend>Set of</legend>
+        <MappingPackFields item={item} busy={busy}>
           <PackSizeInput
             value={pack}
             onChange={(v) => {
@@ -215,13 +238,8 @@ function Detail({
               confirmMapping(false);
             }}
           />
-        </fieldset>
-      )}
-      {(!link || link.paused) && item && !shared && (
-        <label className="od-check">
-          <input type="checkbox" checked={webOnly} onChange={(e) => setWebOnly(e.target.checked)} />
-          I verified that no Flipkart listing draws from this Tally item.
-        </label>
+          {confirmation}
+        </MappingPackFields>
       )}
       {breakdown}
       {row.lines.map((line) => (
@@ -253,23 +271,7 @@ function Detail({
       ))}
       {(!link || link.paused) && (
         <>
-          <label className="checkbox-label mapping-confirmation">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              disabled={busy || !item}
-              onChange={(e) => confirmMapping(e.target.checked)}
-            />
-            <span>
-              I confirm this mapping uses {pack} Tally {Number(pack) === 1 ? 'unit' : 'units'} per
-              sale.{' '}
-              {link
-                ? 'Review and publish the calculated proposal to resume sync.'
-                : enabled
-                  ? 'Saving starts automatic updates immediately. Zero complete sets will unpublish this listing.'
-                  : 'Updates are paused until you resume the shop.'}
-            </span>
-          </label>
+          {link && confirmation}
           {!p.published && !link?.hidden && (
             <p role="alert">Publish this manually hidden listing in Odoo before mapping.</p>
           )}
@@ -291,9 +293,7 @@ function Detail({
               busy ||
               !item ||
               !confirmed ||
-              !Number.isSafeInteger(Number(pack)) ||
-              Number(pack) < 1 ||
-              (!shared && !webOnly) ||
+              !validPack ||
               (!p.published && !link?.hidden) ||
               !p.variant ||
               !p.unit ||
@@ -381,13 +381,15 @@ export function useOdoo(
         ...extra,
       });
       setData(next);
-      if (action === 'connect' || action === 'disconnect') onChange?.(next);
+      if (action === 'connect' || action === 'disconnect' || action === 'check') onChange?.(next);
 
       return true;
     } catch (e) {
       setError(errorMessage(e));
       try {
-        setData(await requestJson<ShopDashboard>('/odoo/status', { host, companyId }));
+        const saved = await requestJson<ShopDashboard>('/odoo/status', { host, companyId });
+        setData(saved);
+        if (action === 'check') onChange?.(saved);
       } catch {
         /* Preserve command error. */
       }
@@ -458,43 +460,56 @@ export function OdooAccount({
     );
   if (!close && !editing && existing)
     return (
-      <article className="panel marketplace-account" aria-label={managing}>
-        <header className="account-overview">
-          <OdooLogo decorative />
+      <MarketplaceAccountCard
+        name={managing}
+        platform="Odoo"
+        subtitle={owner?.name ?? 'Company unavailable'}
+        logo={<OdooLogo decorative />}
+        demo={demo}
+        status={
+          existing.problem || existing.connectionCheckFailed ? 'Needs attention' : 'Connected'
+        }
+        mapped={existing.mapped}
+        total={existing.total}
+        details={
           <div>
-            <h2>{managing}</h2>
-            <small>Odoo · {owner?.name ?? 'Company unavailable'}</small>
+            <dt>Stock updates</dt>
+            <dd>{modeLabel(!!existing.syncQuantity)}</dd>
           </div>
-          <span className={'check-indicator ' + (existing.problem ? 'is-warning' : 'is-ok')}>
-            {demo ? 'Sample account' : existing.problem ? 'Needs attention' : 'Connected'}
-          </span>
-          <button className="button primary marketplace-open" onClick={onOpen}>
-            Open listings <Icon name="arrow" />
-          </button>
-        </header>
-        <div className="account-receipts">
-          <dl>
-            <div>
-              <dt>Tally mappings</dt>
-              <dd>
-                {existing.mapped ?? 0} of {existing.total ?? 0} listings
-              </dd>
-            </div>
-            <div>
-              <dt>Stock updates</dt>
-              <dd>{modeLabel(!!existing.syncQuantity)}</dd>
-            </div>
-          </dl>
-        </div>
-        {existing.problem && <p role="alert">{existing.problem}</p>}
-        {!state.viewer && (
-          <div className="marketplace-account-actions">
-            <button className="text-button" onClick={() => edit(true)}>
-              Manage connection
-            </button>
-          </div>
+        }
+        checkedAt={existing.connectionCheckedAt}
+        checkFailed={existing.connectionCheckFailed}
+        refreshedAt={existing.catalogueCheckedAt}
+        pending={working}
+        disabled={busy}
+        onOpen={onOpen}
+        onCheck={() => void run('check')}
+        onCredentials={() => edit(true)}
+        disconnectHint={
+          existing.enabled && !state.viewer && !state.hostedReadOnly
+            ? 'Turn off automatic updates in Inventory before disconnecting this shop.'
+            : undefined
+        }
+        onDisconnect={() => {
+          if (
+            window.confirm(
+              'Forget the encrypted key, mappings and sync history? Odoo will keep its current visibility and quantities.',
+            )
+          )
+            void run('disconnect', { companyId: id });
+        }}
+      >
+        {existing.problem && (
+          <p className="marketplace-error" role="alert">
+            {existing.problem}
+          </p>
         )}
-      </article>
+        {error && (
+          <p className="marketplace-error" role="alert">
+            {error}
+          </p>
+        )}
+      </MarketplaceAccountCard>
     );
   return (
     <Modal
@@ -625,30 +640,8 @@ export function OdooAccount({
         )}
         <div className="od-controls">
           <button className="button primary" disabled={busy || !owner || !!duplicate}>
-            {connected
-              ? 'Verify connection'
-              : demo
-                ? 'Open sample shop'
-                : 'Connect & read products'}
+            {connected ? 'Verify and save' : demo ? 'Open sample shop' : 'Connect & read products'}
           </button>
-          {connected && address && (
-            <button
-              type="button"
-              className="button secondary"
-              disabled={busy || existing?.enabled}
-              onClick={async () => {
-                if (
-                  window.confirm(
-                    'Forget the encrypted key, mappings and sync history? Odoo will keep its current visibility and quantities.',
-                  ) &&
-                  (await run('disconnect', { companyId: id }))
-                )
-                  done();
-              }}
-            >
-              Disconnect
-            </button>
-          )}
         </div>
       </form>
     </Modal>
@@ -723,36 +716,8 @@ export function OdooTools({
   );
   return (
     <div className="od-shop">
-      <div className="od-line panel od-sync">
-        <div>
-          <strong>
-            <span className={'od-dot ' + (data.enabled ? 'on' : '')} />
-            {data.host}
-          </strong>
-          <p>
-            {data.enabled ? 'Automatic updates on' : 'Updates paused'} -{' '}
-            {modeLabel(data.syncQuantity)}
-          </p>
-        </div>
-        <div className="od-controls">
-          <button
-            className="button secondary compact"
-            disabled={busy}
-            onClick={() => void run('toggle', { enabled: !data.enabled })}
-          >
-            {data.enabled ? 'Pause all' : 'Resume all'}
-          </button>
-          <button
-            className="button primary compact"
-            disabled={busy || !data.enabled}
-            onClick={() => void run('sync')}
-          >
-            Sync now
-          </button>
-        </div>
-      </div>
       {!selection && feedback}
-      <div className="od-line od-strip">
+      <div className="od-controls od-strip">
         <button
           className="text-button"
           onClick={() => {
@@ -765,6 +730,7 @@ export function OdooTools({
         </button>
         <details className="od-log">
           <summary>Sync history</summary>
+          {!data.history.length && <p>No sync history yet.</p>}
           {data.history.map((h, i) => (
             <p key={i}>
               <time>{formatDateTime(h.at)}</time>
@@ -812,7 +778,12 @@ export function OdooTools({
               {feedback}
               {row ? (
                 <Detail
-                  key={row.product.id + '-' + row.product.edited}
+                  key={JSON.stringify([
+                    row.product.id,
+                    row.product.edited,
+                    row.link?.itemId,
+                    data.enabled,
+                  ])}
                   row={row}
                   history={data.history}
                   state={state}
@@ -896,7 +867,9 @@ function OdooMapping({
       sku: row.product.reference,
       title: row.product.name,
       marketplaceListingId: String(row.product.id),
-      observedAt: data.checked ?? null,
+      // Older shops have only a combined check. Use it for suggestion eligibility
+      // until the first catalogue refresh, never as a displayed refresh time.
+      observedAt: data.catalogueCheckedAt ?? data.checked ?? null,
       row,
     }));
   const selected = listings.find((l) => l.id === selectedId);
@@ -909,7 +882,11 @@ function OdooMapping({
           busy={busy}
           selected={selected}
           onChoose={choose}
-          seller={<span>Odoo - {data.host}</span>}
+          seller={
+            <span className="inventory-seller">
+              <OdooLogo compact /> {data.host}
+            </span>
+          }
           placeholder="Reference, title or listing ID"
           emptyMessage="No matching listings. Try another reference, title or listing ID."
           getLabel={(l) => [l.sku, '#' + l.id].filter(Boolean).join(' - ')}
@@ -937,7 +914,13 @@ function OdooMapping({
       )}
       {selected ? (
         <Detail
-          key={selected.id + '-' + selected.row.product.edited}
+          key={JSON.stringify([
+            selected.id,
+            selected.row.product.edited,
+            item.id,
+            item.unit,
+            data.enabled,
+          ])}
           row={selected.row}
           state={state}
           companyId={data.companyId}

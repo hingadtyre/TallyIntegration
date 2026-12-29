@@ -119,15 +119,32 @@ export class Store {
   private summaries?: Snapshot['shops'];
   shopSummaries() {
     return (this.summaries ??= channels(this.readOdoo()).map(
-      ({ host, companyId, problem, enabled, syncQuantity, links, products }) => ({
-        enabled,
-        syncQuantity,
-        mapped: links.length,
-        total: products.length,
+      ({
         host,
         companyId,
         problem,
-      }),
+        enabled,
+        syncQuantity,
+        links,
+        products,
+        connectionCheckedAt,
+        connectionCheckFailed,
+        catalogueCheckedAt,
+      }) => {
+        const ids = new Set(links.map((l) => l.product.id));
+        return {
+          connectionCheckedAt,
+          connectionCheckFailed,
+          catalogueCheckedAt,
+          enabled,
+          syncQuantity,
+          mapped: products.filter((p) => ids.has(p.id)).length,
+          total: products.length,
+          host,
+          companyId,
+          problem,
+        };
+      },
     ));
   }
   private pools?: ReturnType<typeof websitePools>;

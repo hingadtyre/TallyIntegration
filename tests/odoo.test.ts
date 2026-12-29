@@ -107,7 +107,6 @@ function harness(
     itemId: item.id,
     itemName: item.name,
     unit: item.unit,
-    webOnly: true,
   });
   const link = () => shop.command('link', identity());
   const sync = () => shop.command('sync', base);
@@ -196,6 +195,25 @@ test('Odoo bill matching verifies the voucher and refreshed stock before releasi
   await reloaded.orderMatching('unlink-bill', { ...confirm, orderKey: '43' });
   assert.equal(h.store.websitePools().get(h.item.id)?.units, 2);
   assert.equal(h.store.marketplaceBillClaimed(h.item.companyId, bill.externalId), false);
+});
+
+test('checking a saved Odoo key leaves the catalogue, orders and stock untouched', async (t) => {
+  const h = harness(t);
+  const before = await h.connect();
+  h.p.name = 'Edited on the website';
+  h.api.orders = async () => assert.fail('Connection check must not read orders');
+  const checked = await h.shop.command('check', h.base);
+  assert.deepEqual(checked.rows, before.rows);
+  assert.equal(checked.checked, before.checked);
+  assert.equal(checked.catalogueCheckedAt, before.catalogueCheckedAt);
+  assert.ok(h.store.shopSummaries()[0].connectionCheckedAt);
+  h.api.catalog = async () => {
+    throw new Error('Access refused');
+  };
+  await assert.rejects(h.shop.command('check', h.base), /Access refused/);
+  assert.equal(h.store.shopSummaries()[0].connectionCheckFailed, true);
+  assert.equal((await h.shop.command('status', h.base)).checked, before.checked);
+  assert.deepEqual(h.writes, []);
 });
 
 test('connection, preview and unverified default zero never publish or alter stock', async (t) => {
@@ -341,7 +359,7 @@ test('shared Flipkart balances require verified recent reservations, ignoring ad
   const h = harness(t);
   await h.connect();
   const result = await h.link();
-  const link = { ...result.rows[0].link!, webOnly: false };
+  const link = { ...result.rows[0].link!, webOnly: true }; // Legacy shop saved before sharing.
   h.state.listings = h.listings;
   const at = new Date().toISOString();
   const plan = (fallback: boolean, checkedAt: string) =>
@@ -349,7 +367,14 @@ test('shared Flipkart balances require verified recent reservations, ignoring ad
   assert.equal(plan(false, at).available, 1);
   assert.equal(plan(true, at).available, null);
   assert.equal(plan(false, '2020-01-01').available, null);
-  assert.equal((await h.sync()).rows[0].action, 'Pause');
+  h.state.listings = [];
+  assert.equal(plan(true, '2020-01-01').available, 4);
+  const previouslyShared = { ...link, webOnly: false };
+  assert.equal(
+    planRow(h.state, h.p, previouslyShared, h.item, [], () => assert.fail('No shared listing'), at)
+      .available,
+    4,
+  );
 });
 for (const quantity of [true, false]) {
   test(

@@ -89,7 +89,6 @@ export interface ShopLink {
   itemName: string;
   unit: string;
   product: ShopProduct;
-  webOnly: boolean;
   paused: boolean;
   hidden: boolean;
   error?: string;
@@ -97,6 +96,9 @@ export interface ShopLink {
   changed?: string;
 }
 export interface ShopSummary {
+  connectionCheckedAt?: string;
+  connectionCheckFailed?: boolean;
+  catalogueCheckedAt?: string;
   enabled?: boolean;
   syncQuantity?: boolean;
   mapped?: number;
@@ -125,6 +127,7 @@ export interface ShopRow {
   reason: string;
 }
 export interface ShopDashboard {
+  catalogueCheckedAt?: string;
   connected: boolean;
   syncQuantity: boolean;
   demo: boolean;

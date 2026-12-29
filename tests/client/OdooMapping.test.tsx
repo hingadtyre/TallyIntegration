@@ -119,13 +119,13 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/odoo/link') {
       const input = JSON.parse(String(init?.body));
+      assert.equal('webOnly' in input, false);
       mapped = input.itemId;
       shop.rows[0].link = {
         itemId: item.id,
         itemName: item.name,
         unit: item.unit,
         product,
-        webOnly: false,
         packSize: 1,
         paused: false,
         hidden: false,
@@ -139,7 +139,14 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   fireEvent.change(search, { target: { value: 'Milaze' } });
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: /sample.odoo.com/ }));
-  await screen.findByText('sample.odoo.com');
+  await screen.findByText('sample.odoo.com', { selector: 'dt span' });
+  const toolbar = within(screen.getByRole('heading', { name: 'Inventory' }).closest('header')!);
+  assert.ok(toolbar.getByText('Automatic stock updates'));
+  assert.ok(toolbar.getByText('This Odoo shop'));
+  assert.ok(toolbar.getByRole('button', { name: 'Turn off automatic updates' }));
+  assert.ok(toolbar.getByRole('button', { name: 'Sync now' }));
+  assert.ok(screen.getByText('Sync history'));
+  assert.ok(screen.getByRole('button', { name: 'Unmapped listings (1)' }));
   assert.equal(
     screen.getByLabelText<HTMLInputElement>('Search stock items and listings').value,
     'Milaze',
@@ -153,7 +160,8 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   fireEvent.click(dialog.getByRole('option', { name: /TEST-CODE/ }));
   const save = dialog.getByRole<HTMLButtonElement>('button', { name: 'Save mapping' });
   assert.ok(save.disabled);
-  for (const checkbox of dialog.getAllByRole('checkbox')) fireEvent.click(checkbox);
+  assert.equal(dialog.getAllByRole('checkbox').length, 1);
+  fireEvent.click(dialog.getByRole('checkbox', { name: /I confirm the item and Set of value/ }));
   assert.ok(!save.disabled);
   fireEvent.click(save);
   await waitFor(() => assert.equal(mapped, item.id));
@@ -202,7 +210,7 @@ test('Inventory filters shops by company, remembers the choice and exposes only 
     2,
   );
   fireEvent.click(screen.getByRole('option', { name: /second.odoo/ }));
-  await screen.findByText('second.odoo.com');
+  await screen.findByText('second.odoo.com', { selector: 'dt span' });
   assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: 'Sync now' }).disabled);
   assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh inventory' }).disabled);
   assert.ok(
@@ -212,7 +220,7 @@ test('Inventory filters shops by company, remembers the choice and exposes only 
   );
   app.unmount();
   render(<App />);
-  await screen.findByText('second.odoo.com');
+  await screen.findByText('second.odoo.com', { selector: 'dt span' });
   assert.ok(calls.every((url) => ['/api/state', '/api/odoo/status'].includes(url)));
 });
 test('an owner can add a shop from an empty Inventory picker and land on the new shop', async (t) => {
@@ -247,7 +255,7 @@ test('an owner can add a shop from an empty Inventory picker and land on the new
   assert.ok(form.getByLabelText<HTMLSelectElement>('Tally company').disabled);
   fireEvent.change(form.getByLabelText('Odoo address'), { target: { value: 'new.odoo.com' } });
   fireEvent.click(form.getByRole('button', { name: 'Open sample shop' }));
-  await screen.findByText('new.odoo.com');
+  await screen.findByText('new.odoo.com', { selector: 'dt span' });
   assert.equal(body.companyId, companyId);
   assert.equal(body.add, true);
   assert.equal(screen.getByLabelText<HTMLInputElement>('Seller account').value, 'new.odoo.com');
@@ -279,7 +287,7 @@ test('a failed command on one shop never follows the seller to another shop', as
   await screen.findByText('First shop offline');
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: /second.odoo.com/ }));
-  await screen.findByText('second.odoo.com');
+  await screen.findByText('second.odoo.com', { selector: 'dt span' });
   assert.ok(!screen.queryByText('First shop offline'));
 });
 test('adding another seller retains the active sole account and checked rows', async (t) => {
@@ -342,11 +350,11 @@ test('a new tab keeps the last Flipkart seller for Order matching when Inventory
   fireEvent.click(screen.getByRole('option', { name: /Another seller/ }));
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: /shop.odoo/ }));
-  await screen.findByText('shop.odoo.com');
+  await screen.findByText('shop.odoo.com', { selector: 'dt span' });
   first.unmount();
   window.history.replaceState(null, '');
   const next = render(<App />);
-  await screen.findByText('shop.odoo.com');
+  await screen.findByText('shop.odoo.com', { selector: 'dt span' });
   assert.equal(window.history.state.stockbridgeView.accountId, 'another');
   next.unmount();
   window.history.replaceState(null, '');

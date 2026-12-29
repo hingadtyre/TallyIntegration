@@ -20,6 +20,17 @@ import { close, listen } from '../support/server-fixture.js';
 import { fixture, mappedInventory, recordMappedSale } from '../support/mapped-inventory.js';
 import { marketplaceData } from '../support/marketplace-fixture.js';
 
+test('account mapping totals count a listing once across pickups and stay seller scoped', async (t) => {
+  const { f, listing, account } = await mappedInventory(t);
+  f.store.update((s) => s.listings.push({ ...listing, id: 'second-pickup', location: 'second' }));
+  const other = await f.add('seller-b');
+  const { accounts } = await f.service.accounts();
+  const first = accounts.find((a) => a.id === account.id)!;
+  assert.equal(first.mapped, 1);
+  assert.equal(first.total, 1);
+  assert.equal(accounts.find((a) => a.id === other.id)?.mapped, 0);
+});
+
 test('slow billing reads allow stock corrections and discard results after seller verification changes', async (t) => {
   let started!: () => void;
   let resume!: () => void;
