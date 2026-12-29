@@ -2031,6 +2031,83 @@ test('automatic Inventory follows Tally and saved mappings across restart; it do
   assert.equal(s.f.writes.at(-1)?.quantity, 8);
 });
 
+for (const trigger of ['unrelated sale', 'expiry', 'related sale'] as const) {
+  test(`Publish rechecks once before dispatch after ${trigger} during the final listing read`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-20T08:00Z') });
+    const s = await twoMappedItems(t);
+    const { companyId } = s.item;
+    s.service.automation(companyId, false);
+    s.f.writes.length = 0;
+    const related = trigger === 'related sale';
+    const target = related ? s.remote : s.catalogue.find((listing) => listing.sku === 'OTHER')!;
+    target.locations[0].quantity = 1;
+    await s.f.service.refresh(s.account.id);
+    const listing = s.service
+      .snapshot()
+      .listings.find((row) => row.sku === target.sku && row.location === 'warehouse-a')!;
+    await s.service.calculateAvailable(companyId, [listing.id]);
+    const review = await s.service.prepareReview(companyId, [listing.id]);
+    const get = s.f.client.getListing.bind(s.f.client);
+    const reads = t.mock.method(s.f.client, 'getListing', get);
+    reads.mock.mockImplementationOnce(async (...args: Parameters<typeof get>) => {
+      if (trigger === 'expiry') t.mock.timers.tick(120_001);
+      else {
+        recordMappedSale(s);
+        await s.f.service.checkStockOrders(companyId, {});
+      }
+      return get(...args);
+    });
+    const [result] = (await s.service.publish(review.id)).rows;
+    assert.equal(result.status, related ? 'blocked' : 'confirmed', result.message);
+    assert.equal(result.latestQuantity, related ? 7 : undefined);
+    assert.deepEqual(
+      s.f.writes.map((write) => write.quantity),
+      related ? [] : [11],
+    );
+  });
+}
+
+test('a scheduled sale during Publish holds the changed sibling and lets unrelated stock through', async (t) => {
+  const s = await twoMappedItems(t);
+  const { companyId } = s.item;
+  s.service.automation(companyId, false);
+  s.f.writes.length = 0;
+  for (const listing of s.catalogue) listing.locations[0].quantity = 1;
+  await s.f.service.refresh(s.account.id);
+  const other = s.service.snapshot().listings.find((row) => row.sku === 'OTHER')!;
+  const ids = [s.listing.id, s.siblingId, other.id];
+  await s.service.calculateAvailable(companyId, ids);
+  const review = await s.service.prepareReview(companyId, ids);
+  assert.deepEqual(
+    review.rows.map((row) => row.listingId),
+    ids,
+  );
+  const publish = s.f.service.publishInventory.bind(s.f.service);
+  let repeatedRead = false;
+  t.mock.method(s.f.service, 'publishInventory', async (...args: Parameters<typeof publish>) => {
+    const result = await publish(...args);
+    if (result.listingId === s.listing.id) {
+      recordMappedSale(s);
+      await s.f.service.checkStockOrders(companyId, {});
+      s.onNextOrders(async () => {
+        repeatedRead = true;
+      });
+    }
+    return result;
+  });
+  const { rows } = await s.service.publish(review.id);
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ['confirmed', 'blocked', 'confirmed'],
+  );
+  assert.equal(rows[1].latestQuantity, 7);
+  assert.equal(repeatedRead, false, 'a completed timer check is already available');
+  assert.deepEqual(
+    s.f.writes.map((write) => write.quantity),
+    [8, 11],
+  );
+});
+
 test('a fixed bulk review rechecks each pack and saves only changed quantities for a fresh decision', async (t) => {
   const s = await mappedInventory(t, 'manual', { physical: 14, coverage: false, tyreFloor: false });
   const companyId = s.item.companyId;

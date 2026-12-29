@@ -154,6 +154,13 @@ type CheckedStock = {
   verify: () => void;
 };
 type ReviewedOrder = { order: StockCoverageOrder; result: PendingOrderResult };
+type BatchCheck = {
+  read: Promise<CompanyCheck>;
+  until: number;
+  sequence: number;
+  publication?: PublicationChecks;
+};
+type PublicationChecks = { latest?: BatchCheck };
 const cancelledReturnIssue =
   'The return was cancelled. This item needs confirmation of the original Tally stock deduction. Stockbridge will check again automatically.';
 type CompanyCheck = {
@@ -1956,6 +1963,8 @@ function markClaimConflict(
   entry.result.reason = reason;
 }
 
+export class StockCheckChanged extends InputError {}
+
 export class BillingClaimsChanged extends InputError {
   constructor() {
     super(
@@ -2066,10 +2075,11 @@ export class StockAvailabilityService {
   private readonly sources: BillingSources;
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly recentScans = new Map<string, { until: number; check: WeakRef<CompanyCheck> }>();
-  private readonly batches = new WeakMap<
-    object,
-    Map<string, { until: number; read: Promise<CompanyCheck> }>
-  >();
+  private readonly batches = new WeakMap<object, Map<string, BatchCheck>>();
+  // Active batches keep the latest verified books alive. Idle companies need
+  // neither a cleanup timer nor a permanent reference to the order history.
+  private readonly publications = new Map<string, WeakRef<PublicationChecks>>();
+  private checkSequence = 0;
   constructor(
     private readonly store: Store,
     sources: BillingSources | undefined,
@@ -2303,12 +2313,26 @@ export class StockAvailabilityService {
     try {
       // Resume sync, like Inventory, must retain a sale even when a later search omits it.
       // The publishing pass owns the new sale's automatic stock instructions.
-      const check = await this.companyCheck(
-        companyId,
-        batch,
-        purpose === 'resume' ? 'inventory' : 'publish',
-      );
-      return await check.forItem(itemId, true);
+      const mode = purpose === 'resume' ? 'inventory' : 'publish';
+      const continuing =
+        batch &&
+        mode === 'publish' &&
+        this.batches.get(batch)?.has(JSON.stringify([companyId, mode]));
+      const check = await this.companyCheck(companyId, batch, mode);
+      try {
+        return await check.forItem(itemId, true);
+      } catch (error) {
+        // A Tally poll or Order matching can invalidate the last scan without
+        // supplying replacement books. Recalculate once, before seller dispatch.
+        if (
+          !continuing ||
+          !(error instanceof StockCheckChanged || error instanceof BillingClaimsChanged)
+        )
+          throw error;
+        this.discardPublicationCheck(companyId, batch);
+        const fresh = await this.companyCheck(companyId, batch);
+        return await fresh.forItem(itemId, true);
+      }
     } catch (error) {
       throw recordIssue(error);
     }
@@ -2679,21 +2703,42 @@ export class StockAvailabilityService {
       this.batches.set(batch, checks);
     }
     const cacheKey = JSON.stringify([companyId, mode]);
-    const recent = checks?.get(cacheKey);
+    let recent = checks?.get(cacheKey);
+    // A new Publish must see sales since Review. Only a pass that already
+    // started its own check can adopt a later check from another pass.
+    const latest = recent?.publication?.latest;
+    if (checks && recent && latest && latest.sequence > recent.sequence) {
+      recent = latest;
+      checks.set(cacheKey, latest);
+    }
     if (recent && Date.now() <= recent.until) return recent.read;
     // Each reader merges an entire company journal. Serialize local readers so
     // overlapping destination updates never replace each other's observations.
     const previous = this.pending.get(companyId);
-    const entry = {
+    let publication: PublicationChecks | undefined;
+    if (checks && mode === 'publish') {
+      publication = this.publications.get(companyId)?.deref();
+      if (!publication) {
+        publication = {};
+        this.publications.set(companyId, new WeakRef(publication));
+      }
+    }
+    const entry: BatchCheck = {
+      sequence: ++this.checkSequence,
+      publication,
       until: Infinity,
       read: (previous ?? Promise.resolve())
         .catch(() => {})
         .then(() =>
           this.capture(companyId, batch, mode, scope, previewFrom, scheduled, (cutoff) => {
-            entry.until = Math.min(
-              Date.now() + 20_000,
-              Date.parse(cutoff) + reservationCheckMaxAgeMs,
-            );
+            const expires = Date.parse(cutoff) + reservationCheckMaxAgeMs;
+            if (!publication) {
+              entry.until = Math.min(Date.now() + 20_000, expires);
+              return;
+            }
+            entry.until = expires;
+            if (!publication.latest || entry.sequence > publication.latest.sequence)
+              publication.latest = entry;
           }),
         ),
     };
@@ -2701,11 +2746,11 @@ export class StockAvailabilityService {
     this.pending.set(companyId, result);
     if (checks) {
       checks.set(cacheKey, entry);
-      // The result is shared only with destinations in this Inventory operation.
-      // A new operation always starts new reads, including after a failed batch.
+      // Keep a short local retry delay for failures and unfinished reads.
+      // A verified publication gets its original order cutoff in booksChecked.
       void result
         .finally(() => {
-          entry.until = Date.now() + 20_000;
+          if (entry.until === Infinity) entry.until = Date.now() + 20_000;
         })
         .catch(() => {});
     }
@@ -2835,8 +2880,9 @@ export class StockAvailabilityService {
         current.reviewState !== ctx.reviewState ||
         journalVersion(this.store.readStockCoverage(companyId)) !== expected
       )
-        throw hold(
+        throw new StockCheckChanged(
           'Stock, orders or billing setup changed during this check. Wait for the refresh to finish, then calculate again.',
+          409,
         );
       // A newer sale can reach Order matching while a listing is waiting for dispatch.
       if (archivedClaims(nowIso()).version !== claimsVersion) throw new BillingClaimsChanged();
@@ -3248,10 +3294,9 @@ export class StockAvailabilityService {
               expected = journalVersion(coverage);
             }
           }
-          // The first destination also waits for both balances and the bill read.
-          // Share this completed check only inside its batch. verifyStockCheck
-          // still enforces the original order cutoff and business date on use.
-          if (!orderIssues.size && !ledgerIssues.size && !tallyIssue) booksChecked?.(to);
+          // Partial reads retain their own fallback rules and cannot replace
+          // another publication's verified inputs.
+          if (ordersComplete && !ledgerIssues.size && !tallyIssue) booksChecked?.(to);
           return { before, after, orders };
         } catch (error) {
           if (error instanceof InputError) throw error;
@@ -3618,19 +3663,24 @@ export class StockAvailabilityService {
               current.physical !== item.physical ||
               (item.observedAt && !current.observedAt))
           )
-            throw hold('Tally stock changed during this check. Retry with the current balance.');
+            throw new StockCheckChanged(
+              'Tally stock changed during this check. Retry with the current balance.',
+              409,
+            );
         };
         verifyItem();
         return { item, physical, orders, verify: verifyItem };
       };
       function requireCurrentCutoff() {
         if (saleDay(nowIso()) !== saleDay(to))
-          throw hold(
+          throw new StockCheckChanged(
             'The Tally business date changed during the order check. Refresh the company and retry.',
+            409,
           );
         if (!isRecentObservation(to, reservationCheckMaxAgeMs))
-          throw hold(
+          throw new StockCheckChanged(
             'The order check is outside the current two-minute window. Retry, or reconcile older sales and confirm a more recent starting date in Order matching.',
+            409,
           );
       }
       function verifyStockCheck() {
@@ -3948,7 +3998,10 @@ export class StockAvailabilityService {
             verify: () => {
               evidence.verify();
               if (website()?.units !== web?.units)
-                throw hold('Odoo orders changed during this check. Retry with the latest stock.');
+                throw new StockCheckChanged(
+                  'Odoo orders changed during this check. Retry with the latest stock.',
+                  409,
+                );
               if (result.sources) {
                 const current = this.store.readReservationInputs(companyId, itemId)[itemId];
                 for (const seller of result.sources.sellers) {

@@ -55,6 +55,7 @@ import { desiredStock, needsStockEvidence } from './proposals.js';
 import {
   BillingClaimsChanged,
   StockAvailabilityService,
+  StockCheckChanged,
   type StockEvidencePurpose,
 } from './stock-availability.js';
 import { BillLookupService } from './bill-lookup.js';
@@ -1301,11 +1302,12 @@ export class MarketplaceService {
     intent: InventoryIntent,
     batch: object | undefined,
     verifyReview: (() => void) | undefined,
-    recheck?: 'pickup' | 'claims',
+    recheck?: 'pickup' | 'claims' | 'review',
   ): Promise<InventoryPublication> {
     const state = readPublicationStock(this.store, intent);
     const row = state.listings.find((entry) => entry.id === intent.listingId);
     const identity = { listingId: intent.listingId, sku: row?.sku ?? '' };
+    let failedStockGuard: InputError | undefined;
     try {
       if (!row) throw new InputError('The listing is no longer mapped.', 409);
       // A different pass can finish this job while earlier listings are being checked.
@@ -1451,7 +1453,13 @@ export class MarketplaceService {
               verify: () => {
                 verifyReview?.();
                 verifySeller();
-                evidence?.verify();
+                try {
+                  evidence?.verify();
+                } catch (error) {
+                  if (error instanceof StockCheckChanged || error instanceof BillingClaimsChanged)
+                    failedStockGuard = error;
+                  throw error;
+                }
               },
             },
           );
@@ -1516,6 +1524,16 @@ export class MarketplaceService {
         };
       }
     } catch (error) {
+      // The final stock guard runs before any submission. Leave the seller
+      // queue, pick up the newer scan and compare against the original review.
+      if (
+        failedStockGuard &&
+        error === failedStockGuard &&
+        !recheck &&
+        intent.calculatedReview &&
+        batch
+      )
+        return this.publishCheckedInventory(intent, batch, verifyReview, 'review');
       if (
         error instanceof StockMappingObservationChanged ||
         error instanceof BillingClaimsChanged
