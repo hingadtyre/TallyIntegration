@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Snapshot } from '../shared/contracts.js';
 import { SearchablePicker } from './SearchablePicker.js';
 import { marketplaceName } from '../shared/marketplaces.js';
-import { MarketplaceLogo } from './MarketplaceSeller.js';
+import { MarketplaceLogo, OdooLogo } from './MarketplaceSeller.js';
 import { Icon } from './components.js';
 
 export function shopId(host: string) {
@@ -34,7 +34,7 @@ function choices(state: Snapshot, companyId: string) {
         platform: 'Odoo',
         name: shop.host,
         problem: !!shop.problem,
-        icon: <Icon name="odoo" />,
+        icon: <OdooLogo />,
       });
   return accounts;
 }
@@ -147,9 +147,7 @@ export function InventoryAccountPicker({
         renderOption={(a) => (
           <span className={a.platform ? 'inventory-seller' : 'inventory-seller add-account'}>
             {a.icon}
-            {a.platform && (
-              <strong aria-hidden={a.platform === 'Flipkart' || undefined}>{a.platform}</strong>
-            )}{' '}
+            {a.platform === 'Flipkart' && <strong aria-hidden="true">{a.platform}</strong>}{' '}
             <span>{a.name}</span>
             {a.problem && <small>Needs attention</small>}
           </span>

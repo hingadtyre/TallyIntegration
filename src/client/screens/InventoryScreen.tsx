@@ -19,7 +19,7 @@ import {
 } from '../selectors.js';
 import { CheckResult, Icon, Stat } from '../components.js';
 import { InventoryAccountPicker } from '../InventoryAccountPicker.js';
-import { MarketplaceLogo } from '../MarketplaceSeller.js';
+import { MarketplaceLogo, OdooLogo } from '../MarketplaceSeller.js';
 import { formatCompanyStockIssue, tallyStockCheck } from '../format.js';
 import type { Workspace } from '../useWorkspace.js';
 import { ItemRows } from './InventoryTable.js';
@@ -634,8 +634,8 @@ export function InventoryScreen({
                 <dt>
                   {shop ? (
                     <>
-                      <Icon name="odoo" />
-                      Odoo listings
+                      <OdooLogo />
+                      Listings
                     </>
                   ) : account ? (
                     <>

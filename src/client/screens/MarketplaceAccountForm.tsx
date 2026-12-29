@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import type { MarketplaceAccount } from '../../shared/marketplace-contracts.js';
 import { errorMessage } from '../api.js';
 import { Modal } from '../components.js';
+import { OdooLogo } from '../MarketplaceSeller.js';
 import { marketplaceApi } from '../marketplace-api.js';
 
 export function MarketplaceAccountForm({
@@ -83,7 +84,7 @@ export function MarketplaceAccountForm({
           </button>
           {onOdoo && (
             <button className="marketplace-choice" onClick={onOdoo}>
-              <span className="service-logo od-brand">O</span>
+              <OdooLogo decorative />
               <span>
                 <strong>Odoo</strong>
                 <small>Online shop - Product availability</small>

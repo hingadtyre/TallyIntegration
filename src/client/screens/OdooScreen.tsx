@@ -7,6 +7,7 @@ import { ListingPicker } from './MappingListingPicker.js';
 import { MappingModal, EmptyMappingActions, PackSizeInput } from './MappingDialog.js';
 import { Icon, Modal, ResumeSyncButton } from '../components.js';
 import { SearchablePicker } from '../SearchablePicker.js';
+import { OdooLogo } from '../MarketplaceSeller.js';
 
 const labels = {
   Link: 'Unmapped',
@@ -459,9 +460,7 @@ export function OdooAccount({
     return (
       <article className="panel marketplace-account" aria-label={managing}>
         <header className="account-overview">
-          <span className="od-brand">
-            <Icon name="odoo" />
-          </span>
+          <OdooLogo decorative />
           <div>
             <h2>{managing}</h2>
             <small>Odoo · {owner?.name ?? 'Company unavailable'}</small>
