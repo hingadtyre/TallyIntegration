@@ -1,3 +1,4 @@
+import { OdooListing, type Shop } from './OdooScreen.js';
 import { useState } from 'react';
 import { billingOnlyMapping } from '../../shared/contracts.js';
 import type {
@@ -29,6 +30,7 @@ function compareListingRows(a: Listing, b: Listing): number {
 }
 
 export function ItemRows({
+  shop,
   item,
   listings,
   visibleListings,
@@ -58,6 +60,12 @@ export function ItemRows({
   onRemove,
   onDirty,
 }: {
+  shop?: {
+    source: Shop;
+    rows: import('../../shared/odoo.js').ShopRow[];
+    open: (id?: number, editPack?: boolean) => void;
+    disabled: boolean;
+  };
   item: StockItem;
   listings: Listing[];
   visibleListings: Set<string>;
@@ -100,7 +108,9 @@ export function ItemRows({
       }));
   }
   const low = isLowStock(item);
-  const matchingListings = listings.filter((listing) => visibleListings.has(listing.id)).length;
+  const matchingListings = shop
+    ? shop.rows.length
+    : listings.filter((listing) => visibleListings.has(listing.id)).length;
   return (
     <>
       <tr className="parent-row" hidden={!visibleItem}>
@@ -140,6 +150,11 @@ export function ItemRows({
               <span className="parent-observation">Observed {time(item.observedAt)}</span>
             </div>
             <KeepBackEditor
+              shop={
+                shop
+                  ? { row: shop.rows.find((r) => r.balance !== undefined) ?? shop.rows[0] }
+                  : undefined
+              }
               item={item}
               accounts={accounts}
               reservations={reservations}
@@ -152,12 +167,29 @@ export function ItemRows({
               onDirty={onDirty}
               onSave={onSaveKeepBack}
             />
-            <button className="text-button map-button" disabled={busy} onClick={onMap}>
+            <button
+              className="text-button map-button"
+              disabled={shop ? shop.disabled : busy}
+              onClick={shop ? () => shop.open() : onMap}
+            >
               <Icon name="plus" /> Map listing
             </button>
           </div>
         </td>
       </tr>
+      {shop &&
+        visibleItem &&
+        !collapsed &&
+        shop.rows.map((row) => (
+          <OdooListing
+            key={row.product.id}
+            row={row}
+            shop={shop.source}
+            open={(edit) => shop.open(row.product.id, edit)}
+            selected={selected.includes(String(row.product.id))}
+            toggle={() => onSelect(String(row.product.id))}
+          />
+        ))}
       {listings
         .filter((listing) => !collapsed || dirtyListings.includes(listing.id))
         .sort(compareListingRows)

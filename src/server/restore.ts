@@ -36,6 +36,7 @@ import {
   verifyReservationInputs,
 } from './storage/inventory-reservations.js';
 import { verifyBillingOrders } from './storage/billing-orders.js';
+import { readOdooChannel, restoredOdoo, writeOdooChannel } from './storage/odoo-channel.js';
 
 type WorkspaceMode = Snapshot['mode'];
 
@@ -108,6 +109,7 @@ function loadBackup(
   mode: WorkspaceMode,
 ): {
   preview: PilotBackupPreview;
+  odoo?: string;
   snapshot: Snapshot;
   marketplace: MarketplaceData;
   billing: BillingData;
@@ -181,6 +183,7 @@ function loadBackup(
     );
   const database = new DatabaseSync(backupFile, { readOnly: true });
   let snapshot: Snapshot;
+  let odoo: string | undefined;
   let marketplace: MarketplaceData;
   let billing: BillingData;
   try {
@@ -193,6 +196,7 @@ function loadBackup(
     if (schemaVersion(database) !== manifest.schemaVersion)
       throw new Error('The backup schema does not match its manifest. Nothing was replaced.');
     snapshot = readCheckedSnapshot(database, mode);
+    odoo = readOdooChannel(database);
     billing = manifest.schemaVersion >= 5 ? readBilling(database) : { rules: [], links: [] };
     marketplace =
       manifest.schemaVersion === 2
@@ -207,6 +211,7 @@ function loadBackup(
   requireNoSidecars(backupFile);
   return {
     snapshot,
+    odoo,
     marketplace,
     billing,
     preview: {
@@ -466,6 +471,7 @@ function writeStage(
   marketplace: MarketplaceData,
   billing: BillingData,
   backup: PilotBackupPreview,
+  odoo?: string,
 ): void {
   const database = new DatabaseSync(file);
   try {
@@ -475,6 +481,7 @@ function writeStage(
     writeSnapshot(database, snapshot);
     writeMarketplace(database, marketplace);
     writeBilling(database, billing);
+    if (odoo) writeOdooChannel(database, odoo);
     if (backup.schemaVersion >= 27) {
       const source = new DatabaseSync(backup.backupFile, { readOnly: true });
       try {
@@ -609,6 +616,7 @@ export async function restorePilotBackup(options: {
     const marketplace = restoredMarketplace(source.marketplace, currentMarketplace);
     const snapshot = restoredSnapshot(source.snapshot, current, marketplace);
     requirePreservedStockRestrictions(snapshot, current);
+    const odoo = restoredOdoo(source.odoo, readOdooChannel(database), snapshot);
     if (options.hostedCutover) {
       if (
         options.mode !== 'live' ||
@@ -640,6 +648,7 @@ export async function restorePilotBackup(options: {
         };
         writeSnapshot(staged, snapshot);
         writeMarketplace(staged, marketplace);
+        if (odoo) writeOdooChannel(staged, odoo);
         saveCutover(staged, source.snapshot);
         staged.exec('COMMIT');
         readCheckedSnapshot(staged, options.mode);
@@ -654,6 +663,7 @@ export async function restorePilotBackup(options: {
         marketplace,
         restoredBilling(source.billing, currentBilling, snapshot),
         source.preview,
+        odoo,
       );
     }
     if (backupDigest(source.preview.backupFile) !== options.expectedSha256)

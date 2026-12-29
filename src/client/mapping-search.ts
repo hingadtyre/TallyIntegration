@@ -1,5 +1,9 @@
 import type { Listing, StockItem } from '../shared/contracts.js';
 
+export type MappingCandidate = Pick<
+  Listing,
+  'id' | 'title' | 'sku' | 'observedAt' | 'productId' | 'marketplaceListingId'
+>;
 function normalize(value: string) {
   return value.normalize('NFKC').trim().toLowerCase();
 }
@@ -9,13 +13,16 @@ function words(value: string) {
 }
 
 /** The caller supplies only the selected seller's unmapped destinations. */
-export function searchMappingListings(listings: Listing[], query: string): Listing[] {
+export function searchMappingListings<T extends MappingCandidate>(
+  listings: T[],
+  query: string,
+): T[] {
   const text = normalize(query);
   if (!text) return listings;
   const parts = text.split(/\s+/u);
-  const exact: Listing[] = [];
-  const prefix: Listing[] = [];
-  const partial: Listing[] = [];
+  const exact: T[] = [];
+  const prefix: T[] = [];
+  const partial: T[] = [];
   for (const listing of listings) {
     const ids = [listing.sku, listing.productId ?? '', listing.marketplaceListingId ?? ''].map(
       normalize,
@@ -58,7 +65,10 @@ function sizes(value: string) {
   return Array.from(value.matchAll(tyreSize), (match) => match.slice(1).join('/'));
 }
 
-export function suggestedMappingListings(listings: Listing[], item: StockItem): Listing[] {
+export function suggestedMappingListings<T extends MappingCandidate>(
+  listings: T[],
+  item: StockItem,
+): T[] {
   const name = normalize(item.name);
   const itemSizes = sizes(name);
   const excluded = new Set([...genericWords, ...words(normalize(item.unit))]);

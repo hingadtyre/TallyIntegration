@@ -11,6 +11,9 @@ import { Diagnostics } from './diagnostics.js';
 import { FlipkartConnection } from './flipkart-connection.js';
 import { createApp, type RuntimeHealth } from './http.js';
 import { InventoryService } from './service.js';
+import { OdooService } from './odoo-service.js';
+import { ShopKey } from './odoo-key.js';
+import { WindowsCredentialProtector } from './flipkart-credentials.js';
 import { Store } from './store.js';
 import { MarketplaceService } from './marketplace-service.js';
 import { liveDashboardPort } from '../shared/dashboard-port.js';
@@ -180,6 +183,7 @@ export async function startRuntime(
   let hosted: ReturnType<typeof hostedFromEnvironment>;
   let store: Store | undefined;
   let service: InventoryService | undefined;
+  let odoo: OdooService | undefined;
   let flipkart: FlipkartConnection | undefined;
   let marketplaces: MarketplaceService | undefined;
   let app: ReturnType<typeof createApp> | undefined;
@@ -189,6 +193,7 @@ export async function startRuntime(
   async function waitForPendingWork(): Promise<void> {
     const results = await Promise.allSettled([
       service?.idle(),
+      odoo?.idle(),
       marketplaces?.idle(),
       flipkart?.idle(),
     ]);
@@ -200,6 +205,7 @@ export async function startRuntime(
     try {
       try {
         hosted?.bridge.close();
+        odoo?.stop();
         service?.stop();
         marketplaces?.stop();
         if (!marketplaces) flipkart?.stop();
@@ -244,6 +250,9 @@ export async function startRuntime(
     });
     marketplaces = new MarketplaceService(store, owner.dataDirectory, {
       legacyConnection: flipkart,
+      refreshWebsite: async (companyId) => {
+        await odoo?.refreshForStock(companyId);
+      },
       credentials: hosted?.credentials,
       client: hosted
         ? new HostedListingsClient(() => !hosted!.readOnly && !workspaceStore.cutoverManifest())
@@ -269,6 +278,14 @@ export async function startRuntime(
         : undefined,
       createTallyReader: hosted?.bridge.reader,
     });
+    odoo = new OdooService(
+      store,
+      () => service!.snapshot(),
+      new ShopKey(store, hosted?.protector ?? new WindowsCredentialProtector()),
+      () => !!hosted?.readOnly || !!workspaceStore.cutoverManifest(),
+      undefined,
+      (companyId) => service!.ordersPending(companyId),
+    );
     app = createApp(
       service,
       paths.webRoot,
@@ -288,6 +305,7 @@ export async function startRuntime(
       flipkart,
       marketplaces,
       hosted,
+      odoo,
     );
     const server = app;
     await new Promise<void>((accept, reject) => {
@@ -314,6 +332,7 @@ export async function startRuntime(
       rmSync(temporaryFile, { force: true });
     }
     service.start();
+    odoo.start();
     service.log(
       'startup',
       `${mode} dashboard started; Inventory sync follows the saved company and listing settings.`,

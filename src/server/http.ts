@@ -238,6 +238,7 @@ export function createApp(
   flipkart?: MarketplaceConnection,
   marketplaces?: MarketplaceService,
   hosted?: HostedWorkspace,
+  odoo?: import('./odoo-service.js').OdooService,
 ) {
   return createServer(async (request, response) => {
     const started = Date.now();
@@ -295,6 +296,12 @@ export function createApp(
           return await documentDownload(service.store.documents, request, response);
         if (request.method !== 'POST') throw new InputError('Route not found.', 404);
         if (!hosted) requireDashboardRequest(request, path);
+        if (path.startsWith('/api/odoo/')) {
+          if (!odoo || access?.role === 'viewer')
+            throw new InputError('Odoo requires workspace owner access.', 403);
+          const body = await readJsonObject(request, 12000);
+          return sendJson(response, 200, await odoo.command(path.slice('/api/odoo/'.length), body));
+        }
         if (path.startsWith('/api/documents/')) {
           if (path === '/api/documents/chunk') {
             if (!isDocumentChunk(request, path)) throw new InputError('Send a binary file chunk.');

@@ -8,6 +8,7 @@ import {
   type VerifiedItemReservations,
 } from '../shared/contracts.js';
 import { startTrackingMessage } from '../shared/stock-coverage.js';
+import { websiteReservation } from './website-reservations.js';
 import { availableForMarketplaces } from '../domain/stock-policy.js';
 import { desiredStock } from './proposals.js';
 import { saleDay } from '../domain/sale-day.js';
@@ -39,7 +40,22 @@ function matchesResumeStock(
 }
 
 /** Capture one local batch before the draft transaction. No order scans or marketplace work. */
-export function savedReservations(
+export function savedReservations(...args: Parameters<typeof savedFlipkartReservations>) {
+  const [store, state] = args;
+  const flipkart = savedFlipkartReservations(...args);
+  return (item: StockItem) => {
+    const saved = flipkart(item);
+    const web = websiteReservation(store.websitePools(), item, state.settings.marketplaceSeconds);
+    if (!web) return saved;
+    return {
+      ...saved,
+      units: saved.units + web.units,
+      checkedAt: web.checkedAt < saved.checkedAt ? web.checkedAt : saved.checkedAt,
+    };
+  };
+}
+
+export function savedFlipkartReservations(
   store: Store,
   state: ListingStock,
   companyId: string,

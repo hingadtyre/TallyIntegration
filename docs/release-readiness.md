@@ -1,5 +1,9 @@
 # First-customer release readiness
 
+## Odoo availability pilot
+
+Feature branch only. The adapter read the pilot Odoo Online database on 29 December 2026 using the [JSON-2 API](https://www.odoo.com/documentation/19.0/developer/reference/external_api.html). Access on that database does not guarantee plan coverage elsewhere. Local simulated tests cover both publication modes, mapping, shared packs, reservations across both marketplaces, reviewed manual zero, discard and product recovery. Hosted deployment, owner setup, fresh connector evidence, real order reconciliation and a supervised end-to-end stock change are outstanding. Verify shop quantities independently after outages. Check access to historical orders and all relevant websites before enabling writes. The adapter stops a scan at 20,000 rows and holds updates until it can verify a complete result. See [setup](customer-setup.md#odoo-tyre-shop).
+
 HingadTyre is the customer for the hosted 0.2.0 pilot. The [hosted customer guide](hosted-pilot.md) covers setup, day-to-day management and supervised cutover. Customer acceptance requires running the overnight order, designated PC replacement, and reconciliation checks against the seller’s installation.
 
 **Decision on 20 November 2026. Hold general customer release. Use the Windows pilot for supervised acceptance with the seller's own account and Tally books.**

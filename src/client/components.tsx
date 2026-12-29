@@ -3,6 +3,7 @@ import type { Activity } from '../shared/contracts.js';
 import { formatQuantity as quantity, formatDateTime as time } from './format.js';
 export type IconName =
   | 'billing'
+  | 'odoo'
   | 'documents'
   | 'quotations'
   | 'inventory'
@@ -31,6 +32,12 @@ export type IconName =
   | 'database'
   | 'info';
 const iconPaths: Record<IconName, ReactNode> = {
+  odoo: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="5" />
+    </>
+  ),
   documents: (
     <path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Zm0 5h18" />
   ),
@@ -165,8 +172,12 @@ export function ResumeSyncButton({
     <button
       type="button"
       className="resume-sync"
-      aria-label={`Resume sync for ${sku} at ${location}`}
-      title="Calculate stock for this location. Review and publish the proposal to resume Tally sync."
+      aria-label={location ? `Resume sync for ${sku} at ${location}` : `Resume sync for ${sku}`}
+      title={
+        location
+          ? 'Calculate stock for this location. Review and publish the proposal to resume Tally sync.'
+          : 'Review this mapping to resume Tally sync.'
+      }
       disabled={disabled}
       onClick={onResume}
     >

@@ -73,6 +73,7 @@ export type AccountConnection = Pick<
 interface MarketplaceDependencies {
   credentials?: (dir: string) => import('./flipkart-credentials.js').FlipkartCredentialStore;
   billingSources?: BillingSources;
+  refreshWebsite?: (companyId: string) => Promise<void>;
   client?: ListingTransport;
   createConnection?: (accountId: string) => AccountConnection;
   legacyConnection?: AccountConnection;
@@ -238,6 +239,7 @@ export class MarketplaceService {
       (companyId, batch) => {
         for (const listener of this.orderListeners) listener(companyId, batch);
       },
+      dependencies.refreshWebsite,
     );
     if (dependencies.legacyConnection)
       this.connections.set('flipkart-primary', dependencies.legacyConnection);
@@ -1348,6 +1350,9 @@ export class MarketplaceService {
         !intent.draft?.edited &&
         (this.mode === 'live' || this.store.readStockCoverage(intent.companyId)) &&
         (needsStockEvidence(state, row) || intent.fallbackRetry !== undefined);
+      // Trials use read-only Flipkart evidence, but still dispatch real stock.
+      if (protectedStock && intent.trial && this.store.websitePools().has(row.itemId!))
+        await this.dependencies.refreshWebsite?.(intent.companyId);
       let evidence = protectedStock
         ? await this.availableStock(
             intent.companyId,

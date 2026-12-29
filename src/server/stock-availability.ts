@@ -1,3 +1,4 @@
+import { websiteReservation } from './website-reservations.js';
 import { randomUUID } from 'node:crypto';
 import {
   FlipkartBillingClient,
@@ -2074,6 +2075,7 @@ export class StockAvailabilityService {
     sources: BillingSources | undefined,
     private readonly access: Access,
     private readonly onPending?: (companyId: string, batch?: object) => void,
+    private readonly refreshWebsite?: (companyId: string) => Promise<void>,
   ) {
     this.sources = sources ?? {
       tally: (url) => new TallyClient(url),
@@ -2415,17 +2417,44 @@ export class StockAvailabilityService {
     try {
       const recent = this.recentScans.get(companyId);
       const shared = recent && Date.now() <= recent.until ? recent.check.deref() : undefined;
-      if (shared?.canReuseForInventory()) return (await shared.inventoryBalances(false)).items;
+      if (shared?.canReuseForInventory())
+        return this.combinedBalances(companyId, (await shared.inventoryBalances(false)).items);
       this.recentScans.delete(companyId);
       const check = await this.companyCheck(
         companyId,
         undefined,
         saveForInventory ? 'inventory' : 'preview',
       );
-      return (await check.inventoryBalances(saveForInventory)).items;
+      return this.combinedBalances(
+        companyId,
+        (await check.inventoryBalances(saveForInventory)).items,
+      );
     } catch (error) {
       throw recordIssue ? recordIssue(error) : error;
     }
+  }
+
+  private combinedBalances(companyId: string, items: Record<string, ItemReservations>) {
+    const pools = this.store.websitePools();
+    if (!pools.size) return items;
+    const result = { ...items };
+    const state = this.store.readStockWithoutActivity();
+    for (const item of state.items) {
+      if (item.companyId !== companyId || !items[item.id] || !pools.has(item.id)) continue;
+      try {
+        const website = websiteReservation(pools, item, state.settings.marketplaceSeconds);
+        if (website)
+          result[item.id] = {
+            ...items[item.id],
+            units: items[item.id].units + website.units,
+            website,
+          };
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        delete result[item.id];
+      }
+    }
+    return result;
   }
 
   async refreshPendingOrders(companyId: string, accountId?: string): Promise<void> {
@@ -3235,6 +3264,14 @@ export class StockAvailabilityService {
       let books: ReturnType<typeof readBooks> | undefined;
       const scan = { queuedReceipts };
       const checked = new Map<string, CheckedStock>();
+      let websiteRead: Promise<void> | undefined;
+      const refreshShared = () => {
+        if (
+          this.refreshWebsite &&
+          (mode === 'publish' || mode === 'inventory' || mode === 'recovery')
+        )
+          return (websiteRead ??= this.refreshWebsite(companyId));
+      };
       const accountItems = new Map<string, Set<string>>();
       const uncheckedMappings = new Map<string, Map<string, string>>();
       for (const listing of ctx.bindings) {
@@ -3692,6 +3729,11 @@ export class StockAvailabilityService {
           }
         },
         inventoryBalances: async (saveForInventory, hardBlocks) => {
+          if (
+            saveForInventory &&
+            [...this.store.websitePools().values()].some((pool) => pool.companyId === companyId)
+          )
+            await refreshShared();
           const { before, after, orders } = await (books ??= readBooks());
           const current = verifyStockCheck();
           const items: Record<string, VerifiedItemReservations> = {};
@@ -3859,6 +3901,7 @@ export class StockAvailabilityService {
             previous.verify();
             return previous;
           }
+          if (this.store.websitePools().get(itemId)?.companyId === companyId) await refreshShared();
           const evidence = await checkBalance(itemId);
           if (evidence.item.keepBackPreviousUnit !== undefined) throw hold(keepBackUnitIssue);
           const updates: InputChanges = { values: {}, invalid: {} };
@@ -3873,7 +3916,14 @@ export class StockAvailabilityService {
               saveInputs(updates);
             }
           }
-          const reservedUnits = result.units;
+          const website = () =>
+            websiteReservation(
+              this.store.websitePools(),
+              evidence.item,
+              ctx.state.settings.marketplaceSeconds,
+            );
+          const web = website();
+          const reservedUnits = result.units + (web?.units ?? 0);
           const fallback = fallbackReason(result);
           const value = {
             scan,
@@ -3897,6 +3947,8 @@ export class StockAvailabilityService {
               }),
             verify: () => {
               evidence.verify();
+              if (website()?.units !== web?.units)
+                throw hold('Odoo orders changed during this check. Retry with the latest stock.');
               if (result.sources) {
                 const current = this.store.readReservationInputs(companyId, itemId)[itemId];
                 for (const seller of result.sources.sellers) {

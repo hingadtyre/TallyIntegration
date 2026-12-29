@@ -106,6 +106,15 @@ Flipkart’s identifier for a seller’s offer. Stockbridge also uses the seller
 The association identifying which Tally stock item supplies a marketplace listing.
 _Avoid_: Creating a Tally product, creating a marketplace listing
 
+**Odoo mapping**:
+An owner-verified **Stock mapping** between a **Stock item** and a single-variant Odoo tyre listing. Its **Pack size** specifies the Tally units consumed per sale.
+
+**Website reservation**:
+The Tally units committed to a confirmed Odoo website order line until the owner verifies its deduction in Tally or Odoo confirms cancellation. A revised line requires a new review.
+
+**Sync hide**:
+A listing that Stockbridge has confirmed it unpublished because no complete sets were available or the owner published a manual zero. Only an unchanged sync hide is eligible for automatic reopening when stock returns and sync is active.
+
 **Billing-only mapping**:
 The seller’s association of a marketplace listing and pickup location with the Tally stock item and pack size to look for on a sales bill. It becomes a stock mapping when the seller confirms the stock source and units per sale that applied to earlier orders at that pickup.
 
@@ -157,7 +166,7 @@ _Avoid_: Delivered when only a tracking status is known
 A standing quantity of a Tally stock item that its seller sets aside for other uses. It belongs to the Tally unit in which the seller confirmed it. When the base unit changes or the original unit of a positive amount is unknown, the seller confirms how much to keep in the current unit. Stockbridge deducts the confirmed amount once from the balance shared by the item's marketplace listings in that company.
 
 **Fulfillable pack quantity**:
-The number of complete packs that can be supplied from the available Tally units before applying a marketplace advertising policy. Available units are the verified Tally balance less the quantity kept back and covered Flipkart sales awaiting a matching Tally deduction, with a lower bound of zero.
+The number of complete packs that can be supplied from the available Tally units before applying a marketplace advertising policy. Available units are the verified Tally balance less the quantity kept back and outstanding Flipkart sales and confirmed Odoo website orders awaiting their Tally deductions, with a lower bound of zero.
 
 **Advertised stock floor**:
 A minimum marketplace quantity applied when at least one complete pack is physically available. For the agreed Flipkart tyre policy the floor is five; zero fulfillable packs still results in zero advertised stock.

@@ -1,5 +1,7 @@
 # Set up and manage a hosted Stockbridge customer
 
+For [Odoo](customer-setup.md#odoo-tyre-shop), the owner connects the shop from Marketplaces after Tally setup. No extra deployment variable or connector is required. The protected `live.odoo.key` lives beside the database and depends on the existing workspace key. Protect the data volume. Before migration or restore, pause sync and verify the restored mappings, confirmed deductions and publication receipts against Odoo before resuming. Never run two active publishers against the same shop.
+
 HingadTyre is a Stockbridge pilot customer. Its dashboard runs on Northflank, and its Tally books stay on the shop’s Windows PC. Shop staff use the same HTTPS address on a phone or computer. The provider manages the hosted service, its backups and its software version. Other customers follow the same setup with their own service, workspace, address, key and login.
 
 ## Set up the customer’s hosted workspace
@@ -99,7 +101,7 @@ Pilot with HingadTyre’s own Flipkart account. Independent-seller onboarding re
    npm run package:hosted -- --reuse-runtime releases/Stockbridge-Hosted-0.2.0-65acb24-linux-amd64.oci.tar
    ```
 
-   It verifies the original image by SHA-256, rebuilds the application and Windows connector, and packages them with the original Linux runtime and production dependencies. It writes the same timestamped archive format and preserves the original image. Changes to the hosted Dockerfile, build configuration or dependency lock require a fresh runtime from the Buildx workflow.
+   It verifies the original image by SHA-256, rebuilds the application and Windows connector, and packages them with the original Linux runtime and production dependencies. It writes the same timestamped archive format and preserves the original image. Only the two root application version labels in package-lock.json can differ when both match package.json. Changes to the hosted Dockerfile, build configuration or locked dependencies require a fresh runtime from the Buildx workflow.
 
 3. Create a private per-shop configuration directory and a read-only backup import directory. Generate a separate 32-byte binary key for each shop with `openssl rand -out workspace.key 32`. Give the container's node user (UID 1000 in this image) read access to the key; restrict access to the provider and service user. Preserve the key separately from database backups.
 4. Set the following values in a private environment file for this shop. The example hostname must be replaced with the customer's real DNS name.

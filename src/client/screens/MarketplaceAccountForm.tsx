@@ -6,11 +6,13 @@ import { marketplaceApi } from '../marketplace-api.js';
 
 export function MarketplaceAccountForm({
   account,
+  onOdoo,
   demo,
   onSaved,
   onClose,
 }: {
   account?: MarketplaceAccount;
+  onOdoo?: () => void;
   demo: boolean;
   onSaved: (account: MarketplaceAccount) => void;
   onClose: () => void;
@@ -79,6 +81,16 @@ export function MarketplaceAccountForm({
             </span>
             <span aria-hidden="true">→</span>
           </button>
+          {onOdoo && (
+            <button className="marketplace-choice" onClick={onOdoo}>
+              <span className="service-logo od-brand">O</span>
+              <span>
+                <strong>Odoo</strong>
+                <small>Online shop · Tyre availability</small>
+              </span>
+              <span aria-hidden="true">→</span>
+            </button>
+          )}
         </div>
       ) : (
         <form className="marketplace-account-form" onSubmit={submit} autoComplete="off">

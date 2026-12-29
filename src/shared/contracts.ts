@@ -46,6 +46,8 @@ export const reservationCheckMaxAgeMs = 120_000;
 
 /** Latest reservation calculation for this stock item, in Tally base units. */
 export interface ItemReservations {
+  /** Dashboard projection only. The persisted seller check excludes Odoo. */
+  website?: { units: number; checkedAt?: string };
   itemVersion: number;
   physical: number;
   checkedAt: string;

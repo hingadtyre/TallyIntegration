@@ -33,7 +33,11 @@ import { AutomationDialog } from './AutomationDialog.js';
 import { CalculationFeedback } from './CalculationFeedback.js';
 import { ReservationCheckResult } from './InventoryReservations.js';
 
+import { OdooReview, OdooTools, type Shop, type OdooSelection } from './OdooScreen.js';
 interface InventoryScreenProps {
+  shop?: Shop;
+  onMarketChange?: (odoo: boolean) => void;
+  openAccounts?: () => void;
   initialReview?: Review | null;
   initialListing?: { listingId: string; sku: string } | null;
   openingCheck: { pending?: boolean; error?: string; startedAt?: string };
@@ -61,6 +65,9 @@ function initialExpansion() {
 
 /** App keys this screen by company and seller so pending reviews stay in their original scope. */
 export function InventoryScreen({
+  shop,
+  onMarketChange,
+  openAccounts,
   initialReview,
   initialListing,
   openingCheck,
@@ -73,14 +80,20 @@ export function InventoryScreen({
   onUnsavedChange,
   onOpenConnections,
 }: InventoryScreenProps) {
-  const { busy, mutate } = workspace;
+  const { mutate } = workspace;
+  const busy = workspace.busy || shop?.working;
   const tableRef = useRef<HTMLTableElement>(null);
   const [query, setQuery] = useState(initialListing?.sku ?? '');
   const pendingFocus = useRef(initialListing?.listingId);
   const [view, setView] = useState<StockView>('all');
   const [brand, setBrand] = useState('');
-  const [pack, setPack] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
+  const flipPack = useState('');
+  const shopPack = useState('');
+  const [pack, setPack] = shop ? shopPack : flipPack;
+  const flipSelection = useState<string[]>([]);
+  const shopSelection = useState<string[]>([]);
+  const [selected, setSelected] = shop ? shopSelection : flipSelection;
+  const [shopReview, reviewShop] = useState<import('../../shared/odoo.js').ShopRow[]>();
   const [dirtyListings, setDirtyListings] = useState<string[]>([]);
   const hasUnsaved = dirtyListings.length > 0;
   useEffect(() => onUnsavedChange(hasUnsaved), [hasUnsaved, onUnsavedChange]);
@@ -156,11 +169,51 @@ export function InventoryScreen({
     document.getElementById(sellerPickerId)?.focus({ preventScroll: true });
   }
   const table = useInventoryTable();
-  const filters = { companyId, accountId, query, brand, pack, view, sort: table.sort };
+  const [selection, selectProduct] = useState<OdooSelection>();
+  const [shopFilter, setShopFilter] = useState<'all' | 'mapped' | 'low' | 'review' | 'drafts'>(
+    'all',
+  );
+  const connected = !!shop?.data?.connected && shop.data.companyId === companyId;
+  const mapped = (connected ? shop!.data!.rows : [])
+    .filter((r) => r.link)
+    .sort(
+      (a, b) => (a.link!.packSize ?? 1) - (b.link!.packSize ?? 1) || a.product.id - b.product.id,
+    );
+  const shopRows = new Map<string, typeof mapped>();
+  for (const r of mapped) {
+    const id = r.link!.itemId;
+    shopRows.set(id, [...(shopRows.get(id) ?? []), r]);
+  }
+  const draftShop = (ids: string[], kind: string) => shop?.run('draft', { ids, kind });
+  const checkShop = (r: import('../../shared/odoo.js').ShopRow) =>
+    ['Hold', 'Pause', 'Clear'].includes(r.action) || r.lines.length > 0;
+  const filters = {
+    companyId,
+    accountId,
+    query,
+    brand,
+    pack,
+    view: shop ? (shopFilter === 'low' ? ('low' as const) : ('all' as const)) : view,
+    sort: table.sort,
+  };
   const proposals = new Map(state.proposals.map((proposal) => [proposal.listingId, proposal]));
   const reviewDraftIds = inventoryReviewDraftIds(state, proposals);
-  const groups = inventoryGroups(state, filters, reviewDraftIds);
-  const filterKey = JSON.stringify(filters);
+  const allGroups = inventoryGroups(state, filters, reviewDraftIds, shop ? shopRows : undefined);
+  const groups =
+    shop && ['mapped', 'review', 'drafts'].includes(shopFilter)
+      ? allGroups
+          .map((g) => ({
+            ...g,
+            shop: g.shop?.filter(
+              (r) =>
+                shopFilter === 'mapped' ||
+                (shopFilter === 'review' ? checkShop(r) : !!r.link?.draft),
+            ),
+          }))
+          .filter((g) => g.shop?.length)
+      : allGroups;
+  const shopIds = groups.flatMap((g) => g.shop?.map((r) => String(r.product.id)) ?? []);
+  const filterKey = JSON.stringify(shop ? { ...filters, shopFilter } : filters);
   const [position, setPosition] = useState(() => {
     const target = initialListing
       ? groups.findIndex((group) =>
@@ -183,7 +236,12 @@ export function InventoryScreen({
       pendingFocus.current = undefined;
     }
   }, [active, state.listings, page]);
-  const scope = actionScope(state, filters, selected, groups);
+  const scope = shop
+    ? selected.length
+      ? mapped.map((r) => String(r.product.id)).filter((id) => selected.includes(id))
+      : shopIds
+    : actionScope(state, filters, selected, groups);
+  const shopDrafts = mapped.filter((r) => r.link?.draft && scope.includes(String(r.product.id)));
   const selectedListingIds = selected.length ? scope : [];
   // Calculating in Saved proposals can remove matching rows from that view.
   const scopeKey = JSON.stringify([
@@ -215,7 +273,8 @@ export function InventoryScreen({
   );
   const company = state.companies.find((value) => value.id === companyId);
   const reservations = state.inventoryReservations?.[companyId];
-  const refreshFeedback = workspace.inventoryRefreshFeedback(companyId, accountId);
+  const refreshAccount = shop ? '' : accountId;
+  const refreshFeedback = workspace.inventoryRefreshFeedback(companyId, refreshAccount);
   const checkingReservations =
     openingCheck.pending ||
     company?.checkingReservations ||
@@ -255,12 +314,13 @@ export function InventoryScreen({
   async function refreshInventory() {
     if (busy || refreshFeedback?.pending) return;
     setLastCalculation(null);
-    const scope = [company?.name, account?.name].filter(Boolean).join(' / ');
+    const scope = [company?.name, shop ? undefined : account?.name].filter(Boolean).join(' / ');
     await workspace.refreshInventory(
       companyId,
-      accountId,
+      refreshAccount,
       scope ? 'Refreshing inventory for ' + scope : 'Refreshing inventory',
     );
+    if (shop && connected && !shop.busy) await shop.run('preview');
   }
   const sellerAccounts = useMemo(
     () => new Map(state.accounts.map((seller) => [seller.id, seller])),
@@ -275,21 +335,27 @@ export function InventoryScreen({
       (!accountId || listing.accountId === accountId),
   );
   const selectedIds = new Set(selected);
-  const selectedPausedIds = companyListings
-    .filter((listing) => listing.paused && selectedIds.has(listing.id))
-    .map((listing) => listing.id);
+  const selectedPausedIds = shop
+    ? mapped
+        .filter((r) => r.link?.paused && selectedIds.has(String(r.product.id)))
+        .map((r) => String(r.product.id))
+    : companyListings
+        .filter((listing) => listing.paused && selectedIds.has(listing.id))
+        .map((listing) => listing.id);
   const selectedBillingMapping =
-    selected.length === 1
+    !shop && selected.length === 1
       ? companyListings.find(
           (listing) => selectedIds.has(listing.id) && billingOnlyMapping(listing),
         )
       : undefined;
   const lowStock = companyItems.filter(isLowStock).length;
   const expandableItemIds = groups
-    .filter(({ listings }) => listings.length > 0)
+    .filter(({ item, listings }) => (shop ? shopRows.has(item.id) : listings.length > 0))
     .map(({ item }) => item.id);
   const allExpanded = expandableItemIds.every(isExpanded);
-  const visibleIds = groups.flatMap((group) => group.listings.map((listing) => listing.id));
+  const visibleIds = shop
+    ? shopIds
+    : groups.flatMap((group) => group.listings.map((listing) => listing.id));
   const filteredListings = new Set(visibleIds);
   const visibleListings = new Set(
     pageGroups.flatMap((group) => group.listings.map((listing) => listing.id)),
@@ -368,7 +434,7 @@ export function InventoryScreen({
     );
   }
   const reviewIds = scope.filter((id) => reviewDraftIds.has(id) && !blockedIds.has(id));
-  const scopedProposalCount = reviewIds.length;
+  const scopedProposalCount = shop ? shopDrafts.length : reviewIds.length;
   const savedDrafts = companyListings.filter((listing) => reviewDraftIds.has(listing.id));
   const blockedDrafts = savedDrafts.filter(({ id }) => {
     const draft = proposals.get(id);
@@ -379,9 +445,11 @@ export function InventoryScreen({
   ].sort();
   const packOptions = [
     ...new Set(
-      companyListings
-        .map((listing) => listing.packSize)
-        .filter((value): value is number => value !== null),
+      shop
+        ? mapped.map((r) => r.link?.packSize ?? 1)
+        : companyListings
+            .map((listing) => listing.packSize)
+            .filter((value): value is number => value !== null),
     ),
   ].sort((a, b) => a - b);
   // A refresh or remapping can remove the selected option while Inventory is open.
@@ -478,49 +546,70 @@ export function InventoryScreen({
     <>
       <header className="inventory-heading">
         <div className="inventory-toolbar">
-          <h1>Inventory</h1>
-          {company && companyItems.length > 0 && (
-            <div className="company-sync">
-              <details className="sync-description">
-                <summary>
-                  <strong>Automatic stock updates</strong>
-                  <span className={company.automation ? 'sync-enabled' : 'sync-disabled'}>
-                    {company.automation ? 'On' : 'Off'}
-                  </span>
-                  <span className="sync-scope">Across all sellers</span>
-                  <Icon name="chevron" />
-                </summary>
-                <small>
-                  {state.mode === 'demo' ? 'Simulates updates' : 'Updates marketplace stock'} for
-                  eligible listings across all seller accounts for {company.name}. Checks include
-                  Tally stock changes, changes to stock kept back, and verified marketplace sales
-                  that reduce shared stock. When automatic updates are on, eligible listings can
-                  sync while a review is open.
-                </small>
-              </details>
-              <div className="company-sync-actions">
-                {!company.automation && (
+          <div className="market-heading">
+            <h1>Inventory</h1>
+            {onMarketChange && !state.viewer && (
+              <div className="od-tabs" role="group" aria-label="Inventory marketplace">
+                {['Flipkart', 'Odoo'].map((name, i) => (
                   <button
-                    className="button secondary compact"
-                    disabled={state.viewer || !!busy}
-                    onClick={() => void openAutomation(true)}
+                    key={name}
+                    aria-pressed={!!shop === !!i}
+                    disabled={!!busy || !!shop?.working}
+                    onClick={() => onMarketChange(!!i)}
                   >
-                    Try one listing
+                    {name}
                   </button>
-                )}
-                <button
-                  className={company.automation ? 'text-button' : 'button secondary compact'}
-                  disabled={state.viewer || !!busy}
-                  onClick={() =>
-                    company.automation ? disableAutomation() : void openAutomation(false)
-                  }
-                >
-                  {company.automation ? 'Turn off automatic updates' : 'Review automatic updates'}
-                </button>
+                ))}
               </div>
-            </div>
+            )}
+          </div>
+          {!shop && (
+            <>
+              {company && companyItems.length > 0 && (
+                <div className="company-sync">
+                  <details className="sync-description">
+                    <summary>
+                      <strong>Automatic stock updates</strong>
+                      <span className={company.automation ? 'sync-enabled' : 'sync-disabled'}>
+                        {company.automation ? 'On' : 'Off'}
+                      </span>
+                      <span className="sync-scope">Across all sellers</span>
+                      <Icon name="chevron" />
+                    </summary>
+                    <small>
+                      {state.mode === 'demo' ? 'Simulates updates' : 'Updates marketplace stock'}{' '}
+                      for eligible listings across all seller accounts for {company.name}. Checks
+                      include Tally stock changes, changes to stock kept back, and verified
+                      marketplace sales that reduce shared stock. When automatic updates are on,
+                      eligible listings can sync while a review is open.
+                    </small>
+                  </details>
+                  <div className="company-sync-actions">
+                    {!company.automation && (
+                      <button
+                        className="button secondary compact"
+                        disabled={state.viewer || !!busy}
+                        onClick={() => void openAutomation(true)}
+                      >
+                        Try one listing
+                      </button>
+                    )}
+                    <button
+                      className={company.automation ? 'text-button' : 'button secondary compact'}
+                      disabled={state.viewer || !!busy}
+                      onClick={() =>
+                        company.automation ? disableAutomation() : void openAutomation(false)
+                      }
+                    >
+                      {company.automation
+                        ? 'Turn off automatic updates'
+                        : 'Review automatic updates'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
-
           <div className="inventory-checks" role="group" aria-label="Inventory check times">
             <dl>
               <div>
@@ -539,7 +628,12 @@ export function InventoryScreen({
               </div>
               <div>
                 <dt>
-                  {account ? (
+                  {shop ? (
+                    <>
+                      <Icon name="odoo" />
+                      Odoo listings
+                    </>
+                  ) : account ? (
                     <>
                       <MarketplaceLogo marketplace={account.marketplace} />
                       <span>
@@ -555,7 +649,18 @@ export function InventoryScreen({
                   )}
                 </dt>
                 <dd>
-                  {account ? (
+                  {shop ? (
+                    connected ? (
+                      <CheckResult
+                        indicator="Refreshed"
+                        action="Shop last refreshed"
+                        at={shop.data?.checked}
+                        failed={!!shop.data?.problem}
+                      />
+                    ) : (
+                      'No shop connected'
+                    )
+                  ) : account ? (
                     <CheckResult
                       indicator="Refreshed"
                       action="Listings last refreshed"
@@ -581,7 +686,7 @@ export function InventoryScreen({
           <button
             className="button secondary"
             ref={refreshButton}
-            disabled={state.viewer || (!!busy && !refreshFeedback?.pending)}
+            disabled={state.viewer || !!shop?.working || (!!busy && !refreshFeedback?.pending)}
             aria-disabled={state.viewer || !!busy || !!refreshFeedback?.pending}
             onClick={() => void refreshInventory()}
           >
@@ -590,6 +695,16 @@ export function InventoryScreen({
           </button>
         </div>
       </header>
+      {shop && openAccounts && active && (
+        <OdooTools
+          shop={shop}
+          companyId={companyId}
+          state={state}
+          selection={selection}
+          select={selectProduct}
+          openAccounts={openAccounts}
+        />
+      )}
       {refreshFeedback?.progress && <p role="status">{refreshFeedback.progress}</p>}
       {refreshFeedback?.result && (
         <div
@@ -605,7 +720,7 @@ export function InventoryScreen({
               aria-label="Dismiss refresh result"
               onClick={() => {
                 refreshButton.current?.focus();
-                workspace.dismissInventoryRefresh(companyId, accountId);
+                workspace.dismissInventoryRefresh(companyId, refreshAccount);
               }}
             >
               <Icon name="close" />
@@ -651,8 +766,8 @@ export function InventoryScreen({
             </div>
           )}
         </section>
-        {state.accounts.length > 0 && sellerPicker}
-        {company?.automation && (
+        {!shop && state.accounts.length > 0 && sellerPicker}
+        {!shop && company?.automation && (
           <button
             className="button secondary"
             disabled={state.viewer || !!busy}
@@ -667,42 +782,81 @@ export function InventoryScreen({
     <>
       {heading}
       <div className="stat-grid inventory-summary" role="group" aria-label="Inventory views">
-        <Stat
-          selected={view === 'all'}
-          onSelect={() => setView('all')}
-          disabled={dirtyListings.length > 0}
-          label="Tally stock items"
-          value={companyItems.length}
-          detail="In this company"
-        />
-        <Stat
-          selected={view === 'mapped'}
-          onSelect={() => setView('mapped')}
-          disabled={dirtyListings.length > 0}
-          label="Mapped listings"
-          value={companyListings.length}
-          detail={account?.name || 'Across seller accounts'}
-        />
-        <Stat
-          selected={view === 'low'}
-          onSelect={() => setView('low')}
-          disabled={dirtyListings.length > 0}
-          label="Low physical stock"
-          value={lowStock}
-          detail="Based on each item's threshold"
-        />
-        <Stat
-          selected={view === 'drafts'}
-          onSelect={() => setView('drafts')}
-          disabled={dirtyListings.length > 0}
-          label="Saved proposals"
-          value={savedDrafts.length}
-          detail={
-            blockedDrafts
-              ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
-              : 'Awaiting review'
-          }
-        />
+        {shop ? (
+          <>
+            <Stat
+              selected={shopFilter === 'all'}
+              onSelect={() => setShopFilter('all')}
+              disabled={false}
+              label="Tally stock items"
+              value={companyItems.length}
+              detail="In this company"
+            />
+            <Stat
+              selected={shopFilter === 'mapped'}
+              onSelect={() => setShopFilter('mapped')}
+              disabled={false}
+              label="Mapped listings"
+              value={mapped.length}
+              detail="Odoo"
+            />
+            <Stat
+              selected={shopFilter === 'low'}
+              onSelect={() => setShopFilter('low')}
+              disabled={false}
+              label="Low physical stock"
+              value={lowStock}
+              detail="Based on each item's threshold"
+            />
+            <Stat
+              selected={shopFilter === 'drafts'}
+              onSelect={() => setShopFilter('drafts')}
+              disabled={false}
+              label="Saved proposals"
+              value={mapped.filter((r) => r.link?.draft).length}
+              detail="Awaiting review"
+            />
+          </>
+        ) : (
+          <>
+            <Stat
+              selected={view === 'all'}
+              onSelect={() => setView('all')}
+              disabled={dirtyListings.length > 0}
+              label="Tally stock items"
+              value={companyItems.length}
+              detail="In this company"
+            />
+            <Stat
+              selected={view === 'mapped'}
+              onSelect={() => setView('mapped')}
+              disabled={dirtyListings.length > 0}
+              label="Mapped listings"
+              value={companyListings.length}
+              detail={account?.name || 'Across seller accounts'}
+            />
+            <Stat
+              selected={view === 'low'}
+              onSelect={() => setView('low')}
+              disabled={dirtyListings.length > 0}
+              label="Low physical stock"
+              value={lowStock}
+              detail="Based on each item's threshold"
+            />
+            <Stat
+              selected={view === 'drafts'}
+              onSelect={() => setView('drafts')}
+              disabled={dirtyListings.length > 0}
+              label="Saved proposals"
+              value={savedDrafts.length}
+              detail={
+                blockedDrafts
+                  ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
+                  : 'Awaiting review'
+              }
+            />
+          </>
+        )}
       </div>
       <section className="inventory-panel" aria-label="Inventory table">
         {dirtyListings.length > 0 && (
@@ -753,14 +907,27 @@ export function InventoryScreen({
               {groups.length.toLocaleString()} {groups.length === 1 ? 'item' : 'items'}
             </span>
           </div>
-          {sellerPicker}
+          {shop ? (
+            <button
+              className="text-button"
+              aria-pressed={shopFilter === 'review'}
+              onClick={() => setShopFilter(shopFilter === 'review' ? 'all' : 'review')}
+            >
+              {shopFilter === 'review' ? 'Show all' : 'Needs review'} (
+              {mapped.filter(checkShop).length})
+            </button>
+          ) : (
+            sellerPicker
+          )}
         </div>
         <div className="filters">
           <label className="search-input">
             <Icon name="search" />
             <input
               aria-label="Search stock items and listings"
-              placeholder="Search item, title or SKU…"
+              placeholder={
+                shop ? 'Search item, product or reference…' : 'Search item, title or SKU…'
+              }
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -863,7 +1030,9 @@ export function InventoryScreen({
               }
               aria-disabled={calculating || undefined}
               title="Prepare drafts from saved stock and reservations. Use Refresh inventory for newer data."
-              onClick={() => void calculateInventoryScope()}
+              onClick={() =>
+                shop ? void draftShop(scope, 'calculate') : void calculateInventoryScope()
+              }
             >
               <Icon name="refresh" className={calculating ? 'spin' : ''} />
               {calculating ? 'Calculating…' : 'Calculate'}
@@ -879,12 +1048,17 @@ export function InventoryScreen({
                   : 'Prepare calculated stock for the selected paused listings. Publish to resume Tally sync.'
               }
               onClick={() => {
-                if (selectedBillingMapping) {
+                if (shop) void draftShop(selectedPausedIds, 'resume');
+                else if (selectedBillingMapping) {
                   const item = companyItems.find(
                     (entry) => entry.id === selectedBillingMapping.itemId,
                   );
                   if (item)
-                    setMapping({ item, listingId: selectedBillingMapping.id, setupStock: true });
+                    setMapping({
+                      item,
+                      listingId: selectedBillingMapping.id,
+                      setupStock: true,
+                    });
                 } else void calculate(selectedPausedIds, 'resume');
               }}
             >
@@ -896,7 +1070,11 @@ export function InventoryScreen({
                 state.viewer || !!busy || !selectedListingIds.length || dirtyListings.length > 0
               }
               title="Prepare zero-stock drafts for the selected listings. Review before publishing."
-              onClick={() => void calculate(selectedListingIds, 'zero')}
+              onClick={() =>
+                shop
+                  ? void draftShop(selectedListingIds, 'zero')
+                  : void calculate(selectedListingIds, 'zero')
+              }
             >
               <span className="zero-symbol" aria-hidden="true">
                 0
@@ -906,7 +1084,7 @@ export function InventoryScreen({
             <button
               className="button primary compact"
               disabled={state.viewer || !!busy || !scopedProposalCount || dirtyListings.length > 0}
-              onClick={() => void openReview()}
+              onClick={() => (shop ? reviewShop(shopDrafts) : void openReview())}
             >
               {blockedIds.size > 0 && scopedProposalCount
                 ? 'Review ready drafts'
@@ -918,7 +1096,26 @@ export function InventoryScreen({
             </button>
           </div>
         </div>
-        {!!calculation?.length && (
+        {shop && active && shopReview && (
+          <OdooReview rows={shopReview} shop={shop} close={() => reviewShop(undefined)} />
+        )}
+        {shop?.data?.feedback?.length && connected ? (
+          <div className="message" role="status">
+            <div>
+              {shop.data.feedback.length > 4 ? (
+                <details>
+                  <summary>{shop.data.feedback.length} results · View details</summary>
+                  {shop.data.feedback.map((m, i) => (
+                    <p key={i}>{m}</p>
+                  ))}
+                </details>
+              ) : (
+                shop.data.feedback.map((m, i) => <p key={i}>{m}</p>)
+              )}
+            </div>
+          </div>
+        ) : null}
+        {!shop && !!calculation?.length && (
           <CalculationFeedback
             rows={calculation}
             reviewDraftIds={reviewDraftIds}
@@ -943,6 +1140,7 @@ export function InventoryScreen({
                 setBrand('');
                 setPack('');
                 setView('all');
+                setShopFilter('all');
               }}
             >
               Reset filters
@@ -986,8 +1184,19 @@ export function InventoryScreen({
                 </tr>
               </thead>
               <tbody>
-                {Array.from(mountedGroups.values(), ({ item, listings }) => (
+                {Array.from(mountedGroups.values(), ({ item, listings, shop: matches }) => (
                   <ItemRows
+                    shop={
+                      shop
+                        ? {
+                            source: shop,
+                            rows: matches ?? [],
+                            disabled: !connected || !!shop.working || !!busy,
+                            open: (productId, editPack) =>
+                              selectProduct({ item, productId, editPack }),
+                          }
+                        : undefined
+                    }
                     key={item.id}
                     item={item}
                     listings={listings}
@@ -1017,9 +1226,14 @@ export function InventoryScreen({
                         '/items/keep-back',
                         { companyId, itemId: item.id, itemVersion, keepBackUnits },
                         'Saving quantity to keep back',
-                        `Saved for ${item.name}. ${company?.automation ? 'Eligible listings will use it on their next sync.' : 'Company sync is off.'}`,
+                        shop
+                          ? `Saved for ${item.name} across all marketplaces.`
+                          : `Saved for ${item.name}. ${company?.automation ? 'Eligible listings will use it on their next sync.' : 'Company sync is off.'}`,
                       );
-                      if (result.ok) setLastCalculation(null);
+                      if (result.ok) {
+                        setLastCalculation(null);
+                        if (shop) await shop.run('status');
+                      }
                       return result;
                     }}
                     onToggleCollapse={() => setItemsExpanded([item.id], !isExpanded(item.id))}
@@ -1051,117 +1265,133 @@ export function InventoryScreen({
         )}
         {pageControls(true)}
       </section>
-      <div className="info-strip">
-        <Icon name="info" />
-        <p>
-          <strong>Review saved proposals before publishing.</strong>{' '}
-          {state.mode === 'demo'
-            ? 'This sample workspace simulates stock updates.'
-            : 'Publishing updates stock for the reviewed listings and pickup locations.'}
-        </p>
-      </div>
-      {active && review && (
-        <ReviewDialog
-          key={review.openedId}
-          state={state}
-          review={review.value}
-          onClose={() => setReview(null)}
-          onPublish={workspace.publishReview}
-          onDiscard={async (reviewId, listingId) => {
-            const result = await workspace.discardReviewedProposal(reviewId, listingId);
-            if (result.ok)
-              setReview((current) =>
-                current?.value.id === reviewId ? { ...current, value: result.value } : current,
-              );
-            return result;
-          }}
-          onReviewLatest={(ids) => openReview(ids, review.value.companyId)}
-        />
-      )}
-      {active && automationReview && !company?.automation && (
-        <AutomationDialog
-          initial={automationReview.preview}
-          startWithTrial={automationReview.trial}
-          demo={state.mode === 'demo'}
-          workspace={workspace}
-          onClose={() => setAutomationReview(null)}
-        />
-      )}
-      {mapping && (
-        <MappingDialog
-          item={state.items.find((item) => item.id === mapping.item.id) ?? mapping.item}
-          editListingId={mapping.listingId}
-          setupStock={mapping.setupStock}
-          state={state}
-          accountId={accountId}
-          busy={!!state.viewer || !!busy}
-          onClose={() => setMapping(null)}
-          onSave={async (input) => {
-            const saved = await mutate(
-              '/mappings',
-              input,
-              'Saving mapping',
-              'Mapping and Set of saved.',
-            );
-            if (!saved.ok || !lastCalculation) return saved;
-            let replacement: CalculationRow[] = [];
-            if (!input.confirmTrackedOrderPack) {
-              if (
-                !calculation?.some((row) => row.listingId === input.listingId && row.fix === 'pack')
-              )
+      {shop ? (
+        <div className="info-strip">
+          <Icon name="info" />
+          <p>
+            Only verified mappings sync. A default zero does not hide a product. Confirm web orders
+            after Tally deducts the units.{' '}
+            {shop.data?.syncQuantity &&
+              'Shop quantity is informational and does not limit checkout.'}
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="info-strip">
+            <Icon name="info" />
+            <p>
+              <strong>Review saved proposals before publishing.</strong>{' '}
+              {state.mode === 'demo'
+                ? 'This sample workspace simulates stock updates.'
+                : 'Publishing updates stock for the reviewed listings and pickup locations.'}
+            </p>
+          </div>
+          {active && review && (
+            <ReviewDialog
+              key={review.openedId}
+              state={state}
+              review={review.value}
+              onClose={() => setReview(null)}
+              onPublish={workspace.publishReview}
+              onDiscard={async (reviewId, listingId) => {
+                const result = await workspace.discardReviewedProposal(reviewId, listingId);
+                if (result.ok)
+                  setReview((current) =>
+                    current?.value.id === reviewId ? { ...current, value: result.value } : current,
+                  );
+                return result;
+              }}
+              onReviewLatest={(ids) => openReview(ids, review.value.companyId)}
+            />
+          )}
+          {active && automationReview && !company?.automation && (
+            <AutomationDialog
+              initial={automationReview.preview}
+              startWithTrial={automationReview.trial}
+              demo={state.mode === 'demo'}
+              workspace={workspace}
+              onClose={() => setAutomationReview(null)}
+            />
+          )}
+          {mapping && (
+            <MappingDialog
+              item={state.items.find((item) => item.id === mapping.item.id) ?? mapping.item}
+              editListingId={mapping.listingId}
+              setupStock={mapping.setupStock}
+              state={state}
+              accountId={accountId}
+              busy={!!state.viewer || !!busy}
+              onClose={() => setMapping(null)}
+              onSave={async (input) => {
+                const saved = await mutate(
+                  '/mappings',
+                  input,
+                  'Saving mapping',
+                  'Mapping and Set of saved.',
+                );
+                if (!saved.ok || !lastCalculation) return saved;
+                let replacement: CalculationRow[] = [];
+                if (!input.confirmTrackedOrderPack) {
+                  if (
+                    !calculation?.some(
+                      (row) => row.listingId === input.listingId && row.fix === 'pack',
+                    )
+                  )
+                    return saved;
+                  const listing = saved.value.listings.find((row) => row.id === input.listingId);
+                  const checked = await workspace.calculate(
+                    companyId,
+                    [input.listingId],
+                    lastCalculation.action,
+                    listing?.version,
+                  );
+                  if (!checked.ok) return saved;
+                  replacement = checked.value;
+                }
+                // A first stock source applies the seller's new sync choice and rechecks stock itself.
+                setLastCalculation((previous) =>
+                  previous?.scope === scopeKey
+                    ? {
+                        ...previous,
+                        rows: previous.rows.flatMap((row) =>
+                          row.listingId === input.listingId ? replacement : [row],
+                        ),
+                      }
+                    : previous,
+                );
                 return saved;
-              const listing = saved.value.listings.find((row) => row.id === input.listingId);
-              const checked = await workspace.calculate(
-                companyId,
-                [input.listingId],
-                lastCalculation.action,
-                listing?.version,
-              );
-              if (!checked.ok) return saved;
-              replacement = checked.value;
-            }
-            // A first stock source applies the seller's new sync choice and rechecks stock itself.
-            setLastCalculation((previous) =>
-              previous?.scope === scopeKey
-                ? {
-                    ...previous,
-                    rows: previous.rows.flatMap((row) =>
-                      row.listingId === input.listingId ? replacement : [row],
-                    ),
-                  }
-                : previous,
-            );
-            return saved;
-          }}
-        />
-      )}
-      {removeListing && (
-        <RemoveMappingDialog
-          listing={removeListing}
-          account={state.accounts.find((seller) => seller.id === removeListing.accountId)}
-          busy={!!state.viewer || !!busy}
-          onClose={() => setRemoveListing(null)}
-          onRemove={() =>
-            mutate(
-              '/mappings/remove',
-              {
-                companyId,
-                listingId: removeListing.id,
-                listingVersion: removeListing.version,
-                leaveRemoteStock: true,
-              },
-              'Removing mapping',
-              'Mapping removed. Marketplace stock was left unchanged.',
-            )
-          }
-        />
-      )}
-      {historyListing && (
-        <HistoryDialog
-          listing={historyListing}
-          events={state.activity}
-          onClose={() => setHistoryListing(null)}
-        />
+              }}
+            />
+          )}
+          {removeListing && (
+            <RemoveMappingDialog
+              listing={removeListing}
+              account={state.accounts.find((seller) => seller.id === removeListing.accountId)}
+              busy={!!state.viewer || !!busy}
+              onClose={() => setRemoveListing(null)}
+              onRemove={() =>
+                mutate(
+                  '/mappings/remove',
+                  {
+                    companyId,
+                    listingId: removeListing.id,
+                    listingVersion: removeListing.version,
+                    leaveRemoteStock: true,
+                  },
+                  'Removing mapping',
+                  'Mapping removed. Marketplace stock was left unchanged.',
+                )
+              }
+            />
+          )}
+          {historyListing && (
+            <HistoryDialog
+              listing={historyListing}
+              events={state.activity}
+              onClose={() => setHistoryListing(null)}
+            />
+          )}
+        </>
       )}
     </>
   );
