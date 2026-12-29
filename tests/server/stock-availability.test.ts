@@ -269,8 +269,8 @@ function returned(order: FlipkartBillingOrder): FlipkartBillingOrder {
   };
 }
 
-test('a slow bill read does not consume the next listing’s order reuse period', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+test('Publish shares verified books until two minutes from the order cutoff, including bill time', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-20T08:00Z') });
   const s = setup(t);
   s.confirm();
   s.source.beforeBills = async () => t.mock.timers.tick(21_000);
@@ -278,9 +278,49 @@ test('a slow bill read does not consume the next listing’s order reuse period'
   for (let listing = 0; listing < 3; listing++)
     assert.equal((await s.available(batch)).reservedUnits, 1);
   assert.equal(s.source.orderReads, 1);
-  t.mock.timers.tick(20_001);
+  t.mock.timers.tick(99_000);
+  await s.available(batch);
+  assert.equal(s.source.orderReads, 1);
+  t.mock.timers.tick(1);
   await s.available(batch);
   assert.equal(s.source.orderReads, 2);
+});
+
+test('overlapping publications share a single renewal and never extend the original cutoff', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-20T08:00Z') });
+  const s = setup(t);
+  s.confirm();
+  const batches = [{}, {}, {}];
+  s.source.beforeBills = async () => t.mock.timers.tick(30_000);
+  for (const batch of batches) await s.available(batch);
+  assert.equal(s.source.orderReads, 3, 'each new Publish starts fresh');
+  for (const batch of batches) await s.available(batch);
+  assert.equal(s.source.orderReads, 3);
+  t.mock.timers.tick(90_001);
+  for (const batch of batches) await s.available(batch);
+  assert.equal(s.source.orderReads, 4);
+  assert.equal(s.source.dates.length, 8, 'two Tally reads per order scan');
+});
+
+test('Publish follows a newer reservation scan and rechecks a later Tally balance change', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  await s.scan();
+  const batch = {};
+  const initial = await s.available(batch);
+  assert.equal(s.source.orderReads, 2);
+  s.orders.get('seller-0')!.push({
+    ...s.orders.get('seller-0')![0],
+    orderItemId: 'another',
+    orderId: 'second',
+  });
+  await s.scan();
+  assert.throws(initial.verify, /changed/);
+  assert.equal((await s.available(batch)).available, 4);
+  assert.equal(s.source.orderReads, 3);
+  s.setStock(5);
+  assert.equal((await s.available(batch)).available, 3);
+  assert.equal(s.source.orderReads, 4);
 });
 
 function billedDelivery(t: TestContext) {
@@ -3511,7 +3551,32 @@ test('stock and bills use one Indian business day, and the next day invalidates 
   assert.throws(result.verify, /business date changed/);
 });
 
-test('evidence is shared within one publication pass and independently refreshed on the next', async (t) => {
+test('a partial scan cannot replace another publication’s complete reservation check', async (t) => {
+  const s = setup(t);
+  s.confirm();
+  const batch = {};
+  const complete = await s.available(batch);
+  s.source.unavailable = 'seller-0';
+  const offline = await s.available({});
+  assert.ok(offline.fallback);
+  assert.equal((await s.available(batch)).scan, complete.scan);
+  assert.equal(s.source.orderReads, 2);
+});
+
+test('a new Indian business day forces a fresh check within an active publication', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-20T18:29:55Z') });
+  const s = setup(t);
+  s.confirm();
+  const batch = {};
+  const old = await s.available(batch);
+  t.mock.timers.tick(10_000);
+  assert.throws(old.verify, /business date changed/);
+  assert.equal((await s.available(batch)).available, 5);
+  assert.equal(s.source.orderReads, 2);
+  assert.deepEqual(s.source.dates.slice(-2), ['2026-11-21', '2026-11-21']);
+});
+
+test('each publication starts fresh and earlier passes adopt the new check', async (t) => {
   const s = setup(t);
   s.confirm();
   let balanceReads = 0;
@@ -3528,7 +3593,8 @@ test('evidence is shared within one publication pass and independently refreshed
     .push({ ...s.orders.get('seller-0')![0], orderItemId: 'another', orderId: 'another-order' });
   assert.equal((await s.available({})).available, 4);
   assert.equal(balanceReads, 4);
-  await assert.rejects(s.available(batch), /changed/);
+  assert.equal((await s.available(batch)).available, 4);
+  assert.equal(balanceReads, 4, 'an active pass follows the newer verified result');
 });
 
 test('a later cancellation cannot free previously dispatched stock; a long gap requires reconciliation', async (t) => {

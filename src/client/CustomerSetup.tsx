@@ -243,15 +243,16 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           In Review changes, check the quantity and the sync action for each pickup location.
-          Publish checks again. Publishing 2 of 5 means Stockbridge is working on the second
-          eligible listing. Check the results for each pickup. Publishing a manual quantity pauses
-          sync there. A pickup stays paused until you successfully publish its resume proposal, even
-          if its stock already matches. A matching active listing needs no update. Discard clears
-          that row’s saved proposal. Closing review keeps the other drafts. If the calculation
-          changes before Publish, review the new quantity before sending it. Other eligible listings
-          can still publish. Calculate groups blocked listings by reason. Expand the affected
-          listings to see their SKUs and pickup locations. For a changed package count, choose Fix
-          Set of beside the listing.
+          Publish checks again. Listings can share a verified stock check for up to two minutes from
+          the start of the order scan. A newer verified check takes over when available. Publishing
+          2 of 5 means Stockbridge is working on the second eligible listing. Check the results for
+          each pickup. Publishing a manual quantity pauses sync there. A pickup stays paused until
+          you successfully publish its resume proposal, even if its stock already matches. A
+          matching active listing needs no update. Discard clears that row’s saved proposal. Closing
+          review keeps the other drafts. If the calculation changes before or during Publish, review
+          the new quantity before sending it. Other eligible listings can still publish. Calculate
+          groups blocked listings by reason. Expand the affected listings to see their SKUs and
+          pickup locations. For a changed package count, choose Fix Set of beside the listing.
         </p>
         <p>
           For a Tally stock change or a reviewed calculation on an unpaused listing, Flipkart can
