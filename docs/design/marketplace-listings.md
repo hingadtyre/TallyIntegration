@@ -5,8 +5,8 @@
 ## Confirmed scope
 
 - Show a row for each seller account in Marketplaces. The first version must support multiple Flipkart seller accounts, with independent credentials, connection status and dashboards. Future marketplaces should fit the same navigation pattern.
-- Choosing **Open listings** on a row shows that seller account's marketplace listings, including listings without a Tally mapping. Listings come from Flipkart, not from the selected Tally company's stock items.
-- This is a separate marketplace-management view. Selecting or connecting a Tally company is not a prerequisite. Existing Inventory remains the company-scoped Tally synchronization workspace.
+- Choosing **Open listings** on a row shows that seller account's saved Flipkart or Odoo catalogue, including listings without a Tally mapping. The Odoo catalogue shows product identity, website visibility, the observed quantity when managed and the Tally mapping. **Open inventory** selects that shop and its linked Tally company for mapping and sync.
+- This is a separate marketplace-management view. A Flipkart seller can be configured without a Tally company. An Odoo shop is linked to a Tally company during setup, and its catalogue opens independently of the current Inventory selection. Inventory remains the company-scoped Tally synchronization workspace.
 - Use the Seller Hub listing page as the interaction reference: product/title, SKU, MRP, price, stock, settlement where supported, search and filters. The seller wants real marketplace edits, not only local stock proposals.
 - The first version includes stock, MRP and seller selling-price editing. The seller accepted an Open in Flipkart action for settlement until a supported API is verified. Creating products, order management and full Seller Hub feature parity have not been requested for this flow.
 - Each stock or price editor has its own Apply action, following Seller Hub. There is no required global Review changes -> Publish step for this view.

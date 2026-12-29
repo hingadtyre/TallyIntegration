@@ -657,10 +657,16 @@ export function InventoryScreen({
                     connected ? (
                       <CheckResult
                         indicator="Refreshed"
-                        action="Shop last refreshed"
+                        action="Listings last refreshed"
                         at={shop.data?.checked}
                         failed={!!shop.data?.problem}
                       />
+                    ) : !shop.data ? (
+                      shop.error ? (
+                        'Could not load listings'
+                      ) : (
+                        'Loading listings…'
+                      )
                     ) : (
                       'No shop connected'
                     )
