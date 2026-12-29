@@ -634,8 +634,8 @@ export function InventoryScreen({
                 <dt>
                   {shop ? (
                     <>
-                      <OdooLogo />
-                      Listings
+                      <OdooLogo compact decorative />
+                      Odoo listings
                     </>
                   ) : account ? (
                     <>

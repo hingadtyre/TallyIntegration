@@ -5,7 +5,22 @@ import { SearchablePicker } from './SearchablePicker.js';
 
 type Marketplace = SellerAccount['marketplace'];
 
-export function OdooLogo({ decorative = false }: { decorative?: boolean }) {
+export function OdooLogo({
+  compact = false,
+  decorative = false,
+}: {
+  compact?: boolean;
+  decorative?: boolean;
+}) {
+  if (compact) {
+    return (
+      <span
+        className="odoo-mark"
+        role={decorative ? undefined : 'img'}
+        aria-label={decorative ? undefined : 'Odoo'}
+      />
+    );
+  }
   return <img className="odoo-logo" src="/odoo.png" alt={decorative ? '' : 'Odoo'} width={44} />;
 }
 

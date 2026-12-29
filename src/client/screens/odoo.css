@@ -145,11 +145,13 @@
   height: auto;
   flex-shrink: 0;
 }
-.inventory-seller .odoo-logo {
-  grid-column: 1 / 3;
-}
-.field.searchable-picker .searchable-picker-prefix:has(.odoo-logo) + input {
-  padding-inline-start: 62px;
+.odoo-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  /* The purple o occupies the bottom-left 38px square of the 155px wordmark. */
+  background: url('/odoo.png') left bottom / 408% auto no-repeat;
 }
 .od-sync {
   margin: 20px 0 16px;

@@ -34,7 +34,7 @@ function choices(state: Snapshot, companyId: string) {
         platform: 'Odoo',
         name: shop.host,
         problem: !!shop.problem,
-        icon: <OdooLogo />,
+        icon: <OdooLogo compact />,
       });
   return accounts;
 }
@@ -147,8 +147,7 @@ export function InventoryAccountPicker({
         renderOption={(a) => (
           <span className={a.platform ? 'inventory-seller' : 'inventory-seller add-account'}>
             {a.icon}
-            {a.platform === 'Flipkart' && <strong aria-hidden="true">{a.platform}</strong>}{' '}
-            <span>{a.name}</span>
+            {a.platform && <strong aria-hidden="true">{a.platform}</strong>} <span>{a.name}</span>
             {a.problem && <small>Needs attention</small>}
           </span>
         )}
