@@ -99,6 +99,7 @@ export interface ShopLink {
   changed?: string;
 }
 export interface ShopSummary {
+  ordersCheckedThrough?: string;
   connectionCheckedAt?: string;
   connectionCheckFailed?: boolean;
   catalogueCheckedAt?: string;
@@ -111,11 +112,14 @@ export interface ShopSummary {
   problem?: string;
 }
 export interface ShopContribution {
+  orders?: { order: string; units: number }[];
   host: string;
   units: number;
   checkedAt?: string;
 }
 export interface ShopRow {
+  missingFromCatalogue?: boolean;
+  usingSaved?: boolean;
   contributions?: ShopContribution[];
   product: ShopProduct;
   link?: ShopLink;

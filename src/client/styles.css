@@ -1207,8 +1207,9 @@ small {
 .inventory-checks .check-receipt {
   grid-column: 1/-1;
 }
-.inventory-checks .website-check-time {
-  display: block;
+.inventory-checks .reservation-receipt {
+  display: grid;
+  gap: 2px;
 }
 .inventory-checks dd time {
   white-space: normal;
@@ -4689,9 +4690,16 @@ small {
   font-size: var(--font-body);
   font-variant-numeric: tabular-nums;
 }
+.available-amount > span {
+  display: block;
+}
+.reserved-quantity,
+.reservation-line {
+  font-variant-numeric: tabular-nums;
+}
 .keep-back-balance strong {
   display: block;
-  padding-block: 5px;
+  padding-block: 4px;
   color: var(--teal-dark);
   font-size: var(--font-body);
   font-variant-numeric: tabular-nums;
@@ -4699,7 +4707,7 @@ small {
 }
 .keep-back-balance small {
   display: block;
-  margin-top: 3px;
+  margin-top: 4px;
 }
 .keep-back-edit-details {
   grid-column: 1 / -1;

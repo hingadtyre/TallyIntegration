@@ -8,6 +8,7 @@ import {
   type VerifiedItemReservations,
 } from '../shared/contracts.js';
 import { startTrackingMessage } from '../shared/stock-coverage.js';
+import { shopOrderCutoff } from './odoo-policy.js';
 import { websiteReservation } from './website-reservations.js';
 import { availableForMarketplaces } from '../domain/stock-policy.js';
 import { desiredStock } from './proposals.js';
@@ -135,6 +136,9 @@ export function savedFlipkartReservations(
       units: observation.units,
       checkedAt: observation.checkedAt,
       fallback: !!observation.sources,
+      ...((observation.sources || observation.orderScanComplete === false) && {
+        ordersCheckedThrough: shopOrderCutoff(item, observation) ?? null,
+      }),
     };
   };
 }

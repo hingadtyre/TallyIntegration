@@ -200,6 +200,11 @@ test('Odoo opens its full saved catalogue and links to the selected shop’s Inv
       reason: '',
     })),
   };
+  shop.rows.push({
+    ...shop.rows[0],
+    product: { ...products[0], name: 'Removed product', id: 99 },
+    missingFromCatalogue: true,
+  });
   const odooRequests: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/state') return response(state);
@@ -217,6 +222,7 @@ test('Odoo opens its full saved catalogue and links to the selected shop’s Inv
   fireEvent.click(card.getByRole('button', { name: 'Open listings' }));
   await screen.findByText(products[0].name);
   assert.ok(screen.getByText(products[1].name));
+  assert.equal(screen.queryByText('Removed product'), null);
   assert.ok(screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh listings' }).disabled);
   fireEvent.change(screen.getByRole('combobox', { name: 'Listing status' }), {
     target: { value: 'hidden' },

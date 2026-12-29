@@ -475,6 +475,7 @@ class ShopSession {
         const row = planRow(s, link.product, link, items.get(link.itemId), lines, reservations);
         rows.push({
           ...row,
+          missingFromCatalogue: true,
           contributions: pools.get(link.itemId)?.shops,
           lines: (own.get(link.itemId)?.lines ?? []).filter(
             (o) => o.variant === link.product.variant,

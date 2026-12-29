@@ -219,6 +219,9 @@ Evidence that a Flipkart order item was billed through the selected Tally compan
 **Previous bill match**:
 An **order-to-bill match** verified on an earlier check and awaiting confirmation from Tally. The bill number, date and matching method identify what was verified then.
 
+**Order cutoff**:
+The latest time through which a marketplace order check covered the participating **seller accounts** for a **Tally company**. Each **Odoo shop** has its own cutoff. A later Tally bill check can change a reservation without changing the order cutoff.
+
 **Unbilled stock reservation**:
 The units of a **Tally stock item** committed to a verified order while its stock deduction is outstanding. Each replacement has its own outstanding quantity, even when it shares the original order ID. Releasing the reservation removes that commitment from shared availability and leaves the recorded Tally balance untouched.
 

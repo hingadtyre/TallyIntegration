@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { saleDay } from '../../domain/sale-day.js';
 import { fieldLabels, type BillField } from '../../shared/billing-contracts.js';
 import type {
@@ -30,6 +30,7 @@ export function OdooOrderMatching({
   const [data, setData] = useState<WebsiteOrderMatching>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [readError, setReadError] = useState('');
   const [settingUp, setSettingUp] = useState(false);
   const [target, setTarget] = useState<WebsiteOrder>();
   const [unlink, setUnlink] = useState<WebsiteOrder>();
@@ -39,15 +40,45 @@ export function OdooOrderMatching({
   const [search, setSearch] = useState('');
   const [load, setLoad] = useState(0);
   const [page, setPage] = useState(1);
+  const loaded = useRef<number | undefined>(undefined);
+  const editing = settingUp || !!target || !!unlink || saving;
   useEffect(() => {
+    if (editing) return;
     const controller = new AbortController();
-    requestJson<WebsiteOrderMatching>('/odoo/orders', { host, companyId }, controller.signal)
-      .then(setData)
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError(errorMessage(cause));
-      });
-    return () => controller.abort();
-  }, [host, companyId, load]);
+    let pending = false;
+    async function read() {
+      if (pending) return;
+      pending = true;
+      try {
+        const result = await requestJson<WebsiteOrderMatching>(
+          '/odoo/orders',
+          { host, companyId },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          loaded.current = load;
+          setData(result);
+          setReadError('');
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted) setReadError(errorMessage(cause));
+      } finally {
+        pending = false;
+      }
+    }
+    if (loaded.current !== load) {
+      void read();
+    }
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void read();
+    }, 30000);
+    window.addEventListener('focus', read);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener('focus', read);
+    };
+  }, [host, companyId, load, editing]);
 
   async function refresh() {
     if (saving) return;
@@ -150,21 +181,26 @@ export function OdooOrderMatching({
             >
               {data?.rule ? 'Edit bill matching setup' : 'Set up bill matching'}
             </button>
-            <button className="button secondary" onClick={() => void refresh()} disabled={saving}>
+            <button
+              className="button secondary"
+              onClick={() => void refresh()}
+              disabled={saving || !data}
+            >
               <Icon name="refresh" />
-              {saving ? 'Refreshing tracked orders…' : 'Refresh tracked orders'}
+              {saving && !unlink ? 'Refreshing tracked orders…' : 'Refresh tracked orders'}
             </button>
           </div>
         )}
       </div>
-      {error && !unlink && (
+      {(error || readError) && !unlink && (
         <div className="message error" role="alert">
-          {error}
+          {error || readError}
           {!data && (
             <button
               className="button secondary"
               onClick={() => {
                 setError('');
+                setReadError('');
                 setLoad(load + 1);
               }}
             >
@@ -178,7 +214,7 @@ export function OdooOrderMatching({
           {data.problem}
         </p>
       )}
-      {!data && !error && <p role="status">Loading website orders…</p>}
+      {!data && !error && !readError && <p role="status">Loading website orders…</p>}
       {data && (
         <section className="panel marketplace-listings" aria-label="Website orders">
           <div className="marketplace-filters">

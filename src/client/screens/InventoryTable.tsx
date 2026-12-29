@@ -152,11 +152,7 @@ export function ItemRows({
               <span className="parent-observation">Observed {time(item.observedAt)}</span>
             </div>
             <KeepBackEditor
-              shop={
-                shop
-                  ? { row: shop.rows.find((r) => r.balance !== undefined) ?? shop.rows[0] }
-                  : undefined
-              }
+              shop={!!shop}
               item={item}
               accounts={accounts}
               reservations={reservations}

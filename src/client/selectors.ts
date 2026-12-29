@@ -1,5 +1,6 @@
 import { availableForMarketplaces } from '../domain/stock-policy.js';
 import {
+  reservationIssue,
   calculatedStockMatchesObservation,
   type Listing,
   type Snapshot,
@@ -68,7 +69,7 @@ export function inventoryGroups(
 ): ItemGroup[] {
   const terms = filters.query.toLocaleLowerCase().match(/\S+/gu) ?? [];
   const drafts =
-    filters.view === 'drafts' ? (reviewDraftIds ?? inventoryReviewDraftIds(state)) : null;
+    !shop && filters.view === 'drafts' ? (reviewDraftIds ?? inventoryReviewDraftIds(state)) : null;
   const byItem = new Map<string, Listing[]>();
   if (!shop)
     for (const listing of state.listings) {
@@ -90,7 +91,9 @@ export function inventoryGroups(
       if (shop) {
         const children = shop.get(item.id) ?? [];
         const matching = children.filter(
-          ({ product: p, link }) =>
+          ({ product: p, link, missingFromCatalogue }) =>
+            (!(filters.view === 'mapped' || filters.view === 'drafts') || !missingFromCatalogue) &&
+            (filters.view !== 'drafts' || !!link?.draft) &&
             (!filters.pack || String(link?.packSize ?? 1) === filters.pack) &&
             remainingTerms.every((t) =>
               [p.name, p.id, p.reference].join(' ').toLocaleLowerCase().includes(t),
@@ -101,7 +104,12 @@ export function inventoryGroups(
           listings: [],
           shop: matching,
           visible:
-            matching.length > 0 || (!children.length && !filters.pack && !remainingTerms.length),
+            matching.length > 0 ||
+            (filters.view !== 'mapped' &&
+              filters.view !== 'drafts' &&
+              !children.length &&
+              !filters.pack &&
+              !remainingTerms.length),
         };
       }
       const allChildren = byItem.get(item.id) ?? [];
@@ -133,13 +141,11 @@ export function inventoryGroups(
       item.id,
       column === 'physical'
         ? item.physical
-        : shop
-          ? (shop.get(item.id)?.find((r) => r.balance !== undefined)?.balance ?? null)
-          : displayedAvailability(
-              item,
-              check?.items[item.id],
-              !!check?.blockers?.[item.id]?.length,
-            ),
+        : displayedAvailability(
+            item,
+            check?.items[item.id],
+            !!check?.blockers?.[item.id]?.length || !!reservationIssue(check, item.id),
+          ),
     ]),
   );
   return groups.sort(({ item: a }, { item: b }) => {

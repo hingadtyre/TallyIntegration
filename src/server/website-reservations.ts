@@ -1,6 +1,6 @@
-import type { InventoryReservationCheck, StockItem } from '../shared/contracts.js';
+import type { InventoryReservationCheck, Snapshot, StockItem } from '../shared/contracts.js';
 import type { ShopLink, ShopProduct, WebLine } from '../shared/odoo.js';
-import { sameProduct } from './odoo-policy.js';
+import { currentStock, savedStock, sameProduct, shopOrderCutoff } from './odoo-policy.js';
 import { InputError, isRecentObservation } from './validation.js';
 
 interface Website {
@@ -29,7 +29,18 @@ export function websitePools(value?: Website | Website[]) {
   const pools = new Map<string, Pool>();
   for (const shop of Array.isArray(value) ? value : value ? [value] : []) {
     for (const [id, part] of shopPools(shop)) {
-      const contribution = { host: shop.host ?? '', units: part.units, checkedAt: part.checked };
+      const orders = new Map<number | string, { order: string; units: number }>();
+      for (const line of part.lines) {
+        const key = line.orderId ?? line.order;
+        const units = (orders.get(key)?.units ?? 0) + line.units;
+        orders.set(key, { order: line.order, units });
+      }
+      const contribution = {
+        host: shop.host ?? '',
+        units: part.units,
+        checkedAt: part.checked,
+        orders: [...orders.values()],
+      };
       const pool = pools.get(id);
       if (!pool) {
         pools.set(id, { ...part, shops: [contribution] });
@@ -133,23 +144,75 @@ export function websiteReservation(pools: Pools, item: StockItem, seconds: numbe
 export function displayWebsiteReservations(
   pools: Pools,
   history: Record<string, InventoryReservationCheck>,
-  items: StockItem[],
-  seconds: number,
+  state: Snapshot,
 ) {
   if (!pools.size) return;
-  for (const item of items) {
+  const shared = new Set(state.listings.map((l) => l.itemId));
+  for (const item of state.items) {
     const pool = pools.get(item.id);
     if (!pool || pool.companyId !== item.companyId) continue;
-    const check = history[item.companyId];
-    const balance = check?.items[item.id];
-    if (!balance) continue;
+    const check = (history[item.companyId] ??= { items: {}, issues: {} });
+    let balance = check.items[item.id];
     try {
-      websiteReservation(pools, item, seconds);
+      websiteReservation(pools, item, state.settings.marketplaceSeconds);
     } catch {
+      // A Flipkart subtotal alone would overstate the last available quantity.
+      delete check.items[item.id];
       check.issues[item.id] = problem;
       delete check.usingSaved?.[item.id];
+      continue;
     }
+    // A website-only item needs no Flipkart history. This projection never enters seller evidence.
+    const websiteOnly = !shared.has(item.id);
+    if (websiteOnly) {
+      const offline = savedStock(state, item);
+      if (
+        (!offline && !currentStock(state, item)) ||
+        item.physical === null ||
+        !Number.isSafeInteger(item.physical) ||
+        item.keepBackPreviousUnit !== undefined
+      ) {
+        delete check.items[item.id];
+        check.issues[item.id] = 'Refresh the Tally stock item before checking availability.';
+        delete check.usingSaved?.[item.id];
+        continue;
+      }
+      balance = check.items[item.id] = {
+        unit: item.unit,
+        itemVersion: item.version,
+        physical: item.physical,
+        keepBackUnits: item.keepBackUnits,
+        checkedAt: pool.checked!,
+        units: 0,
+        bySeller: [],
+      };
+      delete check.issues[item.id];
+      delete check.usingSaved?.[item.id];
+      if (offline) {
+        balance.sources = {
+          tallyAt: item.observedAt!,
+          tallyIssue: 'Using saved Tally stock.',
+          sellers: [],
+        };
+        balance.calculatedAt = pool.checked;
+        (check.usingSaved ??= {})[item.id] = true;
+      }
+    }
+    if (!balance) {
+      check.issues[item.id] ??= 'Check reservations for the linked Flipkart sellers.';
+      continue;
+    }
+    const cutoff = !websiteOnly && shopOrderCutoff(item, balance);
+    const expired =
+      !websiteOnly &&
+      (!cutoff || !isRecentObservation(cutoff, state.settings.marketplaceSeconds * 1000));
     balance.units += pool.units;
-    balance.website = { units: pool.units, checkedAt: pool.checked, shops: pool.shops };
+    balance.website = {
+      websiteOnly,
+      ...(expired && { checkIssue: 'Waiting for a complete Flipkart order check.' }),
+      units: pool.units,
+      checkedAt: pool.checked,
+      shops: pool.shops,
+    };
   }
 }

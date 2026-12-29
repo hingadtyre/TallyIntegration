@@ -70,6 +70,15 @@ function Detail({
     p.name,
   );
   const item = items.find((i) => i.id === selected);
+  const awaitingTally =
+    !!state.companies.find((c) => c.id === companyId)?.stockIssue ||
+    state.connectorUnavailable ||
+    (state.hosted && state.connectorStatus !== 'online');
+  const publication = row.missingFromCatalogue
+    ? 'Missing from catalogue'
+    : p.published
+      ? 'Published'
+      : 'Hidden';
   const validPack =
     Number.isSafeInteger(Number(pack)) && Number(pack) >= 1 && Number(pack) <= 1000000;
   const confirmation = (
@@ -87,7 +96,7 @@ function Detail({
       {link
         ? 'Review and publish the calculated proposal to resume sync.'
         : enabled
-          ? 'Saving starts automatic updates immediately. Zero complete sets will unpublish this listing.'
+          ? 'Saving starts automatic updates immediately. Zero complete sets verified with fresh Tally stock will unpublish this listing.'
           : 'Updates are off until you turn them on for this shop.'}
     </MappingConfirmation>
   );
@@ -137,8 +146,7 @@ function Detail({
       <div className="od-detail">
         <h3>{p.name}</h3>
         <p>
-          Odoo #{p.id} - {p.reference || 'No reference'} -{' '}
-          {p.published ? 'Published' : 'Unpublished'}
+          Odoo #{p.id} - {p.reference || 'No reference'} - {publication}
         </p>
         {link && (
           <p>
@@ -163,9 +171,8 @@ function Detail({
         <div className="mapping-selected">
           <strong>{p.name}</strong>
           <p>
-            Odoo #{p.id} - {p.reference || 'No reference'} -{' '}
-            {p.published ? 'Published' : 'Unpublished'}
-            {p.quantity !== null && ' - Shop quantity ' + p.quantity}
+            Odoo #{p.id} - {p.reference || 'No reference'} - {publication}
+            {!row.missingFromCatalogue && p.quantity !== null && ' - Shop quantity ' + p.quantity}
           </p>
         </div>
       )}{' '}
@@ -176,8 +183,8 @@ function Detail({
             {[
               ['Tally', row.physical],
               ['Keep-back', row.kept],
-              ['Flipkart', row.flipkart],
-              ['Web orders', row.web],
+              ['Flipkart reserved', row.flipkart],
+              ['Odoo reserved', row.web],
               ['Sellable sets', row.available],
             ].map(([title, n]) => (
               <div key={title}>
@@ -242,6 +249,9 @@ function Detail({
         </MappingPackFields>
       )}
       {breakdown}
+      {link && awaitingTally && row.lines.length > 0 && (
+        <p>Refresh Tally stock before confirming a deduction.</p>
+      )}
       {row.lines.map((line) => (
         <div className="od-line od-order" key={line.version}>
           <span>
@@ -250,7 +260,7 @@ function Detail({
           {link && (
             <button
               className="button secondary compact"
-              disabled={busy || !item}
+              disabled={busy || !item || awaitingTally}
               onClick={() => {
                 if (
                   window.confirm(
@@ -339,6 +349,7 @@ export function useOdoo(
   readOnly: boolean,
   host: string,
   onChange?: (next: ShopDashboard) => void,
+  observeSnapshot?: () => Promise<void>,
 ) {
   const [data, setData] = useState<ShopDashboard>();
   const [error, setError] = useState('');
@@ -396,6 +407,8 @@ export function useOdoo(
       return false;
     } finally {
       seq.current++;
+      // A command can save new reservations even if a later shop write fails.
+      if (action !== 'status') await observeSnapshot?.();
       setWorking('');
     }
   };
@@ -686,7 +699,9 @@ export function OdooTools({
       </div>
     );
   const itemIds = new Set(state.items.filter((i) => i.companyId === companyId).map((i) => i.id));
-  const unmatched = data.rows.filter((r) => !r.link || !itemIds.has(r.link.itemId));
+  const unmatched = data.rows.filter(
+    (r) => !r.missingFromCatalogue && (!r.link || !itemIds.has(r.link.itemId)),
+  );
   const matches = unmatched.filter(
     (r) =>
       (!selection?.item || !r.link) &&
@@ -1121,6 +1136,7 @@ export function OdooListing({
       <td className="select-column">
         <input
           type="checkbox"
+          disabled={row.missingFromCatalogue}
           aria-label={'Select ' + title}
           checked={selected}
           onChange={toggle}
@@ -1146,7 +1162,12 @@ export function OdooListing({
               {p.name}
             </p>
             <small>
-              Odoo - {data?.host} - {p.published ? 'Published' : 'Hidden'}
+              Odoo - {data?.host} -{' '}
+              {row.missingFromCatalogue
+                ? 'Missing from catalogue'
+                : p.published
+                  ? 'Published'
+                  : 'Hidden'}
             </small>
             {row.lines.length > 0 && (
               <button className="text-button" onClick={() => open()}>
@@ -1167,23 +1188,34 @@ export function OdooListing({
         </button>
       </td>
       <td data-label="Observed stock" className="number-column">
-        {p.quantity ?? '-'}
-        <small>{p.quantity === null ? 'Visibility only' : 'Shop qty'}</small>
+        {row.missingFromCatalogue ? '—' : (p.quantity ?? '—')}
+        <small>{p.quantity === null ? 'Visibility only' : 'Shop quantity'}</small>
       </td>
       <td data-label="Proposed stock">
-        {link.draft?.quantity ?? row.available ?? '-'}
+        {row.missingFromCatalogue ? '—' : (link.draft?.quantity ?? row.available ?? '—')}
         <small>
-          {link.draft
-            ? link.draft.kind === 'zero'
-              ? 'Manual zero'
-              : link.draft.kind === 'resume'
-                ? 'Resume draft'
-                : 'Saved proposal'
-            : 'Sellable sets'}
+          {row.missingFromCatalogue
+            ? 'Unavailable'
+            : link.draft
+              ? link.draft.kind === 'zero'
+                ? 'Manual zero'
+                : link.draft.kind === 'resume'
+                  ? 'Resume draft'
+                  : 'Saved proposal'
+              : row.available === null
+                ? 'Unavailable'
+                : row.usingSaved
+                  ? 'Using saved inputs'
+                  : 'Sellable sets'}
         </small>
       </td>
       <td data-label="Policy & automation">
-        {link.paused ? (
+        {['Hold', 'Clear', 'Pause'].includes(row.action) && <small>{row.reason}</small>}
+        {row.missingFromCatalogue ? (
+          <button className="text-button" onClick={() => open()}>
+            Review mapping
+          </button>
+        ) : link.paused ? (
           <ResumeSyncButton
             sku={title}
             location=""

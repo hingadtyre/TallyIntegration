@@ -130,12 +130,14 @@ export class Store {
         connectionCheckedAt,
         connectionCheckFailed,
         catalogueCheckedAt,
+        checked,
       }) => {
         const ids = new Set(links.map((l) => l.product.id));
         return {
           connectionCheckedAt,
           connectionCheckFailed,
           catalogueCheckedAt,
+          ordersCheckedThrough: checked,
           enabled,
           syncQuantity,
           mapped: products.filter((p) => ids.has(p.id)).length,

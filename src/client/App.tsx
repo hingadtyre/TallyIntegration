@@ -42,9 +42,9 @@ function isNarrowViewport() {
 export function App() {
   const workspace = useWorkspace();
   const { state, busy, error, notice } = workspace;
-  const [billingShop, setBillingShop] = useState('');
   const [trackedViews] = useState<TrackedOrderViews>(() => new Map());
   const savedView = window.history.state?.stockbridgeView;
+  const [billingShop, setBillingShop] = useState<string>(savedView?.billingShop ?? '');
   const [selectedScreen, setScreen] = useState<Screen | null>(() =>
     Object.hasOwn(screens, savedView?.screen) ? savedView.screen : null,
   );
@@ -82,11 +82,17 @@ export function App() {
     window.history.replaceState(
       {
         ...window.history.state,
-        stockbridgeView: { screen, companyId, accountId, marketplace: odoo ? 'odoo' : 'flipkart' },
+        stockbridgeView: {
+          screen,
+          companyId,
+          accountId,
+          billingShop,
+          marketplace: odoo ? 'odoo' : 'flipkart',
+        },
       },
       '',
     );
-  }, [loaded, selectedScreen, screen, companyId, accountId, odoo]);
+  }, [loaded, selectedScreen, screen, companyId, accountId, billingShop, odoo]);
   const openingCheck = useOpeningReservationCheck(
     company,
     screen === 'inventory' && !state?.viewer,
@@ -162,12 +168,16 @@ export function App() {
     inventory.choose(id);
     if (result.value.accounts.some((a) => a.id === id)) setSelectedAccountId(id);
   }
-  function selectScreen(value: Screen, savedInventoryLoaded = false) {
-    if (value !== screen && !canSwitch(false)) return;
+  function selectScreen(value: Screen, savedInventoryLoaded = false, inventorySeller?: string) {
+    const changeSeller = !!inventorySeller && inventory.selection !== inventorySeller;
+    if (value !== screen && !canSwitch(changeSeller)) return;
+    if (changeSeller) inventory.choose(inventorySeller);
     if (value !== 'inventory') setMarketplaceTarget(null);
     setScreen(value);
     if (isNarrowViewport()) setSidebarExpanded(false);
     if (value !== screen) workspace.clearActionFeedback();
+    if (screen === 'billing' && value === 'inventory' && billingShop)
+      void workspace.observeSnapshot();
     if (
       !savedInventoryLoaded &&
       screen === 'marketplaces' &&
@@ -415,7 +425,9 @@ export function App() {
               onOpenInventory: (shop) => {
                 if (!canSwitch(true)) return;
                 setMarketplaceTarget(null);
+                if (companyId !== shop.companyId) inventorySearch.current = '';
                 setSelectedCompanyId(shop.companyId);
+                setInventoryReset((count) => count + 1);
                 inventory.choose(shopId(shop.host), shop.companyId);
                 selectScreen('inventory');
               },
@@ -442,12 +454,11 @@ export function App() {
                 }
               }
               if (!canSwitch(true)) return;
-              setSelectedCompanyId('review' in target ? target.review.companyId : target.companyId);
+              const destination = 'review' in target ? target.review.companyId : target.companyId;
+              if (companyId !== destination) inventorySearch.current = '';
+              setSelectedCompanyId(destination);
               setSelectedAccountId(target.accountId);
-              inventory.choose(
-                target.accountId,
-                'review' in target ? target.review.companyId : target.companyId,
-              );
+              inventory.choose(target.accountId, destination);
               setMarketplaceTarget(target);
               setInventoryReset((count) => count + 1);
               selectScreen('inventory', 'listingId' in target);
@@ -508,7 +519,7 @@ export function App() {
               }
               onAccountChange={changeAccount}
               onSwitchShop={() => canSwitch(true)}
-              onOpenInventory={() => selectScreen('inventory')}
+              onOpenInventory={() => selectScreen('inventory', false, accountId)}
               onConnect={() => selectScreen(companyId ? 'marketplaces' : 'connections')}
               onUnsavedChange={setUnsavedBilling}
             />

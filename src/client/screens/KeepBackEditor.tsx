@@ -34,7 +34,7 @@ export function KeepBackEditor({
   onDirty,
   onSave,
 }: {
-  shop?: { row?: import('../../shared/odoo.js').ShopRow };
+  shop?: boolean;
   item: StockItem;
   reservations?: VerifiedItemReservations;
   blockers?: ReservationBlocker[];
@@ -69,8 +69,26 @@ export function KeepBackEditor({
   const changed = draft !== null && draft.version !== item.version;
   // Polls replace snapshot objects, but an order or an outage can change the balance without
   // changing the stock item's version. Compare evidence by value and keep the draft independent.
+  const inputsChanged =
+    reservations &&
+    (needsUnitReview ||
+      reservations.itemVersion !== item.version ||
+      reservations.physical !== item.physical ||
+      reservations.unit !== item.unit ||
+      reservations.keepBackUnits !== saved);
+  const historical = failed || !!inputsChanged || !!blockers?.length;
+  // The company snapshot already includes every website and seller once.
+  const sharedPreview: OrderCheck | undefined =
+    editing && reservations?.website && !historical
+      ? {
+          itemVersion: reservations.itemVersion,
+          physical: reservations.physical,
+          reservedUnits: reservations.units,
+          savedInputs: !!reservations.sources,
+        }
+      : undefined;
   const previewKey =
-    editing && !shop
+    editing && !sharedPreview
       ? JSON.stringify([
           item.companyId,
           item.id,
@@ -80,7 +98,7 @@ export function KeepBackEditor({
           reservationStatus,
         ])
       : null;
-  const check = preview?.key === previewKey ? preview.result : null;
+  const check = sharedPreview ?? (preview?.key === previewKey ? preview.result : null);
   const verified =
     editing && typeof check === 'object' && check?.itemVersion === item.version ? check : null;
   const physical = verified?.physical ?? item.physical;
@@ -89,19 +107,11 @@ export function KeepBackEditor({
     ? valid && physical !== null
       ? availableForMarketplaces(physical, 0, amount)
       : null
-    : displayedAvailability(item, reservations, !!blockers?.length);
+    : displayedAvailability(item, reservations, historical);
   const available =
     valid && verified
       ? availableForMarketplaces(verified.physical, verified.reservedUnits, amount)
       : null;
-  const inputsChanged =
-    reservations &&
-    (needsUnitReview ||
-      reservations.itemVersion !== item.version ||
-      reservations.physical !== item.physical ||
-      reservations.unit !== item.unit ||
-      reservations.keepBackUnits !== saved);
-
   useEffect(() => {
     if (!editing) return;
     const editId = `keep-back:${item.id}`;
@@ -207,23 +217,7 @@ export function KeepBackEditor({
             Enter the quantity to keep back in {unit}.
           </p>
         )}
-        {!editing && shop ? (
-          <>
-            <div className="available-amount">
-              <span className="stock-field-label">Available</span>
-              <strong>{shop.row?.balance ?? '—'}</strong>
-            </div>
-            <div className="reservation-info">
-              <small>
-                {shop.row
-                  ? shop.row.balance !== undefined
-                    ? shop.row.web + ' web · ' + (shop.row.flipkart ?? '—') + ' Flipkart reserved'
-                    : shop.row.reason
-                  : 'Unmapped'}
-              </small>
-            </div>
-          </>
-        ) : !editing && reservations ? (
+        {!editing && reservations ? (
           <>
             <div className="available-amount">
               <span
@@ -245,7 +239,12 @@ export function KeepBackEditor({
               </strong>
             </div>
             <div className="reservation-info">
-              <ReservationDetails balance={reservations} blockers={blockers} accounts={accounts} />
+              <ReservationDetails
+                historical={historical}
+                balance={reservations}
+                blockers={blockers}
+                accounts={accounts}
+              />
               {reservations.sources && reservations.calculatedAt ? (
                 <small>Calculated {formatDateTime(reservations.calculatedAt)}</small>
               ) : (
@@ -282,25 +281,7 @@ export function KeepBackEditor({
       </div>
       {editing && (
         <div className="keep-back-edit-details">
-          {shop ? (
-            <p>
-              {shop.row?.balance !== undefined &&
-              shop.row.flipkart !== null &&
-              valid &&
-              item.physical !== null
-                ? 'Available after edit · ' +
-                  formatQuantity(
-                    availableForMarketplaces(
-                      item.physical,
-                      shop.row.web + (shop.row.flipkart ?? 0),
-                      amount,
-                    ),
-                  ) +
-                  ' ' +
-                  unit
-                : 'Refresh inventory to verify available units.'}
-            </p>
-          ) : verified ? (
+          {verified ? (
             <div aria-live="polite">
               <p>
                 <strong>
@@ -344,7 +325,7 @@ export function KeepBackEditor({
               </p>
             )}
           <p>
-            {shop
+            {shop || reservations?.website
               ? 'Keep back applies to this Tally item across all marketplaces and pack sizes.'
               : !mappedListings.length
                 ? 'This value will apply when you map a marketplace listing to this item.'

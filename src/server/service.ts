@@ -376,12 +376,7 @@ export class InventoryService {
     state.preferenceScope = this.store.preferenceScope;
     state.shops = this.store.shopSummaries();
     state.inventoryReservations = this.store.readInventoryReservations();
-    displayWebsiteReservations(
-      this.store.websitePools(),
-      state.inventoryReservations,
-      state.items,
-      state.settings.marketplaceSeconds,
-    );
+    displayWebsiteReservations(this.store.websitePools(), state.inventoryReservations, state);
     this.marketplaces?.describeAutomation(state, market, state.listings, catalog);
     const marketplaceAccounts = new Map(market.accounts.map((account) => [account.id, account]));
     for (const account of state.accounts) {

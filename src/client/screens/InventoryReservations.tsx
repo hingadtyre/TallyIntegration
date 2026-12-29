@@ -1,4 +1,4 @@
-import { MarketplaceLogo } from '../MarketplaceSeller.js';
+import { MarketplaceLogo, OdooLogo } from '../MarketplaceSeller.js';
 import { marketplaceName } from '../../shared/marketplaces.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -11,6 +11,7 @@ import type {
   SellerAccount,
 } from '../../shared/contracts.js';
 import { errorMessage, requestJson } from '../api.js';
+import type { ShopSummary } from '../../shared/odoo.js';
 import { CheckResult } from '../components.js';
 import { formatDateTime, formatQuantity } from '../format.js';
 
@@ -63,40 +64,59 @@ export function useOpeningReservationCheck(
 
 export function ReservationCheckResult({
   check,
-  showSource,
-  beforeReceipt,
+  flipkart = true,
+  shops = [],
 }: {
   check?: InventoryReservationCheck;
-  showSource?: boolean;
-  beforeReceipt?: React.ReactNode;
+  flipkart?: boolean;
+  shops?: ShopSummary[];
 }) {
   const { summary, lastSuccessfulAt, latestWholeCheckFailed, attemptedAt, ordersCheckedThrough } =
     check ?? {};
-  const partial = summary && (summary.verified > 0 || summary.saved > 0);
+  const cutoff = ordersCheckedThrough ?? lastSuccessfulAt;
   const showOrderTime = ordersCheckedThrough && ordersCheckedThrough !== lastSuccessfulAt;
+  const checked = shops.filter((shop) => shop.ordersCheckedThrough).length;
+  const hasResult = checked > 0 || (flipkart && !!cutoff);
+  const failed =
+    (flipkart && !!latestWholeCheckFailed) ||
+    shops.some((shop) => !shop.ordersCheckedThrough && !!shop.problem);
+  const partial =
+    (flipkart && latestWholeCheckFailed && !!(summary?.verified || summary?.saved)) ||
+    (checked > 0 && flipkart && (!cutoff || latestWholeCheckFailed)) ||
+    (hasResult && checked < shops.length);
   return (
-    <CheckResult
-      beforeReceipt={beforeReceipt}
-      indicator="Checked"
-      action={
-        showOrderTime || showSource
-          ? 'Flipkart orders checked through'
-          : summary && latestWholeCheckFailed
-            ? 'Last complete check through'
-            : 'Orders checked through'
-      }
-      at={showOrderTime ? ordersCheckedThrough : lastSuccessfulAt}
-      failed={latestWholeCheckFailed}
-      failureLabel={partial ? 'Partial check' : undefined}
-      emptyLabel={
-        showSource
-          ? 'Flipkart orders not checked yet.'
-          : latestWholeCheckFailed
-            ? 'No complete company check yet.'
-            : undefined
-      }
-      details={
-        (summary || showOrderTime) && (
+    <>
+      <span className="check-receipt reservation-receipt">
+        {flipkart && (
+          <span>
+            <CheckResult
+              action="Flipkart orders checked through"
+              at={cutoff}
+              emptyLabel={
+                latestWholeCheckFailed
+                  ? 'Flipkart · No complete company check yet.'
+                  : 'Flipkart · No successful check yet.'
+              }
+            />
+          </span>
+        )}
+        {shops.map((shop) => {
+          const name = shops.length > 1 ? 'Odoo · ' + shop.host : 'Odoo';
+          return (
+            <span key={shop.host}>
+              <CheckResult
+                action={name + ' orders checked through'}
+                at={shop.ordersCheckedThrough}
+                emptyLabel={
+                  name +
+                  (shop.problem ? ' · Order check unavailable.' : ' · Orders not checked yet.')
+                }
+              />
+            </span>
+          );
+        })}
+        {!flipkart && !shops.length && 'No marketplace order checks yet.'}
+        {flipkart && (summary || showOrderTime) && (
           <small className="reservation-summary">
             {[
               showOrderTime &&
@@ -116,9 +136,22 @@ export function ReservationCheckResult({
               .filter(Boolean)
               .join(' · ')}
           </small>
-        )
-      }
-    />
+        )}
+      </span>
+      <span
+        className={
+          'check-indicator ' + (failed || partial ? 'is-warning' : hasResult ? 'is-ok' : '')
+        }
+      >
+        {partial
+          ? 'Partial check'
+          : failed
+            ? 'Latest check failed'
+            : hasResult
+              ? 'Checked'
+              : 'Not checked'}
+      </span>
+    </>
   );
 }
 
@@ -142,7 +175,13 @@ function ReservationBreakdown({
   balance: VerifiedItemReservations;
   accounts: SellerAccounts;
 }) {
-  const { bySeller, sources, reservedOrders } = balance;
+  const { bySeller, sources, reservedOrders, website } = balance;
+  const scanned = balance.orderScanComplete ? balance.calculatedAt : undefined;
+  const shops =
+    website?.shops ??
+    (website
+      ? [{ host: 'Odoo website', units: website.units, checkedAt: website.checkedAt, orders: [] }]
+      : []);
   const sellerUnits = new Map(bySeller.map((row) => [row.accountId, row.units]));
   const orders = new Map<string, ReservedOrder[]>();
   for (const order of reservedOrders ?? []) {
@@ -157,23 +196,27 @@ function ReservationBreakdown({
         {formatQuantity(balance.units)} {unit} reserved for orders
       </strong>
       <ul>
-        {balance.website && (
-          <li>
+        {shops.map((shop) => (
+          <li key={shop.host}>
             <div className="reservation-line">
-              <span>Odoo website</span>
-              <b>{formatQuantity(balance.website.units)}</b>
+              <span className="inventory-seller">
+                <OdooLogo compact /> {shop.host}
+              </span>
+              <b>{formatQuantity(shop.units)}</b>
             </div>
-            {balance.website.shops?.map((s) => (
-              <div key={s.host} className="reservation-line">
-                <span>{s.host}</span>
-                <b>{formatQuantity(s.units)}</b>
+            {shop.orders?.map((row, index) => (
+              <div key={index} className="reservation-line reservation-order">
+                <span>Order ID {row.order}</span>
+                <span>
+                  {formatQuantity(row.units)} {unit}
+                </span>
               </div>
             ))}
-            {balance.website.checkedAt && (
-              <small>Orders checked through {formatDateTime(balance.website.checkedAt)}</small>
+            {shop.checkedAt && (
+              <small>Orders checked through {formatDateTime(shop.checkedAt)}</small>
             )}
           </li>
-        )}
+        ))}
         {(sources?.sellers ?? bySeller).map((seller) => {
           const units = sellerUnits.get(seller.accountId) ?? 0;
           const rows = orders.get(seller.accountId) ?? [];
@@ -199,7 +242,13 @@ function ReservationBreakdown({
               )}
               {'checkedAt' in seller && (
                 <>
-                  <small>Orders checked through {formatDateTime(seller.checkedAt)}</small>
+                  {scanned && <small>Orders checked through {formatDateTime(scanned)}</small>}
+                  {scanned !== seller.checkedAt && (
+                    <small>
+                      {scanned ? 'Saved reservation check' : 'Orders checked through'}{' '}
+                      {formatDateTime(seller.checkedAt)}
+                    </small>
+                  )}
                   {seller.issue && <small>{seller.issue}</small>}
                 </>
               )}
@@ -207,7 +256,7 @@ function ReservationBreakdown({
           );
         })}
       </ul>
-      {!reservedOrders && balance.units > 0 && (
+      {!reservedOrders && balance.units > (balance.website?.units ?? 0) && (
         <small>Order IDs were not saved for this check.</small>
       )}
       <small>
@@ -220,22 +269,27 @@ function ReservationBreakdown({
           {sources.tallyIssue && <small>{sources.tallyIssue}</small>}
         </>
       ) : (
-        <small>Orders checked through {formatDateTime(balance.checkedAt)}</small>
+        !website?.websiteOnly && (
+          <small>Orders checked through {formatDateTime(balance.checkedAt)}</small>
+        )
       )}
     </>
   );
 }
 
 export function ReservationDetails({
+  historical,
   balance,
   blockers,
   accounts,
 }: {
+  historical?: boolean;
   balance?: VerifiedItemReservations;
   blockers?: ReservationBlocker[];
   accounts: SellerAccounts;
 }) {
   const id = useId();
+  const lastVerified = historical || !!blockers?.length;
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -331,7 +385,7 @@ export function ReservationDetails({
         onClick={() => setMode((current) => (current === 'pinned' ? 'closed' : 'pinned'))}
       >
         {balance
-          ? `${formatQuantity(balance.units)} reserved${blockers?.length ? ' (last verified)' : ''}`
+          ? `${formatQuantity(balance.units)} reserved${lastVerified ? ' (last verified)' : ''}`
           : 'Reserved unavailable'}
       </button>
       {open &&
@@ -361,7 +415,7 @@ export function ReservationDetails({
                 {!balance && <small>No verified reservation balance yet.</small>}
               </div>
             )}
-            {!!blockers?.length && balance && <small>Last verified balance</small>}
+            {lastVerified && balance && <small>Last verified balance</small>}
             {balance && <ReservationBreakdown balance={balance} accounts={accounts} />}
           </div>,
           document.body,

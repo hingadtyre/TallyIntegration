@@ -103,6 +103,7 @@ function checkedObservation(value: VerifiedItemReservations): VerifiedItemReserv
     new Set(value.bySeller.map((row) => row.accountId)).size !== value.bySeller.length ||
     value.bySeller.reduce((total, row) => total + row.units, 0) !== value.units ||
     !validReservedOrders(value) ||
+    (value.orderScanComplete !== undefined && typeof value.orderScanComplete !== 'boolean') ||
     !validSources(value)
   )
     throw new InvalidStoredState('inventory reservation', 'invalid verified item balance');

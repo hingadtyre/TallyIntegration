@@ -341,6 +341,7 @@ test('Inventory remembers No marketplace even with a single seller', async (t) =
   fireEvent.click(picker());
   fireEvent.click(screen.getByRole('option', { name: 'No marketplace' }));
   assert.equal(picker().value, 'No marketplace');
+  assert.equal(screen.queryByText('Review saved proposals before publishing.'), null);
   assert.equal(screen.queryByRole('button', { name: /Unmapped listings/ }), null);
   assert.ok(screen.getByText('No seller selected'));
   assert.equal(screen.queryByLabelText('Select all filtered listings'), null);
@@ -627,7 +628,7 @@ test('dashboard polling shows verified zeroes, retains the original stock and un
   assert.ok(screen.getByText('5 boxes'));
   assert.ok(screen.getByText('Orders checked through ' + formatDateTime(checkedAt)));
   assert.ok(screen.getByText(/Last reservation check failed.*seller connection/));
-  fireEvent.click(screen.getByRole('button', { name: '0 reserved' }));
+  fireEvent.click(screen.getByRole('button', { name: '0 reserved (last verified)' }));
   assert.ok(screen.getByText(/10 tyres in Tally, 2 kept back/));
   fireEvent.change(screen.getByLabelText('Tally company'), {
     target: { value: state.companies[1].id },
@@ -2485,7 +2486,7 @@ test('Inventory shows saved source check times for the selected company and sell
   }
   checkReceipt(0, 'Last read', tallyAt, true);
   checkReceipt(1, 'Listings last refreshed', listingsAt);
-  checkReceipt(2, 'Orders checked through', ordersThrough, true);
+  checkReceipt(2, 'Flipkart orders checked through', ordersThrough, true);
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: 'Flipkart Outlet' }));
   const sellerTerm = checks().getAllByRole('term')[1];
@@ -2494,13 +2495,13 @@ test('Inventory shows saved source check times for the selected company and sell
   assert.match(sellerTerm.textContent!, /listings/i);
   checkReceipt(0, 'Last read', tallyAt, true);
   checkReceipt(1, 'Listings last refreshed', null);
-  checkReceipt(2, 'Orders checked through', ordersThrough, true);
+  checkReceipt(2, 'Flipkart orders checked through', ordersThrough, true);
   fireEvent.change(screen.getByLabelText('Tally company'), { target: { value: branch.id } });
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: 'Flipkart Outlet' }));
   checkReceipt(0, 'Last read', null);
   checkReceipt(1, 'Listings last refreshed', null);
-  checkReceipt(2, 'Orders checked through', null);
+  checkReceipt(2, 'Flipkart orders checked through', null);
   const outletAt = '2026-03-10T10:05:00.000Z';
   state.accounts[1].lastRefreshedAt = outletAt;
   await act(async () => t.mock.timers.tick(15_000));
@@ -2510,7 +2511,7 @@ test('Inventory shows saved source check times for the selected company and sell
   fireEvent.click(screen.getByRole('button', { name: 'Inventory' }));
   checkReceipt(0, 'Last read', itemOnly);
   checkReceipt(1, 'Listings last refreshed', outletAt, true);
-  checkReceipt(2, 'Orders checked through', itemOnly);
+  checkReceipt(2, 'Flipkart orders checked through', itemOnly);
 });
 
 test('background Flipkart work leaves Tally discovery usable and reports a later failure only in its scope', async (t) => {

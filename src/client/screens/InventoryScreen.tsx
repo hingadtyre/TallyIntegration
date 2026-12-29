@@ -95,6 +95,8 @@ export function InventoryScreen({
     companyId,
     !!state.hostedReadOnly || !!state.viewer,
     shopHost,
+    undefined,
+    workspace.observeSnapshot,
   );
   const shop = shopHost ? dashboard : undefined;
   const busy = workspace.busy || shop?.working;
@@ -104,7 +106,7 @@ export function InventoryScreen({
     searchMemory.current = query;
   }, [query, searchMemory]);
   const pendingFocus = useRef(initialListing?.listingId);
-  const [view, setView] = useState<StockView>('all');
+  const [view, setView] = useState<StockView | 'review'>('all');
   const [brand, setBrand] = useState('');
   const [pack, setPack] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -187,17 +189,17 @@ export function InventoryScreen({
   const [selection, selectProduct] = useState<OdooSelection | undefined>(
     initialProductId ? { productId: initialProductId } : undefined,
   );
-  const [shopFilter, setShopFilter] = useState<'all' | 'mapped' | 'low' | 'review' | 'drafts'>(
-    'all',
-  );
   const connected = !!shop?.data?.connected && shop.data.companyId === companyId;
-  const mapped = (connected ? shop!.data!.rows : [])
-    .filter((r) => r.link)
+  const companyItems = state.items.filter((item) => item.companyId === companyId);
+  const companyItemIds = new Set(companyItems.map((item) => item.id));
+  const linked = (connected ? shop!.data!.rows : [])
+    .filter((r) => r.link && companyItemIds.has(r.link.itemId))
     .sort(
       (a, b) => (a.link!.packSize ?? 1) - (b.link!.packSize ?? 1) || a.product.id - b.product.id,
     );
+  const mapped = linked.filter((row) => !row.missingFromCatalogue);
   const shopRows = new Map<string, typeof mapped>();
-  for (const r of mapped) {
+  for (const r of linked) {
     const id = r.link!.itemId;
     shopRows.set(id, [...(shopRows.get(id) ?? []), r]);
   }
@@ -210,27 +212,23 @@ export function InventoryScreen({
     query,
     brand,
     pack,
-    view: shop ? (shopFilter === 'low' ? ('low' as const) : ('all' as const)) : view,
+    view: view === 'review' ? ('all' as const) : view,
     sort: table.sort,
   };
   const proposals = new Map(state.proposals.map((proposal) => [proposal.listingId, proposal]));
   const reviewDraftIds = inventoryReviewDraftIds(state, proposals);
   const allGroups = inventoryGroups(state, filters, reviewDraftIds, shop ? shopRows : undefined);
   const groups =
-    shop && ['mapped', 'review', 'drafts'].includes(shopFilter)
+    view === 'review'
       ? allGroups
-          .map((g) => ({
-            ...g,
-            shop: g.shop?.filter(
-              (r) =>
-                shopFilter === 'mapped' ||
-                (shopFilter === 'review' ? checkShop(r) : !!r.link?.draft),
-            ),
-          }))
-          .filter((g) => g.shop?.length)
+          .map((group) => ({ ...group, shop: group.shop?.filter(checkShop) }))
+          .filter((group) => group.shop?.length)
       : allGroups;
-  const shopIds = groups.flatMap((g) => g.shop?.map((r) => String(r.product.id)) ?? []);
-  const filterKey = JSON.stringify(shop ? { ...filters, shopFilter } : filters);
+  const shopIds = groups.flatMap(
+    (g) =>
+      g.shop?.filter((row) => !row.missingFromCatalogue).map((r) => String(r.product.id)) ?? [],
+  );
+  const filterKey = JSON.stringify({ ...filters, view });
   const [position, setPosition] = useState(() => {
     const target = initialListing
       ? groups.findIndex((group) =>
@@ -302,7 +300,6 @@ export function InventoryScreen({
           return feedback?.pending || feedback?.progress;
         })));
   function reservationStatus(itemId: string) {
-    if (checkingReservations) return 'Checking reservations…';
     const observation = reservations?.items[itemId];
     const checkedAt = observation?.calculatedAt ?? observation?.checkedAt;
     // A Resume sync or Publish check can verify one item after a company-wide failure.
@@ -311,11 +308,15 @@ export function InventoryScreen({
         ? undefined
         : openingCheck.error;
     const issue = reservationIssue(reservations, itemId) || openingError;
+    if (observation?.website?.websiteOnly) return observation.sources?.tallyIssue;
+    if (observation?.website?.checkIssue && (!issue || reservations?.usingSaved?.[itemId]))
+      return { failure: observation.website.checkIssue };
+    if (checkingReservations && !issue) return 'Checking reservations…';
     if (reservations?.usingSaved?.[itemId] && !openingError) {
       if (
         observation?.sources?.tallyIssue &&
         observation.calculatedAt &&
-        observation.calculatedAt === reservations.ordersCheckedThrough
+        observation.orderScanComplete
       )
         return 'Flipkart orders checked. Using saved Tally stock.';
       return issue;
@@ -343,8 +344,6 @@ export function InventoryScreen({
     () => new Map(state.accounts.map((seller) => [seller.id, seller])),
     [state.accounts],
   );
-  const companyItems = state.items.filter((item) => item.companyId === companyId);
-  const companyItemIds = new Set(companyItems.map((item) => item.id));
   const companyListings = state.listings.filter(
     (listing) =>
       listing.itemId !== null &&
@@ -355,20 +354,23 @@ export function InventoryScreen({
   const unmatched =
     account && !shop && !tallyOnly ? unmappedListings(state.listings, account.id, true) : [];
   const unmappedCount = new Set(unmatched.map((row) => row.marketplaceListingId ?? row.sku)).size;
-  const websiteReceipt = shop && (
-    <span className="website-check-time">
-      <CheckResult
-        action="Odoo orders checked through"
-        at={shop.data?.checked}
-        emptyLabel="Website orders not checked yet."
-      />
-    </span>
+  const companyShops = state.shops?.filter((shop) => shop.companyId === companyId);
+  const hasFlipkart = !!(
+    company?.stockTrackingFrom ||
+    reservations?.latestWholeCheckFailed ||
+    reservations?.attemptedAt ||
+    reservations?.ordersCheckedThrough ||
+    reservations?.lastSuccessfulAt ||
+    state.listings.some((listing) => listing.itemId && companyItemIds.has(listing.itemId))
   );
   const blockedOrders = new Map<
     string,
     { accountId: string; orderId: string; reason: string; listings: Set<string> }
   >();
-  for (const listing of companyListings) {
+  const affectedListings = shop
+    ? mapped.map((row) => ({ id: String(row.product.id), itemId: row.link!.itemId }))
+    : companyListings;
+  for (const listing of affectedListings) {
     for (const blocker of reservations?.blockers?.[listing.itemId!] ?? []) {
       const key = JSON.stringify([blocker.accountId, blocker.orderId]);
       const group = blockedOrders.get(key) ?? { ...blocker, listings: new Set<string>() };
@@ -748,15 +750,11 @@ export function InventoryScreen({
                   Stock reservations
                 </dt>
                 <dd>
-                  {!shop || reservations || company?.stockTrackingFrom ? (
-                    <ReservationCheckResult
-                      check={reservations}
-                      showSource={!!shop}
-                      beforeReceipt={websiteReceipt}
-                    />
-                  ) : (
-                    <span className="check-receipt">{websiteReceipt}</span>
-                  )}
+                  <ReservationCheckResult
+                    check={reservations}
+                    flipkart={hasFlipkart}
+                    shops={companyShops}
+                  />
                 </dd>
               </div>
             </dl>
@@ -875,84 +873,45 @@ export function InventoryScreen({
         </div>
       ))}
       <div className="stat-grid inventory-summary" role="group" aria-label="Inventory views">
-        {shop ? (
-          <>
-            <Stat
-              selected={shopFilter === 'all'}
-              onSelect={() => setShopFilter('all')}
-              disabled={false}
-              label="Tally stock items"
-              value={companyItems.length}
-              detail="In this company"
-            />
-            <Stat
-              selected={shopFilter === 'mapped'}
-              onSelect={() => setShopFilter('mapped')}
-              disabled={false}
-              label="Mapped listings"
-              value={mapped.length}
-              detail={shop.data?.host || 'Odoo'}
-            />
-            <Stat
-              selected={shopFilter === 'low'}
-              onSelect={() => setShopFilter('low')}
-              disabled={false}
-              label="Low physical stock"
-              value={lowStock}
-              detail="Based on each item's threshold"
-            />
-            <Stat
-              selected={shopFilter === 'drafts'}
-              onSelect={() => setShopFilter('drafts')}
-              disabled={false}
-              label="Saved proposals"
-              value={mapped.filter((r) => r.link?.draft).length}
-              detail="Awaiting review"
-            />
-          </>
-        ) : (
-          <>
-            <Stat
-              selected={view === 'all'}
-              onSelect={() => setView('all')}
-              disabled={dirtyListings.length > 0}
-              label="Tally stock items"
-              value={companyItems.length}
-              detail="In this company"
-            />
-            {!tallyOnly && (
-              <Stat
-                selected={view === 'mapped'}
-                onSelect={() => setView('mapped')}
-                disabled={dirtyListings.length > 0}
-                label="Mapped listings"
-                value={companyListings.length}
-                detail={account?.name || 'Choose a seller account'}
-              />
-            )}
-            <Stat
-              selected={view === 'low'}
-              onSelect={() => setView('low')}
-              disabled={dirtyListings.length > 0}
-              label="Low physical stock"
-              value={lowStock}
-              detail="Based on each item's threshold"
-            />
-            {!tallyOnly && (
-              <Stat
-                selected={view === 'drafts'}
-                onSelect={() => setView('drafts')}
-                disabled={dirtyListings.length > 0}
-                label="Saved proposals"
-                value={savedDrafts.length}
-                detail={
-                  blockedDrafts
-                    ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
-                    : 'Awaiting review'
-                }
-              />
-            )}
-          </>
+        <Stat
+          selected={view === 'all'}
+          onSelect={() => setView('all')}
+          disabled={hasUnsaved}
+          label="Tally stock items"
+          value={companyItems.length}
+          detail="In this company"
+        />
+        {!tallyOnly && (
+          <Stat
+            selected={view === 'mapped'}
+            onSelect={() => setView('mapped')}
+            disabled={hasUnsaved}
+            label="Mapped listings"
+            value={shop ? mapped.length : companyListings.length}
+            detail={shopHost || account?.name || 'Choose a seller account'}
+          />
+        )}
+        <Stat
+          selected={view === 'low'}
+          onSelect={() => setView('low')}
+          disabled={hasUnsaved}
+          label="Low physical stock"
+          value={lowStock}
+          detail="Based on each item's threshold"
+        />
+        {!tallyOnly && (
+          <Stat
+            selected={view === 'drafts'}
+            onSelect={() => setView('drafts')}
+            disabled={hasUnsaved}
+            label="Saved proposals"
+            value={shop ? mapped.filter((row) => row.link?.draft).length : savedDrafts.length}
+            detail={
+              blockedDrafts
+                ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
+                : 'Awaiting review'
+            }
+          />
         )}
       </div>
       <section className="inventory-panel" aria-label="Inventory table">
@@ -973,9 +932,12 @@ export function InventoryScreen({
                     view: 'all' as const,
                     sort: table.sort,
                   };
-                  const target = inventoryGroups(state, reset).findIndex(({ item }) =>
-                    hiddenEdits.has(item.id),
-                  );
+                  const target = inventoryGroups(
+                    state,
+                    reset,
+                    reviewDraftIds,
+                    shop ? shopRows : undefined,
+                  ).findIndex(({ item }) => hiddenEdits.has(item.id));
                   flushSync(() => {
                     setPosition({
                       filterKey: JSON.stringify(reset),
@@ -1007,11 +969,11 @@ export function InventoryScreen({
           {shop ? (
             <button
               className="text-button"
-              aria-pressed={shopFilter === 'review'}
-              onClick={() => setShopFilter(shopFilter === 'review' ? 'all' : 'review')}
+              disabled={hasUnsaved}
+              aria-pressed={view === 'review'}
+              onClick={() => setView(view === 'review' ? 'all' : 'review')}
             >
-              {shopFilter === 'review' ? 'Show all' : 'Needs review'} (
-              {mapped.filter(checkShop).length})
+              {view === 'review' ? 'Show all' : 'Needs review'} ({linked.filter(checkShop).length})
             </button>
           ) : null}
         </div>
@@ -1244,7 +1206,6 @@ export function InventoryScreen({
                 setBrand('');
                 setPack('');
                 setView('all');
-                setShopFilter('all');
               }}
             >
               Reset filters
@@ -1339,7 +1300,7 @@ export function InventoryScreen({
                         '/items/keep-back',
                         { companyId, itemId: item.id, itemVersion, keepBackUnits },
                         'Saving quantity to keep back',
-                        shop
+                        shop || tallyOnly || reservations?.items[item.id]?.website
                           ? `Saved for ${item.name} across all marketplaces.`
                           : `Saved for ${item.name}. ${company?.automation ? 'Eligible listings will use it on their next sync.' : 'Company sync is off.'}`,
                       );
@@ -1385,7 +1346,7 @@ export function InventoryScreen({
         )}
         {pageControls(true)}
       </section>
-      {shop ? (
+      {tallyOnly ? null : shop ? (
         <div className="info-strip">
           <Icon name="info" />
           <p>

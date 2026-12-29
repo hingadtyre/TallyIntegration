@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { checkHost, OdooClient, type ShopApi } from '../src/adapters/odoo.js';
 import { OdooService } from '../src/server/odoo-service.js';
 import { reservationInputsChanged } from '../src/shared/contracts.js';
+import { displayWebsiteReservations } from '../src/server/website-reservations.js';
 import { planRow } from '../src/server/odoo-policy.js';
 import { ShopKey } from '../src/server/odoo-key.js';
 import { HostedCredentialProtector } from '../src/hosted/access.js';
@@ -316,6 +317,39 @@ test('stale stock suppresses the managed count without hiding, manual overrides 
   assert.deepEqual(h.writes, [4, 0]);
   await assert.rejects(h.shop.command('resume', h.identity()), /hidden manually/);
 });
+test('a failed Tally read keeps website stock usable without authorizing deductions or visibility changes', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  const company = h.state.companies[0];
+  company.lastSuccess = h.item.observedAt = '2020-01-01T00:00:00Z';
+  company.stockIssue = 'read-failed';
+  company.missedByConnector = true;
+  h.state.connectorUnavailable = true;
+  h.orders.push({ id: 1, variant: h.p.variant, order: 'S001', units: 2, version: '1' });
+  await h.sync();
+  assert.equal(h.p.quantity, 2);
+  const history: NonNullable<typeof h.state.inventoryReservations> = {};
+  displayWebsiteReservations(h.store.websitePools(), history, h.state);
+  const balance = history[company.id].items[h.item.id];
+  assert.equal(h.store.shopSummaries()[0].ordersCheckedThrough, balance.website?.checkedAt);
+  assert.equal(balance.units, 2);
+  assert.equal(balance.sources?.tallyAt, company.lastSuccess);
+  assert.deepEqual(balance.website?.shops?.[0].orders, [{ order: 'S001', units: 2 }]);
+  assert.deepEqual(h.store.readInventoryReservations(), {});
+  await assert.rejects(
+    h.shop.command('deducted', { ...h.identity(), version: '1', itemVersion: h.item.version }),
+    /deduction/,
+  );
+  h.orders[0].units = 4;
+  await h.sync();
+  assert.equal(h.p.quantity, 0);
+  assert.equal(h.p.published, true);
+  h.orders.length = 0;
+  company.stockIssue = 'unloaded';
+  assert.equal((await h.sync()).rows[0].available, null);
+});
+
 test('an unacknowledged hide never grants automatic restoration rights', async (t) => {
   const h = harness(t);
   await h.connect();
@@ -411,6 +445,19 @@ test('shared Flipkart balances require verified recent reservations, ignoring ad
     planRow(h.state, h.p, link, h.item, [], () => ({ units: 3, fallback, checkedAt }), at);
   assert.equal(plan(false, at).available, 1);
   assert.equal(plan(true, at).available, null);
+  const mixed = (scanned: string) =>
+    planRow(
+      h.state,
+      h.p,
+      link,
+      h.item,
+      [],
+      () => ({ units: 3, fallback: true, checkedAt: '2020-01-01', ordersCheckedThrough: scanned }),
+      at,
+    );
+  assert.equal(mixed(at).available, 1);
+  assert.equal(mixed(new Date(Date.now() - 315000).toISOString()).action, 'Hold');
+  assert.equal(mixed('2020-01-01').action, 'Clear');
   assert.equal(plan(false, '2020-01-01').available, null);
   h.state.listings = [];
   assert.equal(plan(true, '2020-01-01').available, 4);
@@ -728,4 +775,53 @@ test('an offline shop does not delay the next healthy shop poll', async (t) => {
   } finally {
     h.shop.stop();
   }
+});
+
+test('a fresh website check cannot renew expired or incomplete Flipkart inputs', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  h.state.listings = h.listings;
+  const { id, companyId, unit, version } = h.item;
+  const now = new Date().toISOString();
+  for (const [checkedAt, orderScanComplete] of [
+    ['2020-01-01', true],
+    [now, false],
+    [now, true],
+  ] as const) {
+    const history: NonNullable<typeof h.state.inventoryReservations> = {
+      [companyId]: {
+        ordersCheckedThrough: now,
+        items: {
+          [id]: {
+            itemVersion: version,
+            unit,
+            keepBackUnits: 0,
+            physical: 4,
+            units: 1,
+            bySeller: [],
+            checkedAt,
+            orderScanComplete,
+          },
+        },
+        issues: {},
+      },
+    };
+    displayWebsiteReservations(h.store.websitePools(), history, h.state);
+    const row = history[companyId].items[id];
+    assert.ok(row.website);
+    assert.equal(!!row.website.checkIssue, checkedAt !== now || !orderScanComplete);
+  }
+});
+
+test('a product missing from the Odoo catalogue remains available for mapping review only', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  h.api.catalog = async () => [{ ...h.pair }];
+  const result = await h.sync();
+  const missing = result.rows.find((row) => row.product.id === h.p.id)!;
+  assert.equal(missing.missingFromCatalogue, true);
+  assert.equal(missing.action, 'Pause');
+  assert.equal(h.store.shopSummaries()[0].total, 1);
 });

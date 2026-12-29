@@ -64,6 +64,26 @@ test('hover, keyboard and tap show the seller-specific net units and an explicit
   assert.equal(within(popup()).queryByText('Order ID OD1'), null);
 });
 
+test('a website reservation shows the order and shop without a missing Flipkart order warning', () => {
+  const website = {
+    units: 5,
+    websiteOnly: true,
+    shops: [{ host: 'shop.odoo.com', units: 5, checkedAt, orders: [{ order: 'SO-44', units: 5 }] }],
+  };
+  render(
+    <ReservationDetails
+      balance={{ ...balance, bySeller: [], reservedOrders: undefined, website }}
+      accounts={accounts}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: '5 reserved' }));
+  const details = within(popup());
+  assert.ok(details.getByText('shop.odoo.com'));
+  assert.ok(details.getByText('Order ID SO-44'));
+  assert.ok(details.getByText('5 pcs'));
+  assert.equal(details.queryByText(/Order IDs were not saved/), null);
+});
+
 test('a newer blocker is displayed separately from the previous order balance and clears on recovery', () => {
   const blockers = [{ accountId: 'Outlet', orderId: 'OD2', reason: 'Check this cancellation.' }];
   const view = render(
@@ -113,7 +133,7 @@ test('a viewer sees a blocked first check without an invented quantity or a live
     ['/api/state'],
   );
   const checks = within(screen.getByRole('group', { name: 'Inventory check times' }));
-  assert.ok(checks.getByText('No complete company check yet.'));
+  assert.ok(checks.getByText('Flipkart · No complete company check yet.'));
   assert.ok(checks.getByText('Partial check'));
   assert.ok(
     checks.getByText(
@@ -152,4 +172,21 @@ test('a successful order scan stays visible when Tally only supplies a saved bal
   assert.ok(screen.getByText(/7 using saved inputs/));
   assert.ok(screen.getByText(/1 mapped item with issues/));
   assert.equal(screen.queryByText(/0 verified|No complete company check yet/), null);
+});
+
+test('shop checks distinguish each Odoo host and never imply a complete check when one failed', () => {
+  const shops = [
+    { host: 'main.odoo.com', companyId: 'a', ordersCheckedThrough: checkedAt },
+    { host: 'other.odoo.com', companyId: 'a', problem: 'Order read failed' },
+  ];
+  const view = render(<ReservationCheckResult shops={shops} flipkart={false} />);
+  assert.ok(screen.getByText('Partial check'));
+  assert.ok(screen.getByText(/main.odoo.com orders checked through/));
+  assert.ok(screen.getByText(/other.odoo.com · Order check unavailable/));
+  assert.equal(screen.queryByText(/Flipkart/), null);
+  view.rerender(<ReservationCheckResult shops={shops.slice(0, 1)} flipkart={false} />);
+  assert.ok(screen.getByText('Checked'));
+  assert.equal(screen.getByText(formatDateTime(checkedAt)).getAttribute('datetime'), checkedAt);
+  view.rerender(<ReservationCheckResult flipkart={false} />);
+  assert.ok(screen.getByText('Not checked'));
 });

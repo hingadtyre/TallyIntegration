@@ -3479,8 +3479,16 @@ export class StockAvailabilityService {
           (updates.invalid[item.id] ??= []).push(unknown.accountId);
           throw hold(unknown.result.reason);
         }
-        if (!allowSaved)
-          return verifiedReservations(item, physical, to, reservationTotals(relevant, item.id));
+        if (!allowSaved) {
+          const result = verifiedReservations(
+            item,
+            physical,
+            to,
+            reservationTotals(relevant, item.id),
+          );
+          if (!ordersComplete) result.orderScanComplete = false;
+          return result;
+        }
         const sellers: NonNullable<VerifiedItemReservations['sources']>['sellers'] = [];
         const bySeller: ItemReservations['bySeller'] = [];
         const breakdown = new Map<string, ReservedOrder>();
@@ -3708,6 +3716,7 @@ export class StockAvailabilityService {
           };
           result.calculatedAt = to;
         }
+        if (result.sources || !ordersComplete) result.orderScanComplete = ordersComplete;
         return result;
       }
       function fallbackReason(result: VerifiedItemReservations) {

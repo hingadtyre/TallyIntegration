@@ -5,7 +5,7 @@ import type { ShopApi } from '../src/adapters/odoo.js';
 import type { ShopProduct, WebLine } from '../src/shared/odoo.js';
 import { mappedInventory, recordMappedSale } from './support/mapped-inventory.js';
 
-async function sharedShop(t: TestContext, syncQuantity = true) {
+async function sharedShop(t: TestContext, syncQuantity = true, packSize = 4) {
   const s = await mappedInventory(t, 'manual', {
     physical: 16,
     packSize: 2,
@@ -65,7 +65,7 @@ async function sharedShop(t: TestContext, syncQuantity = true) {
     itemId,
     itemName,
     unit,
-    packSize: 4,
+    packSize,
   });
   await shop.command('link', identity());
   const line = { id: 81, variant: p.variant, units: 1, version: '81-v1', order: 'SO-81' };
@@ -94,6 +94,29 @@ async function sharedShop(t: TestContext, syncQuantity = true) {
     companyId,
   };
 }
+
+test('Odoo uses the same saved Tally balance and current order totals as Flipkart offline', async (t) => {
+  const h = await sharedShop(t, true, 1);
+  h.s.setPhysical(24);
+  recordMappedSale(h.s);
+  await h.refresh();
+  h.s.setTallyOutage('all');
+  await h.refresh();
+  const row = (await h.sync()).rows[0];
+  assert.equal(row.balance, 22);
+  assert.equal(h.p.quantity, 22);
+  assert.equal(row.flipkart, 2);
+  h.orders.push(h.line);
+  assert.equal((await h.sync()).rows[0].balance, 21);
+  assert.equal(h.p.quantity, 21);
+  const item = h.s.service.snapshot().inventoryReservations![h.companyId].items[h.itemId];
+  assert.equal(item.units, 3);
+  assert.equal(item.website?.units, 1);
+  assert.equal(h.s.f.store.readInventoryReservations()[h.companyId].items[h.itemId].units, 2);
+  h.s.setTallyOutage(null);
+  await h.refresh();
+  assert.equal((await h.sync()).rows[0].balance, 21);
+});
 
 for (const mode of [true, false])
   test(

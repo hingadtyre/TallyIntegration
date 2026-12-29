@@ -27,7 +27,8 @@ export function OdooListings({
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
   const terms = search.toLowerCase().split(/\s+/);
-  const matches = (data?.rows ?? []).filter(({ product }) => {
+  const matches = (data?.rows ?? []).filter(({ product, missingFromCatalogue }) => {
+    if (missingFromCatalogue) return false;
     const text = [product.name, product.reference, product.id].join(' ').toLowerCase();
     return (
       (!status || product.published === (status === 'published')) &&

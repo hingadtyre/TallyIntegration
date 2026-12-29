@@ -35,7 +35,7 @@ function choices(state: Snapshot, companyId: string) {
         host: shop.host,
         platform: 'Odoo',
         name: shop.host,
-        problem: !!shop.problem,
+        problem: !!shop.problem || !!shop.connectionCheckFailed,
         icon: <OdooLogo compact />,
       });
   return accounts;

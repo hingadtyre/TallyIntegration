@@ -4,7 +4,7 @@ import {
   reservationInputsChanged,
   reservationCheckMaxAgeMs,
 } from '../shared/contracts.js';
-import type { Snapshot, StockItem } from '../shared/contracts.js';
+import type { Snapshot, StockItem, VerifiedItemReservations } from '../shared/contracts.js';
 import type { ShopLink, ShopProduct, ShopRow, WebLine } from '../shared/odoo.js';
 import { isRecentObservation, hasCurrentTallyObservation } from './validation.js';
 
@@ -37,10 +37,34 @@ export function currentStock(s: Snapshot, item: StockItem) {
       (!!item.observedAt && isRecentObservation(item.observedAt, s.settings.tallySeconds * 1000)))
   );
 }
+// A saved count can drive quantity updates. It cannot prove a deduction or a visibility change.
+export function savedStock(s: Snapshot, item: StockItem) {
+  const company = s.companies.find((c) => c.id === item.companyId);
+  return (
+    company?.stockIssue === 'read-failed' &&
+    !!item.observedAt &&
+    company.lastSuccess === item.observedAt &&
+    Date.parse(item.observedAt) <= Date.now()
+  );
+}
+// A recent attempt or a later scan for another item cannot renew this order check.
+export function shopOrderCutoff(item: StockItem, balance: VerifiedItemReservations) {
+  if (balance.orderScanComplete === false) return;
+  if (!balance.sources) return balance.checkedAt;
+  if (
+    balance.orderScanComplete &&
+    balance.itemVersion === item.version &&
+    balance.physical === item.physical &&
+    balance.keepBackUnits === item.keepBackUnits &&
+    balance.sources.tallyAt === item.observedAt
+  )
+    return balance.calculatedAt;
+}
 export type Reservations = (item: StockItem) => {
   units: number;
   checkedAt: string;
   fallback: boolean;
+  ordersCheckedThrough?: string | null;
 };
 
 export function planRow(
@@ -89,8 +113,14 @@ export function planRow(
       (link.changed || link.checked) && (product.quantity ?? 0) > 0 ? 'Clear' : 'Hold',
       reason,
     );
-  if (!currentStock(s, item) || item.physical === null || !Number.isSafeInteger(item.physical))
+  const offline = savedStock(s, item);
+  if (
+    (!offline && !currentStock(s, item)) ||
+    item.physical === null ||
+    !Number.isSafeInteger(item.physical)
+  )
     return hold('Waiting for fresh Tally stock.');
+  if (offline) row.usingSaved = true;
   const listings = s.listings.filter((l) => l.itemId === item.id);
   const knownZero =
     item.physical <= item.keepBackUnits && !listings.some((l) => l.orderProposalPending);
@@ -109,8 +139,7 @@ export function planRow(
         reservationIssue(check, item.id) === reservationInputsChanged &&
         prior &&
         prior.unit === item.unit &&
-        !prior.sources &&
-        isRecentObservation(prior.checkedAt, conflictLimitMs)
+        isRecentObservation(shopOrderCutoff(item, prior) ?? '', conflictLimitMs)
       )
         return result(
           'Hold',
@@ -118,11 +147,17 @@ export function planRow(
         );
       try {
         const saved = reservations(item);
-        if (
-          saved.fallback ||
-          !isRecentObservation(saved.checkedAt, s.settings.marketplaceSeconds * 1000)
-        )
+        const scanned =
+          saved.ordersCheckedThrough === undefined && !saved.fallback
+            ? saved.checkedAt
+            : saved.ordersCheckedThrough;
+        const interval = s.settings.marketplaceSeconds * 1000;
+        if (!scanned || !isRecentObservation(scanned, interval)) {
+          if (scanned && isRecentObservation(scanned, interval + reservationCheckMaxAgeMs))
+            return result('Hold', 'Waiting for the next marketplace order check.');
           return hold('Refresh marketplace orders.');
+        }
+        if (saved.fallback) row.usingSaved = true;
         row.flipkart = saved.units;
       } catch {
         return hold('Refresh Inventory to verify shared reservations.');
@@ -135,6 +170,10 @@ export function planRow(
   row.balance = balance;
   const qty = completePacks(balance, link.packSize ?? 1);
   if (!Number.isSafeInteger(qty) || qty > 2147483647) return hold('Check whole product units.');
+  if (offline && !qty && product.published)
+    return hold('No complete sets available. Waiting for Tally before hiding the listing.');
+  if (offline && qty && !product.published)
+    return result('Hold', 'Waiting for Tally before restoring the listing.');
   row.available = qty;
   if (!qty && product.published) return result('Hide', 'No complete sets available.');
   if (qty > 0 && !product.published && link.hidden)

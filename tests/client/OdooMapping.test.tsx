@@ -79,8 +79,34 @@ test('Order matching opens an Odoo shop and confirms an inspected Tally bill', a
 test('Inventory shares the listing picker, fixed item, confirmation and expandable rows across marketplaces', async (t) => {
   const state = initialState('demo', 'unused');
   const item = state.items[0];
+  item.physical = 24;
+  const at = '2026-12-29T14:00:00Z';
+  const accountId = state.accounts[0].id;
   state.inventoryReservations = {
-    [item.companyId]: { items: {}, issues: {}, ordersCheckedThrough: '2026-12-29T14:00:00Z' },
+    [item.companyId]: {
+      items: {
+        [item.id]: {
+          itemVersion: item.version,
+          unit: item.unit,
+          keepBackUnits: 0,
+          physical: 24,
+          checkedAt: at,
+          calculatedAt: at,
+          orderScanComplete: true,
+          units: 2,
+          bySeller: [{ accountId, units: 2 }],
+          reservedOrders: [{ accountId, orderId: 'OD42', units: 2 }],
+          sources: {
+            tallyAt: at,
+            tallyIssue: 'Tally offline',
+            sellers: [{ accountId, checkedAt: at }],
+          },
+        },
+      },
+      usingSaved: { [item.id]: true },
+      issues: {},
+      ordersCheckedThrough: at,
+    },
   };
   const product = {
     id: 115,
@@ -117,7 +143,10 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
       },
     ],
   };
-  state.shops = [{ host: shop.host, companyId: shop.companyId }];
+  state.shops = [
+    { host: shop.host, companyId: shop.companyId, ordersCheckedThrough: shop.checked },
+    { host: 'unrelated.odoo.com', companyId: 'other', problem: 'Failed' },
+  ];
   let mapped: string | undefined;
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/odoo/orders')
@@ -177,6 +206,21 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   fireEvent.click(screen.getByRole('option', { name: 'Flipkart ' + state.accounts[0].name }));
   const search = await screen.findByLabelText<HTMLInputElement>('Search stock items and listings');
   fireEvent.change(search, { target: { value: 'Milaze' } });
+  const reservationCard = () => screen.getByText('Stock reservations').parentElement!;
+  const savedReceipt = reservationCard().textContent;
+  assert.match(savedReceipt!, /Flipkart orders checked through/);
+  assert.match(savedReceipt!, /Odoo orders checked through/);
+  assert.doesNotMatch(savedReceipt!, /unrelated|Partial check/);
+  function checkBalance() {
+    assert.equal(reservationCard().textContent, savedReceipt);
+    assert.ok(screen.getByText('22 ' + item.unit));
+    assert.ok(screen.getByText('Available using saved inputs'));
+    const button = screen.getByRole('button', { name: '2 reserved' });
+    fireEvent.click(button);
+    assert.ok(screen.getByText('Order ID OD42'));
+    fireEvent.keyDown(button, { key: 'Escape' });
+  }
+  checkBalance();
   fireEvent.click(screen.getByLabelText('Seller account'));
   fireEvent.click(screen.getByRole('option', { name: /sample.odoo.com/ }));
   await screen.findByText('sample.odoo.com', { selector: 'dt span' });
@@ -187,6 +231,7 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   assert.equal(toolbar.queryByRole('button', { name: 'Sync now' }), null);
   assert.ok(toolbar.getByRole('button', { name: 'Refresh inventory' }));
   assert.ok(screen.getByText('Sync history'));
+  checkBalance();
   const receipt = screen.getByText(/Flipkart orders checked through/).closest('.check-receipt')!;
   assert.match(receipt.textContent!, /Odoo orders checked through/);
   assert.equal(receipt.querySelectorAll('time').length, 2);
@@ -221,13 +266,16 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
     'Milaze',
   );
   assert.ok(screen.getByRole('button', { name: 'Map listing' }));
+  fireEvent.click(screen.getByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: 'No marketplace' }));
+  assert.equal(reservationCard().textContent, savedReceipt);
 });
 
 test('Inventory filters shops by company, remembers the choice and exposes only saved Odoo data for Viewers', async (t) => {
   const state = initialState('demo', 'unused');
   state.viewer = true;
   const companyId = state.companies[0].id;
-  const first = { host: 'first.odoo.com', companyId };
+  const first = { host: 'first.odoo.com', companyId, connectionCheckFailed: true };
   const second = { host: 'second.odoo.com', companyId };
   state.shops = [first, second, { host: 'other.odoo.com', companyId: state.companies[1].id }];
   const calls: string[] = [];
@@ -248,6 +296,8 @@ test('Inventory filters shops by company, remembers the choice and exposes only 
   assert.equal(picker.value, '');
   fireEvent.click(picker);
   assert.equal(screen.queryByRole('option', { name: /Add account|other.odoo/ }), null);
+  assert.ok(screen.getByRole('option', { name: /first.odoo.com.*Needs attention/ }));
+  assert.equal(screen.queryByRole('option', { name: /second.odoo.com.*Needs attention/ }), null);
   fireEvent.change(picker, { target: { value: 'odoo' } });
   assert.equal(
     within(screen.getByRole('listbox', { name: 'Seller account' })).getAllByRole('option').length,
@@ -406,4 +456,72 @@ test('a new tab keeps the last Flipkart seller for Order matching when Inventory
   render(<App />);
   assert.equal((await screen.findByLabelText<HTMLInputElement>('Seller account')).value, '');
   assert.equal(window.history.state.stockbridgeView.accountId, state.accounts[0].id);
+});
+
+test('Odoo retains a filtered keep-back edit on page two and returns focus to the edited item', async (t) => {
+  const state = initialState('demo', 'unused');
+  const item = state.items[0];
+  state.items = Array.from({ length: 51 }, (_, i) => ({
+    ...item,
+    id: 'product-' + i,
+    name: 'Tyre ' + String(i + 1).padStart(2, '0'),
+  }));
+  state.listings = [];
+  state.proposals = [];
+  const shop = { host: 'test.odoo.com', companyId: item.companyId };
+  state.shops = [shop];
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    response(
+      url === '/api/state'
+        ? state
+        : { ...shop, connected: true, enabled: true, rows: [], history: [] },
+    ),
+  );
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText('Seller account'));
+  fireEvent.click(screen.getByRole('option', { name: /test.odoo.com/ }));
+  await screen.findByText('test.odoo.com', { selector: 'dt span' });
+  fireEvent.change(screen.getByLabelText('Stock item page'), { target: { value: '1' } });
+  const label = 'Keep back from marketplaces for Tyre 51';
+  fireEvent.change(screen.getByLabelText(label), { target: { value: '2' } });
+  assert.ok(
+    screen.getByRole<HTMLButtonElement>('button', { name: /Show mapped listings/ }).disabled,
+  );
+  fireEvent.change(screen.getByLabelText('Search stock items and listings'), {
+    target: { value: 'Tyre 01' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Show unsaved edits' }));
+  assert.equal(screen.getByLabelText<HTMLSelectElement>('Stock item page').value, '1');
+  assert.equal(document.activeElement, screen.getByLabelText(label));
+  assert.equal(screen.getByLabelText<HTMLInputElement>(label).value, '2');
+});
+
+test('reloading Order matching retains the selected Odoo shop and focus reads only saved orders', async (t) => {
+  const state = initialState('demo', 'unused');
+  const host = 'web.odoo.com';
+  state.shops = [{ host, companyId: state.companies[0].id }];
+  let order = 'SO-11';
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/state') return response(state);
+    calls.push(url);
+    return response({ orders: [{ order, key: '11', lines: [] }] });
+  });
+  const app = render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Order matching' }));
+  fireEvent.click(screen.getByRole('combobox', { name: 'Seller account' }));
+  fireEvent.click(screen.getByRole('option', { name: /web.odoo.com/ }));
+  await screen.findByText('SO-11');
+  app.unmount();
+  render(<App />);
+  await screen.findByText('SO-11');
+  assert.equal(
+    screen.getByRole<HTMLInputElement>('combobox', { name: 'Seller account' }).value,
+    host,
+  );
+  order = 'SO-12';
+  fireEvent.focus(window);
+  await screen.findByText('SO-12');
+  assert.equal(calls.filter((url) => url === '/api/odoo/orders').length, 3);
+  assert.equal(calls.includes('/api/odoo/refresh-orders'), false);
 });

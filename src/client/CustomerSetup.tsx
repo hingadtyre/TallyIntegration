@@ -81,12 +81,17 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Unmapped listings. Choose the listing, confirm the item and Set of, then select Save
           mapping. Expand the Tally row to manage the mapping. Map every listing that uses the same
           stock. Stockbridge counts reservations from saved mappings. Saving starts automatic
-          updates when the shop is enabled. Zero complete sets hide the product. Stockbridge
-          restores only products it hid. Orders on either marketplace reserve units on both. Confirm
-          website deductions after checking Tally. Keep company updates enabled for automatic
-          Flipkart updates. Turn off automatic updates in the Inventory header to pause the selected
-          Odoo shop. Order checks keep running. If a reserved order goes missing, check API access
-          and refresh before resuming.
+          updates when the shop is enabled. Zero complete sets verified with fresh Tally stock hide
+          the product. Stockbridge restores only products it hid. Orders on either marketplace
+          reserve units on both. Confirm website deductions after checking Tally. Keep company
+          updates enabled for automatic Flipkart updates. Turn off automatic updates in the
+          Inventory header to pause the selected Odoo shop. Order checks keep running. If a reserved
+          order goes missing, check API access and refresh before resuming.
+        </p>
+        <p>
+          If a Tally read fails, Odoo can update published quantities from saved stock and current
+          order checks. Automatic hiding, reopening and deduction confirmation wait for fresh Tally
+          stock. Select the reserved quantity in either seller view to see the orders behind it.
         </p>
         <p>
           In Order matching, choose the Odoo shop and set its Tally sales ledger and reference
@@ -133,9 +138,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           which checks succeeded and which need attention. At the top of Inventory, Tally stock
           shows the last stock read for this company. Look for the marketplace logo and seller name
           to see when that seller’s listings were last refreshed. Stock reservations shows the
-          cutoff for the last complete company check. A partial check can verify some items while
-          others still need attention. The summary lists problems with mapped items separately from
-          unmapped items with unknown stock. Check each item’s own time before using its balance.
+          company’s Flipkart order cutoff and a separate time for each linked Odoo shop. The same
+          checks appear under every seller and No marketplace. A partial check can verify some items
+          while others still need attention. The summary lists problems with mapped items separately
+          from unmapped items with unknown stock. Check each item’s own time before using its
+          balance.
         </p>
         <p>
           Inventory shows the marketplace logo and seller name beside each listing’s pickup
@@ -204,11 +211,11 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           Other verified companies can continue.
         </p>
         <p>
-          While Tally is offline, Refresh inventory can still check Flipkart, reserve new sales and
-          send eligible stock changes when automatic updates are on. Check the last Tally read time
-          and allow for any later shop sales. If a newer balance disagrees, the affected item waits
-          for a fresh stock check. Unchanged matches stay in Billed. Stockbridge automatically
-          checks these bills again when Tally reconnects.
+          While Tally is offline, Refresh inventory can still check marketplace orders, reserve new
+          sales and send eligible stock changes when automatic updates are on. Check the last Tally
+          read time and allow for any later shop sales. If a newer balance disagrees, the affected
+          item waits for a fresh stock check. Unchanged matches stay in Billed. Stockbridge
+          automatically checks these bills again when Tally reconnects.
         </p>
         <p>
           In Inventory, choose No marketplace under Seller account to see Tally stock without seller
