@@ -20,6 +20,12 @@ Select listings or filter by pack size. **Calculate** prepares proposals locally
 
 **Set to zero** requires a selection. Publishing the manual zero unpublishes and pauses those listings even if Tally has stock. Select paused listings and use **Resume sync**, then review and publish the new calculation. An automatic stockout can reopen on its own. Changing **Set of** or removing a mapping requires outstanding website deductions for that listing to be resolved first. **Keep back** applies to the shared Tally item.
 
+### Match website orders to Tally bills
+
+In **Order matching**, choose the Odoo shop under **Seller account**. Open **Set up bill matching** and select the Tally sales ledger and the field where you enter the website order number. Choose manual matching if you use bill numbers without a website reference.
+
+Use **Refresh orders** to read current website orders. For a fully mapped order, choose **Find Tally bill**. Select a bill date range and search by website order reference or enter a voucher number. Review the Tally stock items and quantities before confirming. One voucher must cover the order's mapped items and quantities. Stockbridge rereads the order, refreshes Tally stock and checks the bill before releasing the reservation. **Remove bill match** restores the reservation for the current order. Viewers can browse saved orders and matches.
+
 ## Workspace setup
 
 If your provider gives you a hosted workspace URL, sign in there from any device. The workspace owner sets up the connector. In **Connections**, download the Windows connector on the designated Tally PC. Extract the ZIP, run **Install.cmd** and confirm the computer and companies in the dashboard. After setup, press any key to close the installer. The connector runs as a scheduled task while that Windows user stays signed in. If a separate worker console appears, leave it open. You can lock the PC. Use **Status.cmd** from the extracted folder to check the connector. Later logins open the same workspace. Use **Replace Tally computer** when moving the books. Database backups and Flipkart credentials for a hosted workspace are managed on the server. The local Windows installation steps below apply to the standalone pilot.

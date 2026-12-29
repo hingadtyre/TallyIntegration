@@ -1479,6 +1479,14 @@ export class InventoryService {
     return this.snapshot();
   }
 
+  async refreshStockForBillMatch(companyId: string): Promise<boolean> {
+    let verified = false;
+    await this.polling.runScoped(async () => {
+      verified = await this.stockRefresh.run(companyId);
+    });
+    return verified;
+  }
+
   async refresh(companyId?: unknown): Promise<Snapshot> {
     const selectedCompany =
       companyId === undefined ? undefined : requireCompany(this.snapshot(), companyId);

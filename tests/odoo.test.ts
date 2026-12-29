@@ -12,9 +12,24 @@ import { writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Store } from '../src/server/store.js';
 import { initialState } from '../src/server/seed.js';
-import type { ShopProduct, WebLine } from '../src/shared/odoo.js';
+import type {
+  ShopProduct,
+  WebLine,
+  WebsiteBillChoice,
+  WebsiteOrderMatching,
+} from '../src/shared/odoo.js';
+import type { TallySalesBill } from '../src/adapters/tally.js';
+import type { WebsiteTally } from '../src/server/odoo-order-matching.js';
+import { saleDay } from '../src/domain/sale-day.js';
 
-function harness(t: TestContext, syncQuantity = true) {
+function harness(
+  t: TestContext,
+  syncQuantity = true,
+  billing?: {
+    tally: WebsiteTally;
+    refreshStock: (companyId: string) => Promise<boolean>;
+  },
+) {
   const dir = mkdtempSync(join(tmpdir(), 'stockbridge-shop-'));
   const store = new Store(join(dir, 'live.sqlite'), 'live');
   t.after(() => {
@@ -78,6 +93,9 @@ function harness(t: TestContext, syncQuantity = true) {
         assert.equal(q, syncQuantity);
         return apis.get(_h) ?? api;
       },
+      undefined,
+      billing?.tally,
+      billing?.refreshStock,
     );
   const shop = service();
   const base = { companyId: item.companyId, host: 'example.odoo.com' };
@@ -115,6 +133,71 @@ function harness(t: TestContext, syncQuantity = true) {
     key,
   };
 }
+test('Odoo bill matching verifies the voucher and refreshed stock before releasing and restoring reservations', async (t) => {
+  const day = saleDay(new Date().toISOString());
+  const ledger = { externalId: 'web-ledger', name: 'Website sales' };
+  const bills: TallySalesBill[] = [];
+  let freshStock = false;
+  const h = harness(t, true, {
+    tally: () => ({
+      listLedgers: async () => [ledger],
+      readSalesBills: async (_source, ledgerId) => {
+        assert.equal(ledgerId, ledger.externalId);
+        return structuredClone(bills);
+      },
+    }),
+    refreshStock: async () => freshStock,
+  });
+  await h.connect();
+  await h.link();
+  h.orders.push({
+    id: 1,
+    order: 'SO43',
+    units: 2,
+    variant: h.p.variant,
+    version: 'sale-1',
+  });
+  await h.shop.orderMatching('refresh-orders', h.base);
+  await h.shop.orderMatching('save-bill-rule', {
+    ...h.base,
+    ledgerId: ledger.externalId,
+    field: 'reference',
+  });
+  const query = { ...h.base, orderKey: 'SO43', fromDay: day, toDay: day };
+  const bill: TallySalesBill = {
+    externalId: 'tally-bill-43',
+    number: 'B-43',
+    date: day,
+    reference: 'SO43',
+    narration: '',
+    lines: [{ itemExternalId: h.item.externalId, unit: h.item.unit, quantity: 1 }],
+  };
+  bills.push(bill);
+  const find = async () =>
+    ((await h.shop.orderMatching('find-bill', query)) as WebsiteBillChoice[])[0];
+  assert.match((await find()).issue ?? '', /quantities differ/);
+  bill.lines[0].quantity = 2;
+  const choice = await find();
+  assert.ok(choice.review);
+  const confirm = { ...query, billId: choice.id, review: choice.review };
+  await assert.rejects(h.shop.orderMatching('confirm-bill', confirm), /reservation was kept/);
+  freshStock = true;
+  h.orders[0].version = 'sale-2';
+  h.orders[0].orderId = 43;
+  await assert.rejects(h.shop.orderMatching('confirm-bill', confirm), /order or bill changed/);
+  assert.equal(h.store.websitePools().get(h.item.id)?.units, 2);
+  const current = await find();
+  await h.shop.orderMatching('confirm-bill', { ...confirm, review: current.review });
+  assert.equal(h.store.websitePools().get(h.item.id)?.units, 0);
+  assert.ok(h.store.marketplaceBillClaimed(h.item.companyId, bill.externalId));
+  const reloaded = h.service();
+  const orders = (await reloaded.orderMatching('orders', h.base)) as WebsiteOrderMatching;
+  assert.equal(orders.orders[0].bill?.number, bill.number);
+  await reloaded.orderMatching('unlink-bill', { ...confirm, orderKey: '43' });
+  assert.equal(h.store.websitePools().get(h.item.id)?.units, 2);
+  assert.equal(h.store.marketplaceBillClaimed(h.item.companyId, bill.externalId), false);
+});
+
 test('connection, preview and unverified default zero never publish or alter stock', async (t) => {
   const h = harness(t);
   await h.connect();

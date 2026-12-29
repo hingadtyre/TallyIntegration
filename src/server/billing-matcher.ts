@@ -99,7 +99,7 @@ function hasReference(rule: BillingRule, bill: TallySalesBill, order: FlipkartBi
   return mentionsIdentifier(text, id);
 }
 
-function mentionsIdentifier(text: string, id: string) {
+export function mentionsIdentifier(text: string, id: string) {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(
     `(?:^|[^\\p{L}\\p{N}_/.-])${escaped}(?=$|[^\\p{L}\\p{N}_/.-]|\\.(?=\\s|$))`,

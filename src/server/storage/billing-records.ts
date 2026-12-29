@@ -4,6 +4,7 @@ import { syncTable } from './marketplace-records.js';
 import { InvalidStoredState } from './validation.js';
 
 export interface BillingLink {
+  websiteClaim?: true;
   companyId: string;
   accountId: string;
   orderItemId: string;

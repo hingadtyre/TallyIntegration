@@ -197,6 +197,7 @@ export class OdooClient implements ShopApi {
         id: r.id,
         variant: p.variant,
         order: r.order_id[1],
+        orderId: r.order_id[0],
         units: r.product_uom_qty,
         version: [r.id, p.variant, r.product_uom_qty, r.write_date].join(':'),
       };

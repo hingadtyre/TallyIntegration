@@ -545,13 +545,61 @@ export class Store {
   readBilling(): BillingData {
     this.database.exec('BEGIN');
     try {
-      const result = readBilling(this.database);
+      const result = this.billingWithWebsiteClaims();
       this.database.exec('COMMIT');
       return result;
     } catch (error) {
       this.database.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  private billingWithWebsiteClaims(): BillingData {
+    const data = readBilling(this.database);
+    for (const shop of channels(this.readOdoo())) {
+      for (const match of shop.billMatches ?? []) {
+        for (const itemId of match.items) {
+          data.links.push({
+            websiteClaim: true,
+            companyId: shop.companyId,
+            accountId: 'odoo:' + shop.host,
+            orderItemId: match.orderKey,
+            ledgerId: match.ledgerId,
+            billId: match.id,
+            itemId,
+            fingerprint: match.matchedAt,
+          });
+        }
+      }
+    }
+    return data;
+  }
+
+  marketplaceBillClaimed(companyId: string, billId: string) {
+    if (
+      this.readBilling().links.some(
+        (link) => link.companyId === companyId && link.billId === billId,
+      )
+    )
+      return true;
+    if (
+      this.database
+        .prepare(
+          `SELECT 1 FROM tracked_bill_items, json_each(bills)
+       WHERE company_id = ? AND json_extract(json_each.value, '$.bill.id') = ? LIMIT 1`,
+        )
+        .get(companyId, billId)
+    )
+      return true;
+    return (
+      this.readStockCoverage(companyId)?.orders.some(
+        ({ order }) =>
+          order.billingDeduction?.billId === billId ||
+          order.verifiedDeduction?.billId === billId ||
+          order.billingShipmentDeductions?.some((receipt) => receipt.billId === billId) ||
+          order.verifiedShipmentDeductions?.some((receipt) => receipt.billId === billId),
+      ) ?? false
+    );
   }
 
   readInventoryReservationScope(companyId: string) {
@@ -725,10 +773,13 @@ export class Store {
   updateBilling(change: (data: BillingData, state: Snapshot) => void): void {
     this.database.exec('BEGIN IMMEDIATE');
     try {
-      const data = readBilling(this.database);
+      const data = this.billingWithWebsiteClaims();
       const state = readSnapshot(this.database);
       change(data, state);
-      writeBilling(this.database, data);
+      writeBilling(this.database, {
+        ...data,
+        links: data.links.filter((link) => !link.websiteClaim),
+      });
       writeSnapshot(this.database, state);
       this.database.exec('COMMIT');
     } catch (error) {

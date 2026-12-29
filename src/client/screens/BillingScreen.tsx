@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type {
   BillingPreviewPeriod,
   BillingReport,
@@ -14,6 +14,8 @@ import type { Snapshot } from '../../shared/contracts.js';
 import { errorMessage, requestJson } from '../api.js';
 import { marketplaceName } from '../../shared/marketplaces.js';
 import { SellerAccountPicker } from '../MarketplaceSeller.js';
+import { InventoryAccountPicker, shopId } from '../InventoryAccountPicker.js';
+import { OdooOrderMatching } from './OdooOrderMatching.js';
 import { BillingResults } from './BillingResults.js';
 import { StockCoverageSetup } from './StockCoverageSetup.js';
 import { BillingSetup, fieldLabels, referenceLabels } from './BillingSetup.js';
@@ -43,14 +45,22 @@ export function BillingScreen({
   onConnect,
   onUnsavedChange,
   onOpenInventory,
+  onSwitchShop,
 }: Scope &
   MappingAccess & {
-    onAccountChange: (id: string) => void;
+    onAccountChange: (id: string) => boolean | void;
     onConnect: () => void;
+    onSwitchShop?: () => boolean;
   }) {
   const accounts = inventory.accounts;
+  const pickerId = useId();
+  const [shopHost, selectShop] = useState('');
+  const shops = (inventory.shops ?? []).filter((shop) => shop.companyId === companyId);
+  const shop =
+    shops.find((item) => item.host === shopHost) ??
+    (!accounts.length && shops.length === 1 ? shops[0] : undefined);
   const selectedAccount = accounts.find((account) => account.id === accountId);
-  const provider = marketplaceName(selectedAccount?.marketplace);
+  const provider = shop ? 'Odoo website' : marketplaceName(selectedAccount?.marketplace);
   return (
     <>
       <div className="page-heading">
@@ -58,15 +68,39 @@ export function BillingScreen({
           <h1>Order matching</h1>
           <p>Match {provider ?? 'marketplace'} orders to Tally sales bills</p>
         </div>
-        {accounts.length > 0 && (
-          <SellerAccountPicker
-            accounts={accounts}
-            selected={selectedAccount}
-            onSelect={onAccountChange}
+        {shops.length > 0 ? (
+          <InventoryAccountPicker
+            state={inventory}
+            companyId={companyId}
+            inputId={pickerId}
+            selectedId={shop ? shopId(shop.host) : accountId}
+            disabled={false}
+            onAdd={onConnect}
+            onSelect={(id) => {
+              if (id === (shop ? shopId(shop.host) : accountId)) return;
+              const next = shops.find((item) => shopId(item.host) === id);
+              const allowed = next || id === accountId ? onSwitchShop?.() : onAccountChange(id);
+              if (allowed === false) return;
+              selectShop(next?.host ?? '');
+            }}
           />
+        ) : (
+          accounts.length > 0 && (
+            <SellerAccountPicker
+              accounts={accounts}
+              selected={selectedAccount}
+              onSelect={onAccountChange}
+            />
+          )
         )}
       </div>
-      {companyId && accountId ? (
+      {shop ? (
+        <OdooOrderMatching
+          key={shop.host}
+          shop={shop}
+          readOnly={!!inventory.viewer || !!inventory.hostedReadOnly}
+        />
+      ) : companyId && accountId ? (
         <LoadWorkspace
           key={JSON.stringify([companyId, accountId])}
           companyId={companyId}
@@ -79,7 +113,13 @@ export function BillingScreen({
         />
       ) : (
         <section className="panel empty-state">
-          <h2>{companyId ? 'Add a seller account' : 'Connect a Tally company'}</h2>
+          <h2>
+            {!companyId
+              ? 'Connect a Tally company'
+              : shops.length
+                ? 'Choose a seller account'
+                : 'Add a seller account'}
+          </h2>
           <p>
             Matching uses the sales ledger in your selected company and orders from the selected
             seller account.

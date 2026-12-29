@@ -1,3 +1,5 @@
+import type { BillCandidate, BillField } from './billing-contracts.js';
+
 export function isWholeUnit(unit: string) {
   return /^(units?|nos\.?|tyres?|pcs\.?|pieces?)$/i.test(unit);
 }
@@ -25,8 +27,52 @@ export interface WebLine {
   id: number;
   variant: number;
   order: string;
+  orderId?: number;
   units: number;
   version: string;
+}
+export interface WebsiteBillRule {
+  ledgerId: string;
+  ledgerName: string;
+  field: BillField;
+}
+
+export interface WebsiteBillMatch extends BillCandidate {
+  order: string;
+  orderKey: string;
+  versions: string[];
+  items: string[];
+  ledgerId: string;
+  matchedAt: string;
+}
+
+export interface WebsiteOrder {
+  key: string;
+  order: string;
+  lines: {
+    version: string;
+    product: string;
+    units: number;
+    stockItem?: string;
+    baseUnits?: number;
+    unit?: string;
+    deducted: boolean;
+  }[];
+  bill?: WebsiteBillMatch;
+}
+
+export interface WebsiteOrderMatching {
+  rule?: WebsiteBillRule;
+  orders: WebsiteOrder[];
+  checked?: string;
+  problem?: string;
+}
+
+export interface WebsiteBillChoice extends BillCandidate {
+  reference: string;
+  lines: { item: string; quantity: number; unit: string }[];
+  issue?: string;
+  review?: string;
 }
 export interface ShopDraft {
   id: string;

@@ -493,6 +493,7 @@ export function App() {
                 workspace.mutate('/mappings', input, 'Saving mapping', 'Mapping and Set of saved.')
               }
               onAccountChange={changeAccount}
+              onSwitchShop={() => canSwitch(true)}
               onOpenInventory={() => selectScreen('inventory')}
               onConnect={() => selectScreen(companyId ? 'marketplaces' : 'connections')}
               onUnsavedChange={setUnsavedBilling}
