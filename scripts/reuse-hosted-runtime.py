@@ -16,7 +16,7 @@ from datetime import datetime
 PILOT_REVISION = "65acb24349abe3ef38da53cf7203731724c40e1a"
 PILOT_SHA256 = "64ca0991a11d07fb0bebe2805eb0caceeb7c95257810a99df8837803f126ac15"
 BUILD_INPUTS = [
-    "deployment/hosted/Dockerfile", ".dockerignore", "package-lock.json",
+    "deployment/hosted/Dockerfile", ".dockerignore",
     "tsconfig.json", "vite.config.ts",
 ]
 NPM_BUILD_FIELDS = [
@@ -37,6 +37,15 @@ def file_hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def compatible_lock(previous, current, version):
+    # Only the application release labels can change without rebuilding Linux dependencies.
+    if current.get("version") != version or current["packages"][""].get("version") != version:
+        return False
+    previous["version"] = version
+    previous["packages"][""]["version"] = version
+    return current == previous
+
+
 def require_compatible_runtime(prior):
     if file_hash(prior) != PILOT_SHA256:
         raise ValueError("Expected the original Stockbridge 0.2.0-65acb24 Linux AMD64 archive.")
@@ -47,7 +56,10 @@ def require_compatible_runtime(prior):
     scripts_changed = any(
         package["scripts"].get(k) != original["scripts"].get(k) for k in NPM_BUILD_SCRIPTS
     )
-    if same_inputs.returncode or fields_changed or scripts_changed:
+    original_lock = json.loads(subprocess.check_output(["git", "show", f"{PILOT_REVISION}:package-lock.json"]))
+    lock = json.loads(Path("package-lock.json").read_bytes())
+    lock_changed = not compatible_lock(original_lock, lock, package["version"])
+    if same_inputs.returncode or fields_changed or scripts_changed or lock_changed:
         raise ValueError("Build inputs or dependencies changed. Export a fresh runtime with Docker Buildx.")
 
 
