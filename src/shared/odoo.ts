@@ -62,6 +62,7 @@ export interface WebsiteOrder {
     deducted: boolean;
   }[];
   bill?: WebsiteBillMatch;
+  previousBill?: WebsiteBillMatch;
 }
 
 export interface WebsiteOrderMatching {
@@ -99,6 +100,8 @@ export interface ShopLink {
   changed?: string;
 }
 export interface ShopSummary {
+  lastOrdersAt?: string;
+  catalogueFailed?: boolean;
   ordersCheckedThrough?: string;
   connectionCheckedAt?: string;
   connectionCheckFailed?: boolean;
@@ -118,6 +121,8 @@ export interface ShopContribution {
   checkedAt?: string;
 }
 export interface ShopRow {
+  canConfirmDeduction?: boolean;
+  draftProblem?: string;
   missingFromCatalogue?: boolean;
   usingSaved?: boolean;
   contributions?: ShopContribution[];
@@ -134,6 +139,8 @@ export interface ShopRow {
   reason: string;
 }
 export interface ShopDashboard {
+  catalogueFailed?: boolean;
+  needsVerification?: boolean;
   catalogueCheckedAt?: string;
   connected: boolean;
   syncQuantity: boolean;
@@ -142,6 +149,7 @@ export interface ShopDashboard {
   companyId: string;
   enabled: boolean;
   feedback?: string[];
+  heldDrafts?: Record<string, string>;
   lastRun?: string;
   problem?: string;
   checked?: string;

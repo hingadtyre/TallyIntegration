@@ -15,6 +15,7 @@ import { channels, encodeChannels } from './storage/odoo-channel.js';
 import { PollingLoop } from './polling.js';
 import { InputError, requireCompany, requireText } from './validation.js';
 import {
+  currentWebsiteBill,
   findWebsiteBills,
   localWebsiteTally,
   requireWebsiteStock,
@@ -38,6 +39,9 @@ export interface Channel {
   connectionCheckedAt?: string;
   connectionCheckFailed?: boolean;
   catalogueCheckedAt?: string;
+  catalogueFailed?: boolean;
+  lastOrdersAt?: string;
+  ordersProblem?: string;
   needsVerification?: boolean;
   feedback?: string[];
   syncQuantity: boolean;
@@ -229,7 +233,7 @@ export class OdooService {
         ensure(this.shops.includes(shop), 'Reload the current Odoo connection.');
         result = await this.worker(shop).matchOrders(action, input);
       })
-      .finally(() => this.poll.settingsChanged());
+      .finally(() => this.poll.ensureScheduled());
     return result;
   }
 
@@ -260,10 +264,7 @@ export class OdooService {
         );
         result = await this.worker(shop ?? empty()).command(action, { ...input, host });
       })
-      .finally(() => {
-        if (action === 'link') this.poll.ensureScheduled();
-        else this.poll.settingsChanged();
-      });
+      .finally(() => this.poll.ensureScheduled());
     return result!;
   }
 }
@@ -321,7 +322,8 @@ class ShopSession {
       return websiteOrders(shop, this.context.snapshot());
     }
     if (action === 'refresh-orders') {
-      await this.refreshOrders(await this.remote());
+      // Include orders for products added since the last catalogue import.
+      await this.pass(false);
       return websiteOrders(shop, this.context.snapshot());
     }
     if (action === 'unlink-bill') {
@@ -329,10 +331,9 @@ class ShopSession {
         (entry) => entry.id === input.billId && entry.orderKey === input.orderKey,
       );
       ensure(match, 'This bill match is no longer available.');
-      await this.refreshOrders(await this.remote());
+      await this.pass(false);
       ensure(
-        !this.context.blocked() &&
-          match.versions.every((version) => shop.orders.some((line) => line.version === version)),
+        !this.context.blocked() && currentWebsiteBill(shop, match),
         'The website order changed. Verify its current lines before removing this match.',
       );
       const versions = new Set(match.versions);
@@ -360,9 +361,8 @@ class ShopSession {
         match.id === billId &&
         (match.orderKey === input.orderKey || match.order === input.orderKey),
     );
-    if (already && already.versions.every((version) => shop.confirmed.includes(version)))
-      return websiteOrders(shop, snapshot);
-    await this.refreshOrders(await this.remote());
+    await this.pass(false);
+    if (already && currentWebsiteBill(shop, already)) return websiteOrders(shop, snapshot);
     ensure(
       snapshot.mode === 'demo' || (await this.context.refreshStock?.(company.id)),
       'Could not refresh Tally stock. The order reservation was kept.',
@@ -423,7 +423,7 @@ class ShopSession {
       d.syncQuantity,
     );
   }
-  private rows(s: Snapshot, resuming = false) {
+  private rows(s: Snapshot, mode: 'active' | 'resume' | 'review' = 'active') {
     const d = this.data;
     if (!d.host) return [];
     const items = new Map(s.items.filter((i) => i.companyId === d.companyId).map((i) => [i.id, i]));
@@ -442,7 +442,7 @@ class ShopSession {
     const confirmed = new Set(d.confirmed);
     const byVariant = new Map<number, WebLine[]>();
     for (const line of d.orders) {
-      if (confirmed.has(line.version)) continue;
+      if (!line.units || confirmed.has(line.version)) continue;
       const lines = byVariant.get(line.variant) ?? [];
       lines.push(line);
       byVariant.set(line.variant, lines);
@@ -453,7 +453,8 @@ class ShopSession {
       const link = links.get(p.id);
       const pool = link && pools.get(link.itemId);
       const lines = pool?.lines ?? byVariant.get(p.variant) ?? [];
-      const mapped = link && link.paused && resuming ? { ...link, paused: false } : link;
+      const resume = mode === 'resume' || (mode === 'review' && link?.draft?.kind === 'resume');
+      const mapped = link && link.paused && resume ? { ...link, paused: false } : link;
       const uncertain = pool?.invalid;
       const row = planRow(
         s,
@@ -493,6 +494,8 @@ class ShopSession {
     const { host, companyId, enabled, checked, lastRun, problem, history } = this.data;
     return {
       catalogueCheckedAt: this.data.catalogueCheckedAt,
+      catalogueFailed: this.data.catalogueFailed,
+      needsVerification: this.data.needsVerification,
       feedback: this.data.feedback,
       connected: !!host,
       syncQuantity: this.data.syncQuantity,
@@ -501,24 +504,64 @@ class ShopSession {
       enabled,
       checked,
       lastRun,
-      problem,
+      problem: problem ?? this.data.ordersProblem,
       history,
       demo: this.context.store.mode === 'demo',
       rows: host
-        ? this.rows(this.context.snapshot()).map((row) => {
-            // Saved drafts from an earlier calculation can become current during sync.
-            if (row.action !== 'Current' || row.link?.draft?.kind !== 'calculate') return row;
-            return { ...row, link: { ...row.link, draft: undefined } };
+        ? this.rows(this.context.snapshot(), 'review').map((row) => {
+            const link = row.link;
+            if (!link?.draft) return row;
+            const draft = link.draft;
+            if (
+              row.missingFromCatalogue ||
+              !row.product.canPublish ||
+              !sameVersion(row.product, link.product) ||
+              draft.edited !== row.product.edited ||
+              draft.paused !== link.paused ||
+              draft.packSize !== (link.packSize ?? 1)
+            )
+              return {
+                ...row,
+                draftProblem: 'Listing or mapping changed. Discard and review the mapping.',
+              };
+            if (draft.kind === 'calculate' && row.action === 'Current')
+              return { ...row, link: { ...link, draft: undefined } };
+            if (draft.kind !== 'zero' && row.available !== draft.quantity)
+              return {
+                ...row,
+                draftProblem:
+                  row.available === null
+                    ? row.reason
+                    : draft.kind === 'resume'
+                      ? 'Stock changed. Prepare Resume sync again.'
+                      : 'Stock changed. Calculate again before publishing.',
+              };
+            return row;
           })
         : [],
     };
   }
-  private async pull(api: ShopApi) {
-    this.data.feedback = undefined;
-    Object.assign(this.data, await this.readCatalogue(api));
+  private invalidateOrders(error: unknown) {
+    const d = this.data;
+    if (d.checked) d.lastOrdersAt = d.checked;
+    delete d.checked;
+    d.ordersProblem = message(error);
+    this.persist();
   }
-  private async readCatalogue(api: ShopApi) {
-    const products = await api.catalog();
+  private async pull() {
+    const d = this.data;
+    try {
+      const api = await this.remote();
+      Object.assign(d, await this.readCatalogue(api, await api.catalog()));
+      d.feedback = undefined;
+      return api;
+    } catch (error) {
+      d.catalogueFailed = true;
+      this.invalidateOrders(error);
+      throw error;
+    }
+  }
+  private async readCatalogue(api: ShopApi, products: ShopProduct[]) {
     ensure(
       new Set(products.map((p) => p.id)).size === products.length,
       'Duplicate products in Odoo. Check the catalogue.',
@@ -530,8 +573,13 @@ class ShopSession {
       orders,
       checked,
       catalogueCheckedAt: checked,
+      catalogueFailed: false,
+      lastOrdersAt: checked,
+      ordersProblem: undefined,
       problem: undefined,
-      confirmed: this.data.confirmed.filter((v) => orders.some((o) => o.version === v)),
+      confirmed: this.data.confirmed.filter((v) =>
+        orders.some((o) => o.units > 0 && o.version === v),
+      ),
     };
   }
   private pause(l: ShopLink, reason: string) {
@@ -604,35 +652,33 @@ class ShopSession {
     const variants = new Set(eligible.map((p) => p.variant));
     for (const { product } of this.data.links)
       if (!variants.has(product.variant)) eligible.push(product);
-    try {
-      const reserved = [...websitePools(this.data).values()].flatMap((pool) => pool.lines);
-      const orders = await api.orders(eligible, reserved);
-      ensure(
-        new Set(orders.map((o) => o.id)).size === orders.length,
-        'Duplicate Odoo order lines. Refresh orders.',
-      );
-      return orders;
-    } catch (error) {
-      this.data.checked = undefined;
-      this.persist();
-      throw error;
-    }
+    const reserved = [...websitePools(this.data).values()].flatMap((pool) => pool.lines);
+    const orders = await api.orders(eligible, reserved);
+    ensure(
+      new Set(orders.map((o) => o.id)).size === orders.length,
+      'Duplicate Odoo order lines. Refresh orders.',
+    );
+    return orders;
   }
   private async refreshOrders(api: ShopApi) {
     const d = this.data;
     const at = now();
-    const orders = await this.readOrders(api, d.products);
+    const orders = await this.readOrders(api, d.products).catch((error) => {
+      this.invalidateOrders(error);
+      throw error;
+    });
     d.orders = orders;
     d.checked = at;
-    d.confirmed = d.confirmed.filter((v) => orders.some((o) => o.version === v));
+    d.lastOrdersAt = at;
+    delete d.ordersProblem;
+    d.confirmed = d.confirmed.filter((v) => orders.some((o) => o.units > 0 && o.version === v));
     this.persist();
   }
   async pass(apply: boolean, limitId?: number) {
     const d = this.data;
     try {
       ensure(d.host, 'Connect a shop first.');
-      const api = await this.remote();
-      await this.pull(api);
+      const api = await this.pull();
       if (!apply) return;
       this.persist();
       ensure(!this.context.blocked(), 'Updates are disabled in this workspace.');
@@ -682,7 +728,6 @@ class ShopSession {
       }
     } catch (e) {
       d.problem = message(e);
-      d.checked = undefined;
       if (d.history[0]?.message !== d.problem) this.record(d.problem);
       throw e;
     } finally {
@@ -694,7 +739,7 @@ class ShopSession {
     ensure(Array.isArray(ids) && ids.length > 0, 'Select listings to calculate.');
     ensure(kind === 'calculate' || kind === 'zero' || kind === 'resume', 'Choose a stock action.');
     const wanted = new Set(ids);
-    const rows = this.rows(s, kind === 'resume').filter(
+    const rows = this.rows(s, kind === 'resume' ? 'resume' : 'active').filter(
       (r) => r.link && wanted.has(String(r.product.id)),
     );
     ensure(rows.length === wanted.size, 'Mapping changed. Refresh inventory.');
@@ -704,6 +749,10 @@ class ShopSession {
       const l = row.link!;
       if ((kind === 'calculate' && l.paused) || (kind === 'resume' && !l.paused)) {
         skipped.push(row.product.name + ' - ' + (l.paused ? 'Paused' : 'Already active'));
+        continue;
+      }
+      if (kind === 'calculate' && l.draft?.kind === 'zero') {
+        skipped.push(row.product.name + ' - Review or discard the manual zero first');
         continue;
       }
       if (kind === 'calculate' && row.action === 'Current') {
@@ -747,11 +796,14 @@ class ShopSession {
       d.feedback = ['Discarded ' + selected.length + ' proposals.'];
       return;
     }
-    ensure(d.enabled, 'Resume automatic updates before publishing.');
-    const api = await this.remote();
-    await this.pull(api);
+    ensure(
+      !d.needsVerification,
+      'Verify this restored shop and refresh inventory before publishing.',
+    );
+    const api = await this.pull();
     this.persist();
     d.feedback = [];
+    const heldDrafts: Record<string, string> = {};
     for (const l of selected) {
       const draft = l.draft!;
       try {
@@ -771,9 +823,10 @@ class ShopSession {
             (l.packSize ?? 1) === draft.packSize,
           'Product or mapping changed. Refresh and recalculate.',
         );
-        const current = this.rows(this.context.snapshot(), draft.kind === 'resume').find(
-          (r) => r.product.id === p.id,
-        );
+        const current = this.rows(
+          this.context.snapshot(),
+          draft.kind === 'resume' ? 'resume' : 'active',
+        ).find((r) => r.product.id === p.id);
         ensure(
           current && sameVersion(current.product, p) && d.products.some((v) => v.id === p.id),
           'Listing changed. Review it again.',
@@ -810,11 +863,13 @@ class ShopSession {
         d.feedback.push(message);
         this.record('Published ' + message, p.id);
       } catch (e) {
+        heldDrafts[draft.id] = message(e);
         d.feedback.push(l.product.name + ' - Held - ' + message(e));
         this.record('Held ' + l.product.name + ' - ' + message(e), l.product.id);
       }
       this.persist();
     }
+    if (Object.keys(heldDrafts).length) return heldDrafts;
   }
   async command(action: string, input: Record<string, unknown>): Promise<ShopDashboard> {
     ensure(!this.context.blocked(), 'Odoo changes are disabled in this workspace.');
@@ -843,7 +898,12 @@ class ShopSession {
       const api = demo
         ? new DemoShop(d.host ? d.products : sample(s, company.id, syncQuantity))
         : this.context.client(host, key, syncQuantity);
-      const catalogue = await this.readCatalogue(api);
+      // A rejected replacement key must not invalidate the working key's catalogue.
+      const products = await api.catalog();
+      const catalogue = await this.readCatalogue(api, products).catch((error) => {
+        if (d.host) this.invalidateOrders(error);
+        throw error;
+      });
       if (!demo) await this.context.key.save(host, company.id, key);
       Object.assign(d, catalogue);
       d.connectionCheckedAt = now();
@@ -873,7 +933,7 @@ class ShopSession {
       if (action === 'disconnect') {
         ensure(!d.enabled, 'Pause automatic sync before disconnecting.');
         if (d.links.length) {
-          await this.pull(await this.remote());
+          await this.pull();
           this.persist();
           ensure(
             ![...websitePools(d).values()].some((pool) => pool.units > 0),
@@ -889,7 +949,9 @@ class ShopSession {
       } else if (action === 'draft') {
         this.prepare(s, input.ids, input.kind);
       } else if (action === 'publish' || action === 'discard') {
-        await this.publishDrafts(input.tokens, action === 'discard');
+        const heldDrafts = await this.publishDrafts(input.tokens, action === 'discard');
+        this.persist();
+        return { ...this.dashboard(), heldDrafts };
       } else if (action === 'toggle') {
         ensure(typeof input.enabled === 'boolean', 'Select the sync state.');
         ensure(
@@ -905,6 +967,16 @@ class ShopSession {
         const p = d.products.find((r) => r.id === input.id) ?? link?.product;
         ensure(p && input.edited === p.edited, 'Refresh and review the current Odoo product.');
         if (action === 'link' || action === 'resume') {
+          ensure(
+            d.products.some((product) => product.id === p.id),
+            'Refresh and review the current Odoo catalogue.',
+          );
+          if (action === 'resume') ensure(link?.paused, 'This listing is no longer paused.');
+          if (action === 'link')
+            ensure(
+              input.keepPaused === undefined || typeof input.keepPaused === 'boolean',
+              'Choose whether to pause this listing.',
+            );
           const item = s.items.find((i) => i.companyId === d.companyId && i.id === input.itemId);
           ensure(
             item && item.name === input.itemName && item.unit === input.unit,
@@ -942,6 +1014,14 @@ class ShopSession {
             sameVersion(p, actual) && actual.canPublish,
             'The product changed. Refresh before verifying.',
           );
+          const refreshed = this.context.snapshot();
+          const latest = refreshed.items.find(
+            (i) => i.companyId === d.companyId && i.id === item.id,
+          );
+          ensure(
+            latest && latest.name === item.name && latest.unit === item.unit,
+            'The Tally item changed. Verify the mapping again.',
+          );
           const verified: ShopLink = {
             packSize,
             itemId: item.id,
@@ -949,19 +1029,22 @@ class ShopSession {
             unit: item.unit,
             product: p,
             hidden,
-            paused: action === 'resume',
+            paused: action === 'resume' || input.keepPaused === true,
+            ...(action === 'link' && input.keepPaused === true && { error: 'Paused by owner.' }),
           };
           d.links = d.links.filter((l) => l !== link).concat(verified);
-          this.record('Verified ' + p.name + ' - ' + item.name, p.id);
+          this.record(
+            'Verified ' + p.name + ' - ' + item.name + (verified.error ? ' - Paused' : ''),
+            p.id,
+          );
           if (action === 'resume') {
             this.persist();
-            this.prepare(s, [String(p.id)], 'resume');
+            this.prepare(refreshed, [String(p.id)], 'resume');
           }
         } else {
           ensure(link, 'Select a verified mapping.');
           if (action === 'pack' || action === 'unlink') {
-            const remote = await this.remote();
-            await this.pull(remote);
+            await this.pull();
             this.persist();
             ensure(
               d.products.some((x) => sameVersion(p, x)) || action === 'unlink',
@@ -969,7 +1052,10 @@ class ShopSession {
             );
             ensure(
               !d.orders.some(
-                (o) => o.variant === link.product.variant && !d.confirmed.includes(o.version),
+                (o) =>
+                  o.units > 0 &&
+                  o.variant === link.product.variant &&
+                  !d.confirmed.includes(o.version),
               ),
               'Confirm the existing order deductions before changing Set of or removing the mapping.',
             );

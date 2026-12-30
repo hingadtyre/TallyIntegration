@@ -184,6 +184,16 @@ test('shop checks distinguish each Odoo host and never imply a complete check wh
   assert.ok(screen.getByText(/main.odoo.com orders checked through/));
   assert.ok(screen.getByText(/other.odoo.com · Order check unavailable/));
   assert.equal(screen.queryByText(/Flipkart/), null);
+  view.rerender(
+    <ReservationCheckResult
+      shops={[shops[0], { ...shops[1], lastOrdersAt: checkedAt }]}
+      flipkart={false}
+    />,
+  );
+  assert.ok(screen.getByText('Partial check'));
+  const stale = screen.getByText(/other.odoo.com orders checked through/);
+  assert.match(stale.textContent!, /Latest check failed/);
+  assert.equal(stale.querySelector('time')?.dateTime, checkedAt);
   view.rerender(<ReservationCheckResult shops={shops.slice(0, 1)} flipkart={false} />);
   assert.ok(screen.getByText('Checked'));
   assert.equal(screen.getByText(formatDateTime(checkedAt)).getAttribute('datetime'), checkedAt);

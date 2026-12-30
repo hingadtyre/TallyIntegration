@@ -242,6 +242,14 @@ test('Odoo opens its full saved catalogue and links to the selected shop’s Inv
   await waitFor(() =>
     assert.equal(screen.getByLabelText<HTMLInputElement>('Seller account').value, host),
   );
+  fireEvent.click(screen.getByRole('button', { name: 'Marketplaces' }));
+  const reopened = within(await screen.findByRole('article', { name: host }));
+  fireEvent.click(reopened.getByRole('button', { name: 'Open listings' }));
+  const row = (await screen.findByText(products[0].name)).closest('tr')!;
+  fireEvent.click(within(row).getByRole('button', { name: 'View details' }));
+  const detail = within(await screen.findByRole('dialog', { name: 'Listing details' }));
+  assert.ok(detail.getByText(products[0].name));
+  assert.equal(detail.queryByRole('button', { name: 'Save mapping' }), null);
   assert.ok(odooRequests.length > 0 && odooRequests.every((url) => url === '/api/odoo/status'));
 });
 

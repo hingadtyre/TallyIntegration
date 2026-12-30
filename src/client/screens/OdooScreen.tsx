@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Snapshot, StockItem } from '../../shared/contracts.js';
-import { shopHostname, type ShopDashboard, type ShopRow } from '../../shared/odoo.js';
+import { isWholeUnit, shopHostname, type ShopDashboard, type ShopRow } from '../../shared/odoo.js';
 import { requestJson, errorMessage } from '../api.js';
 import { formatDateTime } from '../format.js';
 import { ListingPicker } from './MappingListingPicker.js';
@@ -39,7 +39,28 @@ function rankOptions(items: StockItem[], name: string) {
     .sort((a, b) => b.score - a.score)
     .map((r) => r.item);
 }
-type Run = (action: string, data?: object) => Promise<boolean>;
+type Run = (action: string, data?: object) => Promise<ShopDashboard | false>;
+function ListingHistory({
+  history,
+  productId,
+}: {
+  history: ShopDashboard['history'];
+  productId: number;
+}) {
+  const events = history.filter((entry) => entry.productId === productId);
+  return events.length ? (
+    <div className="od-log">
+      {events.map((h, i) => (
+        <p key={i}>
+          <time>{formatDateTime(h.at)}</time>
+          {h.message}
+        </p>
+      ))}
+    </div>
+  ) : (
+    <p>No history for this listing yet.</p>
+  );
+}
 function Detail({
   history = [],
   row,
@@ -50,6 +71,7 @@ function Detail({
   enabled,
   close,
   initial,
+  picked,
 }: {
   history?: ShopDashboard['history'];
   row: ShopRow;
@@ -60,20 +82,29 @@ function Detail({
   enabled: boolean;
   close: () => void;
   initial?: string;
+  picked?: boolean;
 }) {
   const { link, product: p } = row;
   const [selected, select] = useState(link?.itemId ?? initial ?? '');
   const [pack, setPack] = useState(String(link?.packSize ?? 1));
-  const [confirmed, confirmMapping] = useState(false);
-  const items = rankOptions(
-    state.items.filter((i) => i.companyId === companyId),
-    p.name,
-  );
+  const [confirmedItem, confirmItem] = useState<string>();
+  const [keepPaused, setKeepPaused] = useState(false);
+  const companyItems = state.items.filter((i) => i.companyId === companyId);
+  const items = initial || link ? companyItems : rankOptions(companyItems, p.name);
   const item = items.find((i) => i.id === selected);
-  const awaitingTally =
-    !!state.companies.find((c) => c.id === companyId)?.stockIssue ||
-    state.connectorUnavailable ||
-    (state.hosted && state.connectorStatus !== 'online');
+  const confirmationKey = JSON.stringify([
+    item?.id,
+    item?.name,
+    item?.unit,
+    p.edited,
+    pack,
+    keepPaused,
+  ]);
+  const confirmed = confirmedItem === confirmationKey;
+  function confirmMapping(value: boolean) {
+    confirmItem(value ? confirmationKey : undefined);
+  }
+  const awaitingTally = !row.canConfirmDeduction;
   const publication = row.missingFromCatalogue
     ? 'Missing from catalogue'
     : p.published
@@ -81,12 +112,17 @@ function Detail({
       : 'Hidden';
   const validPack =
     Number.isSafeInteger(Number(pack)) && Number(pack) >= 1 && Number(pack) <= 1000000;
+  const eligible =
+    !!item &&
+    isWholeUnit(item.unit) &&
+    validPack &&
+    !row.missingFromCatalogue &&
+    !!p.variant &&
+    !!p.unit &&
+    p.canPublish &&
+    (p.published || !!link?.hidden);
   const confirmation = (
-    <MappingConfirmation
-      checked={confirmed}
-      disabled={busy || !item || !validPack}
-      onChange={confirmMapping}
-    >
+    <MappingConfirmation checked={confirmed} disabled={busy || !eligible} onChange={confirmMapping}>
       {' '}
       for{' '}
       <strong>
@@ -95,9 +131,11 @@ function Detail({
       .{' '}
       {link
         ? 'Review and publish the calculated proposal to resume sync.'
-        : enabled
-          ? 'Stockbridge will check this listing at the next scheduled sync. If fresh Tally stock confirms zero complete sets, Stockbridge will unpublish it.'
-          : 'Updates are off until you turn them on for this shop.'}
+        : keepPaused
+          ? 'Orders still reserve stock. Review and publish Resume sync to start updates.'
+          : enabled
+            ? 'Stockbridge will check this listing at the next scheduled sync. If fresh Tally stock confirms zero complete sets, Stockbridge will unpublish it.'
+            : 'Automatic updates are off. You can still review and publish stock changes.'}
     </MappingConfirmation>
   );
   const identity = { id: p.id, edited: p.edited };
@@ -107,6 +145,7 @@ function Detail({
       (await run(link ? 'resume' : 'link', {
         ...identity,
         packSize: Number(pack),
+        ...(keepPaused && { keepPaused }),
         itemId: item.id,
         itemName: item.name,
         unit: item.unit,
@@ -114,7 +153,6 @@ function Detail({
     )
       close();
   };
-  const listingHistory = history.filter((h) => h.productId === p.id);
   const breakdown = (
     <>
       {row.contributions?.map((c) => (
@@ -127,26 +165,21 @@ function Detail({
           <p>
             Last checked {formatDateTime(link.checked)} - Last change {formatDateTime(link.changed)}
           </p>
-          {!!listingHistory.length && (
-            <details>
-              <summary>Listing history</summary>
-              {listingHistory.map((h, i) => (
-                <p key={i}>
-                  {formatDateTime(h.at)} - {h.message}
-                </p>
-              ))}
-            </details>
-          )}
+          <details>
+            <summary>Listing history</summary>
+            <ListingHistory history={history} productId={p.id} />
+          </details>
         </>
       )}
     </>
   );
-  if (state.viewer)
+  if (state.viewer || state.hostedReadOnly)
     return (
       <div className="od-detail">
         <h3>{p.name}</h3>
         <p>
           Odoo #{p.id} - {p.reference || 'No reference'} - {publication}
+          {p.variant > 0 && ' - Variant #' + p.variant}
         </p>
         {link && (
           <p>
@@ -167,11 +200,12 @@ function Detail({
     );
   return (
     <div className="od-detail">
-      {(!initial || link) && (
+      {!picked && (
         <div className="mapping-selected">
           <strong>{p.name}</strong>
           <p>
             Odoo #{p.id} - {p.reference || 'No reference'} - {publication}
+            {p.variant > 0 && ' - Variant #' + p.variant}
             {!row.missingFromCatalogue && p.quantity !== null && ' - Shop quantity ' + p.quantity}
           </p>
         </div>
@@ -200,20 +234,26 @@ function Detail({
           <>
             <SearchablePicker
               label="Tally stock item"
-              placeholder="Search by stock item name"
+              placeholder="Search by name or Tally ID"
               options={items}
               selected={item}
               getId={(i) => i.id}
-              getLabel={(i) => i.name}
+              getLabel={(i) => [i.name, i.unit, i.externalId].filter(Boolean).join(' - ')}
               filterOptions={(options, q) =>
                 options.filter((i) =>
-                  q.split(/\s+/).every((w) => compact(i.name).includes(compact(w))),
+                  q
+                    .split(/\s+/)
+                    .every((w) =>
+                      [i.name, i.externalId, i.unit].some((field) =>
+                        compact(field ?? '').includes(compact(w)),
+                      ),
+                    ),
                 )
               }
               pageSize={30}
               renderOption={(i) => (
                 <span>
-                  {i.name} - {i.physical ?? '-'} {i.unit}
+                  {i.name} - {i.physical ?? '-'} {i.unit} {i.externalId && ' - ' + i.externalId}
                 </span>
               )}
               emptyMessage="No matching stock items"
@@ -230,13 +270,21 @@ function Detail({
           </>
         )
       )}
+      {link && row.usingSaved && (
+        <p className="text-amber">
+          Using saved inputs. Check the last successful stock and order times in Inventory.
+        </p>
+      )}
       {link && item && (
         <p>
           Stock observed {formatDateTime(item.observedAt)} - {item.physical ?? '-'} {item.unit} -{' '}
           {item.keepBackUnits} kept back
         </p>
       )}
-      {!link && (
+      {item && !isWholeUnit(item.unit) && (
+        <p role="alert">Choose a Tally item counted in whole units.</p>
+      )}
+      {!link && item && (
         <MappingPackFields item={item} busy={busy}>
           <PackSizeInput
             value={pack}
@@ -245,6 +293,17 @@ function Detail({
               confirmMapping(false);
             }}
           />
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={keepPaused}
+              onChange={(e) => {
+                setKeepPaused(e.target.checked);
+                confirmMapping(false);
+              }}
+            />
+            <span>Keep this listing paused</span>
+          </label>
           {confirmation}
         </MappingPackFields>
       )}
@@ -279,7 +338,7 @@ function Detail({
           )}
         </div>
       ))}
-      {(!link || link.paused) && (
+      {(!link || link.paused) && !row.missingFromCatalogue && (
         <>
           {link && confirmation}
           {!p.published && !link?.hidden && (
@@ -299,16 +358,7 @@ function Detail({
         {!link || link.paused ? (
           <button
             className="button primary"
-            disabled={
-              busy ||
-              !item ||
-              !confirmed ||
-              !validPack ||
-              (!p.published && !link?.hidden) ||
-              !p.variant ||
-              !p.unit ||
-              !p.canPublish
-            }
+            disabled={busy || !confirmed || !eligible}
             onClick={verify}
           >
             {link ? 'Resume sync' : 'Save mapping'}
@@ -360,7 +410,10 @@ export function useOdoo(
   useEffect(() => {
     if (!active || working) return;
     let mounted = true;
+    let pending = false;
     const load = async () => {
+      if (pending) return;
+      pending = true;
       const id = seq.current;
       try {
         const value = await requestJson<ShopDashboard>('/odoo/status', { host, companyId });
@@ -370,6 +423,8 @@ export function useOdoo(
         }
       } catch (e) {
         if (mounted && id === seq.current) setLoadError(errorMessage(e));
+      } finally {
+        pending = false;
       }
     };
     void load();
@@ -394,8 +449,12 @@ export function useOdoo(
       setData(next);
       if (action === 'connect' || action === 'disconnect' || action === 'check') onChange?.(next);
 
-      return true;
+      return next;
     } catch (e) {
+      if (action === 'status') {
+        setLoadError(errorMessage(e));
+        return false;
+      }
       setError(errorMessage(e));
       try {
         const saved = await requestJson<ShopDashboard>('/odoo/status', { host, companyId });
@@ -493,6 +552,7 @@ export function OdooAccount({
         checkedAt={existing.connectionCheckedAt}
         checkFailed={existing.connectionCheckFailed}
         refreshedAt={existing.catalogueCheckedAt}
+        refreshFailed={existing.catalogueFailed}
         pending={working}
         disabled={busy}
         onOpen={onOpen}
@@ -664,6 +724,18 @@ export function OdooAccount({
   );
 }
 
+function DialogError({ message }: { message: string }) {
+  const alert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    alert.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [message]);
+  return (
+    <p role="alert" className="message error" ref={alert}>
+      {message}
+    </p>
+  );
+}
+
 export type OdooSelection = { editPack?: boolean; item?: StockItem; productId?: number };
 export function OdooTools({
   shop,
@@ -681,9 +753,21 @@ export function OdooTools({
   openAccounts: () => void;
 }) {
   const { data, busy, run, error, working } = shop;
-  const [search, find] = useState('');
-  const [limit, more] = useState(50);
-  if (!data) return <p>{error || 'Reading shop…'}</p>;
+  if (!data)
+    return error ? (
+      <div className="message error" role="alert">
+        {error}
+        <button
+          className="button secondary"
+          disabled={!!working}
+          onClick={() => void run('status')}
+        >
+          Retry listings
+        </button>
+      </div>
+    ) : (
+      <p role="status">Loading listings…</p>
+    );
   const owner = state.companies.find((c) => c.id === data.companyId);
   if (!data.connected || data.companyId !== companyId)
     return (
@@ -702,48 +786,43 @@ export function OdooTools({
   const unmatched = data.rows.filter(
     (r) => !r.missingFromCatalogue && (!r.link || !itemIds.has(r.link.itemId)),
   );
-  const matches = unmatched.filter(
-    (r) =>
-      (!selection?.item || !r.link) &&
-      search
-        .split(/\s+/)
-        .every((q) =>
-          compact([r.product.id, r.product.name, r.product.reference].join(' ')).includes(
-            compact(q),
-          ),
-        ),
-  );
   const row = data.rows.find((r) => r.product.id === selection?.productId);
   const close = () => {
-    if (!working) {
-      find('');
-      more(50);
-      select();
-    }
+    if (!working) select();
   };
   const problem = error || data.problem;
+  const fixedItem =
+    state.items.find((item) => item.companyId === companyId && item.id === selection?.item?.id) ??
+    selection?.item;
   const feedback = (
     <>
-      {problem && (
+      {selection && error ? (
+        <DialogError message={error} />
+      ) : problem ? (
         <p role="alert" className="message error">
           {problem}
         </p>
+      ) : null}
+      {working && (
+        <p role="status">
+          {working === 'preview'
+            ? 'Refreshing listings and orders…'
+            : working === 'link'
+              ? 'Verifying mapping…'
+              : working === 'draft'
+                ? 'Preparing proposals…'
+                : working === 'publish'
+                  ? 'Publishing reviewed changes…'
+                  : 'Checking shop…'}
+        </p>
       )}
-      {working && <p role="status">Working on {working}…</p>}
     </>
   );
   return (
     <div className="od-shop">
       {!selection && feedback}
       <div className="od-controls od-strip">
-        <button
-          className="text-button"
-          onClick={() => {
-            find('');
-            more(50);
-            select({});
-          }}
-        >
+        <button className="text-button" onClick={() => select({})}>
           Unmapped listings ({unmatched.length}) <Icon name="arrow" />
         </button>
         <details className="od-log">
@@ -758,18 +837,31 @@ export function OdooTools({
         </details>
       </div>
       {selection?.editPack && row?.link ? (
-        <EditPack shop={shop} row={row} close={close} />
-      ) : selection?.item && !row?.link ? (
+        <EditPack
+          key={JSON.stringify([
+            row.product.id,
+            row.product.edited,
+            row.link.itemId,
+            row.link.packSize,
+            data.enabled,
+          ])}
+          shop={shop}
+          row={row}
+          close={close}
+        />
+      ) : selection && !selection.productId ? (
         <MappingModal
-          item={selection.item}
+          title={selection.item ? 'Map an existing listing' : 'Unmapped listings'}
+          item={fixedItem}
           companyName={owner?.name ?? companyId}
           onClose={close}
           busy={!!working}
         >
           {feedback}
           <OdooMapping
-            key={selection.item.id}
-            item={selection.item}
+            key={selection.item?.id}
+            item={fixedItem}
+            rows={selection.item ? unmatched.filter((r) => !r.link) : unmatched}
             state={state}
             shop={shop}
             close={close}
@@ -779,7 +871,7 @@ export function OdooTools({
         selection && (
           <Modal
             title={
-              row && state.viewer
+              row && (state.viewer || state.hostedReadOnly)
                 ? 'Listing details'
                 : row
                   ? row.link
@@ -799,68 +891,28 @@ export function OdooTools({
                   This product is no longer in the shop catalogue. Refresh listings and check the
                   order again.
                 </p>
-              ) : row ? (
-                <Detail
-                  key={JSON.stringify([
-                    row.product.id,
-                    row.product.edited,
-                    row.link?.itemId,
-                    data.enabled,
-                  ])}
-                  row={row}
-                  history={data.history}
-                  state={state}
-                  companyId={companyId}
-                  run={run}
-                  busy={busy}
-                  enabled={data.enabled}
-                  initial={selection.item?.id}
-                  close={() => select()}
-                />
               ) : (
-                <>
-                  {!state.viewer && <p>Choose a listing to map to a Tally stock item.</p>}
-                  <label className="search-input">
-                    <Icon name="search" />
-                    <input
-                      autoFocus
-                      type="search"
-                      aria-label="Find unmapped listing"
-                      placeholder="Search name or reference"
-                      value={search}
-                      onChange={(e) => {
-                        find(e.target.value);
-                        more(50);
-                      }}
-                    />
-                  </label>
-                  {matches.slice(0, limit).map(({ product: p, link }) => (
-                    <button
-                      key={p.id}
-                      className="od-line od-product"
-                      onClick={() => {
-                        find('');
-                        select({ ...selection, productId: p.id });
-                      }}
-                    >
-                      <span>
-                        <strong>{p.name}</strong>
-                        <small>
-                          #{p.id} - {p.reference || 'No reference'} -{' '}
-                          {p.published ? 'Published' : 'Hidden'}
-                          {link ? ' - Tally item missing' : ''}
-                        </small>
-                      </span>
-                      <Icon name="chevron" />
-                    </button>
-                  ))}
-                  {!matches.length && <p>No matching listings.</p>}
-                  {matches.length > limit && (
-                    <button className="button secondary" onClick={() => more(limit + 50)}>
-                      Show more
-                    </button>
-                  )}
-                </>
+                row && (
+                  <Detail
+                    key={JSON.stringify([
+                      row.product.id,
+                      row.product.edited,
+                      row.link?.itemId,
+                      row.link?.packSize,
+                      row.link?.paused,
+                      data.enabled,
+                    ])}
+                    row={row}
+                    history={data.history}
+                    state={state}
+                    companyId={companyId}
+                    run={run}
+                    busy={busy}
+                    enabled={data.enabled}
+                    initial={selection.item?.id}
+                    close={close}
+                  />
+                )
               )}
             </div>
           </Modal>
@@ -870,12 +922,14 @@ export function OdooTools({
   );
 }
 function OdooMapping({
+  rows,
   item,
   state,
   shop,
   close,
 }: {
-  item: StockItem;
+  rows: ShopRow[];
+  item?: StockItem;
   state: Snapshot;
   shop: Shop;
   close: () => void;
@@ -883,18 +937,16 @@ function OdooMapping({
   const [selectedId, choose] = useState('');
   const { data, busy, run } = shop;
   if (!data) return null;
-  const listings = data.rows
-    .filter((r) => !r.link)
-    .map((row) => ({
-      id: String(row.product.id),
-      sku: row.product.reference,
-      title: row.product.name,
-      marketplaceListingId: String(row.product.id),
-      // Older shops have only a combined check. Use it for suggestion eligibility
-      // until the first catalogue refresh, never as a displayed refresh time.
-      observedAt: data.catalogueCheckedAt ?? data.checked ?? null,
-      row,
-    }));
+  const listings = rows.map((row) => ({
+    id: String(row.product.id),
+    sku: row.product.reference,
+    title: row.product.name,
+    marketplaceListingId: String(row.product.id),
+    // Older shops have only a combined check. Use it for suggestion eligibility
+    // until the first catalogue refresh, never as a displayed refresh time.
+    observedAt: data.catalogueCheckedAt ?? data.checked ?? null,
+    row,
+  }));
   const selected = listings.find((l) => l.id === selectedId);
   return (
     <>
@@ -902,7 +954,7 @@ function OdooMapping({
         <ListingPicker
           listings={listings}
           item={item}
-          busy={busy}
+          busy={!!shop.working}
           selected={selected}
           onChoose={choose}
           seller={
@@ -923,7 +975,16 @@ function OdooMapping({
                 <span>
                   <b>Listing ID</b> {l.id}
                 </span>
+                {l.row.product.variant > 0 && (
+                  <span>
+                    <b>Variant</b> {l.row.product.variant}
+                  </span>
+                )}
                 <span>{l.row.product.published ? 'Published' : 'Unpublished'}</span>
+                {l.row.product.quantity !== null && (
+                  <span>Shop quantity {l.row.product.quantity}</span>
+                )}
+                {l.row.link && <span>Tally item missing</span>}
               </span>
             </span>
           )}
@@ -935,13 +996,19 @@ function OdooMapping({
           <p>Refresh inventory to check Odoo for new listings.</p>
         </div>
       )}
-      {selected ? (
+      {state.viewer || state.hostedReadOnly ? (
+        <div className="modal-actions">
+          <button className="button secondary" onClick={close}>
+            Close
+          </button>
+        </div>
+      ) : selected ? (
         <Detail
           key={JSON.stringify([
             selected.id,
             selected.row.product.edited,
-            item.id,
-            item.unit,
+            item?.id,
+            item?.unit,
             data.enabled,
           ])}
           row={selected.row}
@@ -950,7 +1017,8 @@ function OdooMapping({
           run={run}
           busy={busy}
           enabled={data.enabled}
-          initial={item.id}
+          initial={item?.id}
+          picked
           close={close}
         />
       ) : (
@@ -969,9 +1037,16 @@ export function OdooReview({
   close: () => void;
 }) {
   const [confirm, setConfirm] = useState(false);
-  const [discarded, discard] = useState<string[]>([]);
-  const drafts = rows.filter((r) => r.link?.draft && !discarded.includes(r.link.draft.id));
+  const [held, setHeld] = useState<Record<string, string>>({});
+  const [removed, setRemoved] = useState<string[]>([]);
+  const drafts = rows.filter((r) => r.link?.draft && !removed.includes(r.link.draft.id));
   const tokens = drafts.map((r) => r.link!.draft!.id);
+  const current = new Map(shop.data?.rows.map((r) => [r.link?.draft?.id, r]));
+  const changed = tokens.some((token) => !current.has(token));
+  const blocked =
+    changed ||
+    shop.data?.needsVerification ||
+    tokens.some((token) => current.get(token)?.draftProblem);
   return (
     <Modal
       title="Review changes"
@@ -981,21 +1056,49 @@ export function OdooReview({
       wide
     >
       <p className="modal-intro">
-        Review {drafts.length} Odoo {drafts.length === 1 ? 'listing' : 'listings'}. Publishing a
-        manual zero hides the listing and pauses automatic updates until you resume sync.
+        Review {drafts.length} {drafts.length === 1 ? 'listing' : 'listings'} for{' '}
+        <strong>{shop.data?.host}</strong>.
+        {drafts.some((r) => r.link?.draft?.kind === 'zero') &&
+          ' Publishing a manual zero hides the listing and pauses automatic updates until you resume sync.'}
       </p>
-      {shop.error && (
-        <p className="message error" role="alert">
-          {shop.error}
+      {shop.data?.needsVerification ? (
+        <p role="alert" className="message warning">
+          Verify this restored shop and refresh inventory before publishing.
+        </p>
+      ) : (
+        !shop.data?.enabled && (
+          <p className="message">
+            Automatic updates are off. Only the reviewed listings will change. Automatic updates
+            will stay off.
+          </p>
+        )
+      )}
+      {changed && (
+        <p className="message warning" role="alert">
+          Proposals changed. Close this review and check Saved proposals again.
         </p>
       )}
+      {shop.error && <DialogError message={shop.error} />}
       {drafts.map((r) => {
         const l = r.link!;
         const d = l.draft!;
+        const latest = current.get(d.id);
+        const problem = latest?.draftProblem;
         return (
           <div key={d.id} className="od-line od-order">
             <div>
               <strong>{r.product.name}</strong>
+              {latest?.usingSaved && d.kind !== 'zero' && (
+                <p className="text-amber">
+                  Using saved stock or reservation data. Check the source times in Inventory.
+                </p>
+              )}
+              {held[d.id] && <DialogError message={held[d.id]} />}
+              {problem && !held[d.id] && (
+                <p className="message warning" role="alert">
+                  {problem}
+                </p>
+              )}
               <p>
                 {l.itemName} - Set of {d.packSize} - #{r.product.id}
               </p>
@@ -1018,11 +1121,11 @@ export function OdooReview({
             </div>
             <button
               className="text-button"
-              disabled={shop.busy}
+              disabled={shop.busy || !current.has(d.id)}
               onClick={async () => {
                 if (await shop.run('discard', { tokens: [d.id] })) {
                   setConfirm(false);
-                  discard([...discarded, d.id]);
+                  setRemoved([...removed, d.id]);
                   if (tokens.length === 1) close();
                 }
               }}
@@ -1033,8 +1136,13 @@ export function OdooReview({
         );
       })}
       <label className="checkbox-label mapping-confirmation">
-        <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />I
-        confirm the reviewed Odoo changes.
+        <input
+          type="checkbox"
+          disabled={blocked || shop.busy}
+          checked={confirm}
+          onChange={(e) => setConfirm(e.target.checked)}
+        />
+        I confirm the reviewed Odoo changes.
       </label>
       <div className="modal-actions">
         <button className="button secondary" disabled={!!shop.working} onClick={close}>
@@ -1042,9 +1150,15 @@ export function OdooReview({
         </button>
         <button
           className="button primary"
-          disabled={!confirm || !tokens.length || shop.busy || !shop.data?.enabled}
+          disabled={!confirm || !tokens.length || shop.busy || blocked}
           onClick={async () => {
-            if (await shop.run('publish', { tokens })) close();
+            const result = await shop.run('publish', { tokens });
+            if (!result) return;
+            const failures = result.heldDrafts;
+            if (!failures) return close();
+            setConfirm(false);
+            setHeld(failures);
+            setRemoved([...removed, ...tokens.filter((token) => !failures[token])]);
           }}
         >
           Publish
@@ -1066,6 +1180,9 @@ function EditPack({ shop, row, close }: { shop: Shop; row: ShopRow; close: () =>
       onClose={close}
     >
       <p>{row.product.name}</p>
+      {shop.data?.enabled && (
+        <p>Saving rechecks active listings for this Tally item and can update them immediately.</p>
+      )}
       <PackSizeInput
         value={value}
         onChange={(v) => {
@@ -1077,11 +1194,7 @@ function EditPack({ shop, row, close }: { shop: Shop; row: ShopRow; close: () =>
         <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />I
         confirm the number of Tally units per sale. Automatic updates use complete sets.
       </label>
-      {shop.error && (
-        <p className="message error" role="alert">
-          {shop.error}
-        </p>
-      )}
+      {shop.error && <DialogError message={shop.error} />}
       <div className="modal-actions">
         <button className="button secondary" onClick={close}>
           Cancel
@@ -1093,6 +1206,7 @@ function EditPack({ shop, row, close }: { shop: Shop; row: ShopRow; close: () =>
             shop.busy ||
             !Number.isSafeInteger(+value) ||
             +value < 1 ||
+            +value > 1000000 ||
             +value === previous
           }
           onClick={async () => {
@@ -1114,6 +1228,8 @@ function EditPack({ shop, row, close }: { shop: Shop; row: ShopRow; close: () =>
   );
 }
 export function OdooListing({
+  review,
+  disableReview,
   row,
   shop,
   open,
@@ -1122,10 +1238,13 @@ export function OdooListing({
 }: {
   row: ShopRow;
   shop: Shop;
+  review: () => void;
+  disableReview: boolean;
   open: (edit?: boolean) => void;
   selected: boolean;
   toggle: () => void;
 }) {
+  const [historyOpen, showHistory] = useState(false);
   const { product: p, link } = row;
   if (!link) return null;
   const { busy, run, data } = shop;
@@ -1162,7 +1281,10 @@ export function OdooListing({
               {p.name}
             </p>
             <small>
-              Odoo - {data?.host} -{' '}
+              <span className="inventory-seller">
+                <OdooLogo compact decorative /> {data?.host}
+              </span>{' '}
+              -{' '}
               {row.missingFromCatalogue
                 ? 'Missing from catalogue'
                 : p.published
@@ -1180,33 +1302,44 @@ export function OdooListing({
       <td data-label="Set of">
         <button
           className="pack-tag"
-          disabled={busy}
+          disabled={busy || row.missingFromCatalogue}
           aria-label={'Edit Set of for ' + title}
           onClick={() => open(true)}
         >
           Set of {link.packSize ?? 1} <Icon name="edit" />
         </button>
       </td>
-      <td data-label="Observed stock" className="number-column">
-        {row.missingFromCatalogue ? '—' : (p.quantity ?? '—')}
-        <small>{p.quantity === null ? 'Visibility only' : 'Shop quantity'}</small>
-      </td>
-      <td data-label="Proposed stock">
-        {row.missingFromCatalogue ? '—' : (link.draft?.quantity ?? row.available ?? '—')}
+      <td data-label="Observed stock" className="observed-cell">
+        <strong>{row.missingFromCatalogue ? '-' : (p.quantity ?? '-')}</strong>
         <small>
           {row.missingFromCatalogue
             ? 'Unavailable'
-            : link.draft
-              ? link.draft.kind === 'zero'
-                ? 'Manual zero'
-                : link.draft.kind === 'resume'
-                  ? 'Resume draft'
-                  : 'Saved proposal'
-              : row.available === null
-                ? 'Unavailable'
-                : row.usingSaved
-                  ? 'Using saved inputs'
-                  : 'Sellable sets'}
+            : p.quantity === null
+              ? 'Visibility only'
+              : 'Shop quantity'}
+        </small>
+        {data?.catalogueCheckedAt && !row.missingFromCatalogue && (
+          <small>{formatDateTime(data.catalogueCheckedAt)}</small>
+        )}
+      </td>
+      <td data-label="Proposed stock" className="proposed-cell">
+        {row.missingFromCatalogue ? '-' : (link.draft?.quantity ?? row.available ?? '-')}
+        <small>
+          {row.draftProblem
+            ? 'Blocked - ' + row.draftProblem
+            : row.missingFromCatalogue
+              ? 'Unavailable'
+              : link.draft
+                ? link.draft.kind === 'zero'
+                  ? 'Manual zero'
+                  : link.draft.kind === 'resume'
+                    ? 'Resume draft'
+                    : 'Saved proposal'
+                : row.available === null
+                  ? 'Unavailable'
+                  : row.usingSaved
+                    ? 'Using saved inputs'
+                    : 'Sellable sets'}
         </small>
       </td>
       <td data-label="Policy & automation">
@@ -1247,12 +1380,29 @@ export function OdooListing({
           <summary aria-label={'Actions for ' + title}>•••</summary>
           <div>
             <button
+              disabled={busy || disableReview || !link.draft}
+              onClick={(e) => {
+                e.currentTarget.closest('details')?.removeAttribute('open');
+                review();
+              }}
+            >
+              Review proposal
+            </button>
+            <button
               onClick={(e) => {
                 e.currentTarget.closest('details')?.removeAttribute('open');
                 open();
               }}
             >
               View details
+            </button>
+            <button
+              onClick={(e) => {
+                e.currentTarget.closest('details')?.removeAttribute('open');
+                showHistory(true);
+              }}
+            >
+              View history
             </button>
             <button
               className="text-danger"
@@ -1274,6 +1424,19 @@ export function OdooListing({
             </button>
           </div>
         </details>
+        {historyOpen && (
+          <Modal title="Listing history" onClose={() => showHistory(false)}>
+            <p className="modal-intro">
+              {p.name} - {title} - {data?.host}
+            </p>
+            <ListingHistory history={data?.history ?? []} productId={p.id} />
+            <div className="modal-actions">
+              <button className="button secondary" onClick={() => showHistory(false)}>
+                Close
+              </button>
+            </div>
+          </Modal>
+        )}
       </td>
     </tr>
   );

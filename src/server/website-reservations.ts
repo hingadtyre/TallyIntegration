@@ -1,3 +1,4 @@
+import { billingOnlyMapping } from '../shared/contracts.js';
 import type { InventoryReservationCheck, Snapshot, StockItem } from '../shared/contracts.js';
 import type { ShopLink, ShopProduct, WebLine } from '../shared/odoo.js';
 import { currentStock, savedStock, sameProduct, shopOrderCutoff } from './odoo-policy.js';
@@ -104,7 +105,7 @@ function shopPools(shop: Website) {
   const seen = new Set<number>();
   for (const order of shop.orders) {
     const match = variants.get(order.variant);
-    if (!match || confirmed.has(order.version)) continue;
+    if (!match || order.units === 0 || confirmed.has(order.version)) continue;
     const { pool, size } = match;
     const units = order.units * size;
     if (
@@ -147,7 +148,7 @@ export function displayWebsiteReservations(
   state: Snapshot,
 ) {
   if (!pools.size) return;
-  const shared = new Set(state.listings.map((l) => l.itemId));
+  const shared = new Set(state.listings.filter((l) => !billingOnlyMapping(l)).map((l) => l.itemId));
   for (const item of state.items) {
     const pool = pools.get(item.id);
     if (!pool || pool.companyId !== item.companyId) continue;

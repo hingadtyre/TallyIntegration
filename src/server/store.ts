@@ -130,6 +130,9 @@ export class Store {
         connectionCheckedAt,
         connectionCheckFailed,
         catalogueCheckedAt,
+        catalogueFailed,
+        lastOrdersAt,
+        ordersProblem,
         checked,
       }) => {
         const ids = new Set(links.map((l) => l.product.id));
@@ -137,6 +140,8 @@ export class Store {
           connectionCheckedAt,
           connectionCheckFailed,
           catalogueCheckedAt,
+          catalogueFailed,
+          lastOrdersAt,
           ordersCheckedThrough: checked,
           enabled,
           syncQuantity,
@@ -144,7 +149,7 @@ export class Store {
           total: products.length,
           host,
           companyId,
-          problem,
+          problem: problem ?? ordersProblem,
         };
       },
     ));

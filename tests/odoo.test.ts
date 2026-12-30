@@ -193,15 +193,49 @@ test('Odoo bill matching verifies the voucher and refreshed stock before releasi
   await assert.rejects(h.shop.orderMatching('confirm-bill', confirm), /order or bill changed/);
   assert.equal(h.store.websitePools().get(h.item.id)?.units, 2);
   const current = await find();
-  await h.shop.orderMatching('confirm-bill', { ...confirm, review: current.review });
+  const reviewed = { ...confirm, review: current.review };
+  const catalogue = h.api.catalog;
+  const newProduct = { ...h.p, id: 999, variant: 999 };
+  let added = true;
+  h.api.catalog = async () => [...(await catalogue()), ...(added ? [newProduct] : [])];
+  h.api.orders = async (products) =>
+    structuredClone(h.orders.filter((line) => products.some((p) => p.variant === line.variant)));
+  h.orders.push({ ...h.orders[0], id: 2, variant: 999, version: 'extra' });
+  await assert.rejects(h.shop.orderMatching('confirm-bill', reviewed), /every listing mapping/);
+  assert.equal(h.store.websitePools().get(h.item.id)?.units, 2);
+  assert.equal(h.store.marketplaceBillClaimed(h.item.companyId, bill.externalId), false);
+  added = false;
+  await h.shop.orderMatching('confirm-bill', reviewed);
   assert.equal(h.store.websitePools().get(h.item.id)?.units, 0);
   assert.ok(h.store.marketplaceBillClaimed(h.item.companyId, bill.externalId));
   const reloaded = h.service();
   const orders = (await reloaded.orderMatching('orders', h.base)) as WebsiteOrderMatching;
   assert.equal(orders.orders[0].bill?.number, bill.number);
+  added = true;
+  await assert.rejects(
+    reloaded.orderMatching('unlink-bill', { ...confirm, orderKey: '43' }),
+    /order changed/,
+  );
+  const revised = (await reloaded.orderMatching('orders', h.base)) as WebsiteOrderMatching;
+  assert.equal(revised.orders[0].bill, undefined);
+  assert.equal(revised.orders[0].lines.length, 2);
+  h.orders[1].units = 0;
+  const reduced = (await reloaded.orderMatching('refresh-orders', h.base)) as WebsiteOrderMatching;
+  assert.equal(reduced.orders[0].lines.length, 1);
+  assert.equal(reduced.orders[0].bill?.number, bill.number);
   await reloaded.orderMatching('unlink-bill', { ...confirm, orderKey: '43' });
   assert.equal(h.store.websitePools().get(h.item.id)?.units, 2);
   assert.equal(h.store.marketplaceBillClaimed(h.item.companyId, bill.externalId), false);
+
+  await reloaded.orderMatching('confirm-bill', reviewed);
+  h.orders[0].units = 0;
+  const cancelled = (await reloaded.orderMatching(
+    'refresh-orders',
+    h.base,
+  )) as WebsiteOrderMatching;
+  assert.equal(cancelled.orders[0].bill, undefined);
+  assert.equal(cancelled.orders[0].previousBill?.number, bill.number);
+  assert.equal(h.store.marketplaceBillClaimed(h.item.companyId, bill.externalId), true);
 });
 
 test('checking a saved Odoo key leaves the catalogue, orders and stock untouched', async (t) => {
@@ -326,8 +360,15 @@ test('a failed Tally read keeps website stock usable without authorizing deducti
   const h = harness(t);
   await h.connect();
   await h.linkAndSync();
+  const canConfirm = async () =>
+    (await h.shop.command('status', h.base)).rows[0].canConfirmDeduction;
+  assert.equal(await canConfirm(), true);
+  h.state.connection.tally = 'offline';
+  assert.equal(await canConfirm(), false);
+  h.state.connection.tally = 'online';
   const company = h.state.companies[0];
   company.lastSuccess = h.item.observedAt = '2020-01-01T00:00:00Z';
+  assert.equal(await canConfirm(), false);
   company.stockIssue = 'read-failed';
   company.missedByConnector = true;
   h.state.connectorUnavailable = true;
@@ -505,6 +546,111 @@ for (const quantity of [true, false]) {
     },
   );
 }
+test('paused mapping reserves orders and reviewed publication leaves shop automation off', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.shop.command('link', { ...h.identity(), keepPaused: true });
+  await h.shop.command('link', { ...h.identity(), id: h.pair.id });
+  h.orders.push({ id: 1, order: 'SO1', version: '1', variant: h.p.variant, units: 1 });
+  await h.shop.command('toggle', { ...h.base, enabled: false });
+  const saved = await h.shop.command('preview', h.base);
+  assert.equal(saved.rows[0].link?.paused, true);
+  assert.equal(saved.rows[1].available, 3);
+  assert.deepEqual(h.writes, []);
+  const draft = await h.shop.command('draft', { ...h.base, kind: 'resume', ids: ['115'] });
+  const result = await h.shop.command('publish', {
+    ...h.base,
+    tokens: [draft.rows[0].link!.draft!.id],
+  });
+  assert.deepEqual(h.writes, [3]);
+  assert.equal(result.rows[0].link?.paused, false);
+  assert.equal(h.pair.quantity, 0);
+  assert.equal((await h.service().command('status', h.base)).enabled, false);
+});
+
+test('reviewed publication still requires restore verification while automation is off', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  const saved = JSON.parse(h.store.readOdoo()!);
+  h.store.saveOdoo(JSON.stringify({ ...saved, enabled: false, needsVerification: true }));
+  const restored = h.service();
+  const draft = await restored.command('draft', { ...h.base, ids: ['115'], kind: 'zero' });
+  await assert.rejects(
+    restored.command('publish', { ...h.base, tokens: [draft.rows[0].link!.draft!.id] }),
+    /restored shop/,
+  );
+  assert.deepEqual(h.writes, []);
+  assert.equal(h.p.published, true);
+});
+
+test('Calculate preserves a manual zero even when the website quantity differs', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.link();
+  const input = { ...h.base, ids: ['115'] };
+  const zero = await h.shop.command('draft', { ...input, kind: 'zero' });
+  const token = zero.rows[0].link!.draft!.id;
+  const result = await h.shop.command('draft', { ...input, kind: 'calculate' });
+  assert.equal(result.rows[0].link!.draft!.id, token);
+  assert.match(result.feedback![1], /manual zero/);
+});
+
+test('a billing-only pickup does not require a Flipkart baseline for website stock', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  h.state.listings = [
+    {
+      ...h.listings[0],
+      sourceScope: null,
+      packSource: 'manual',
+      packConfirmedAt: h.item.observedAt!,
+      skuMappingId: 'billing',
+      paused: true,
+    },
+  ];
+  const linked = await h.link();
+  assert.equal(linked.rows[0].available, 4);
+  h.state.companies[0].stockIssue = 'read-failed';
+  const status = await h.shop.command('status', h.base);
+  assert.equal(status.rows[0].available, 4);
+  assert.ok(status.rows[0].usingSaved);
+  const history: NonNullable<typeof h.state.inventoryReservations> = {};
+  displayWebsiteReservations(h.store.websitePools(), history, h.state);
+  assert.equal(history[h.item.companyId].items[h.item.id].website?.websiteOnly, true);
+  h.state.listings.push(h.listings[1]);
+  assert.equal((await h.shop.command('status', h.base)).rows[0].available, null);
+});
+
+test('failed catalogue refresh keeps the last receipt but invalidates order evidence until recovery', async (t) => {
+  const h = harness(t);
+  const saved = await h.connect();
+  await h.link();
+  const catalog = h.api.catalog;
+  h.api.catalog = async () => {
+    throw new Error('offline');
+  };
+  await assert.rejects(h.shop.command('preview', h.base), /offline/);
+  const summary = h.store.shopSummaries()[0];
+  assert.equal(summary.catalogueFailed, true);
+  assert.equal(summary.catalogueCheckedAt, saved.catalogueCheckedAt);
+  assert.equal(summary.ordersCheckedThrough, undefined);
+  assert.equal(summary.lastOrdersAt, saved.checked);
+  const restarted = h.service();
+  const failed = await restarted.command('status', h.base);
+  assert.equal(failed.rows[0].available, null);
+  assert.equal(failed.rows.length, 2);
+  const newProduct = { ...h.p, id: 999, variant: 999 };
+  h.api.catalog = async () => [...(await catalog()), newProduct];
+  h.orders.push({ id: 2, order: 'NEW', version: '2', variant: 999, units: 1 });
+  const data = (await restarted.orderMatching('refresh-orders', h.base)) as WebsiteOrderMatching;
+  assert.equal(data.orders[0].lines[0].productId, 999);
+  assert.equal(data.problem, undefined);
+  assert.equal(h.store.shopSummaries()[0].catalogueFailed, false);
+  assert.ok(h.store.shopSummaries()[0].ordersCheckedThrough);
+  assert.deepEqual(h.writes, []);
+});
+
 test('Calculate is local, publish rechecks the proposed count and discard is scoped', async (t) => {
   const h = harness(t);
   await h.connect();
@@ -516,10 +662,12 @@ test('Calculate is local, publish rechecks the proposed count and discard is sco
   assert.equal(d.quantity, 9);
   assert.equal(h.p.quantity, 4);
   h.item.physical = 7;
+  assert.match((await h.shop.command('status', h.base)).rows[0].draftProblem!, /Stock changed/);
   const review = { ...h.base, tokens: [d.id] };
   const held = await h.shop.command('publish', review);
   assert.equal(h.p.quantity, 4);
   assert.match(held.feedback![0], /Held/);
+  assert.match(held.heldDrafts![d.id], /Stock changed/);
   await h.shop.command('discard', review);
   await assert.rejects(h.shop.command('publish', review), /changed/);
 });
@@ -555,8 +703,9 @@ test('singles and pairs share order commitments and cannot silently convert an o
     h.shop.command('pack', { ...h.base, id: 116, edited: h.pair.edited, previous: 2, packSize: 4 }),
     /deductions/,
   );
-  h.orders.length = 0;
-  await h.sync();
+  h.orders[0] = { ...h.orders[0], units: 0, version: 'zero-pairs' };
+  const released = await h.sync();
+  assert.deepEqual(released.rows[1].lines, []);
   assert.equal(h.pair.published, true);
   const changed = await h.shop.command('pack', {
     ...h.base,
@@ -839,7 +988,9 @@ test('an offline shop does not delay the next healthy shop poll', async (t) => {
   h.shop.start();
   try {
     for (let i = 1; i <= 2; i++) {
-      t.mock.timers.tick(interval);
+      t.mock.timers.tick(interval / 2);
+      await assert.rejects(h.shop.command('preview', other), /offline/);
+      t.mock.timers.tick(interval / 2);
       await h.shop.idle();
       assert.equal(healthy.mock.callCount(), i);
     }

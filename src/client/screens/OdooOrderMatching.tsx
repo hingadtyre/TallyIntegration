@@ -86,8 +86,10 @@ export function OdooOrderMatching({
     setError('');
     try {
       setData(await requestJson<WebsiteOrderMatching>('/odoo/refresh-orders', scope));
+      setReadError('');
     } catch (cause) {
       setError(errorMessage(cause));
+      setLoad((value) => value + 1);
     } finally {
       setSaving(false);
     }
@@ -114,6 +116,7 @@ export function OdooOrderMatching({
   const reviewed = (order: WebsiteOrder) =>
     !!order.bill || (order.lines.length > 0 && order.lines.every((line) => line.deducted));
   function status(order: WebsiteOrder) {
+    if (order.previousBill) return 'historical';
     if (reviewed(order)) return 'matched';
     if (order.lines.some((line) => !line.stockItem && !line.deducted)) return 'mapping';
     if (order.lines.some((line) => line.deducted)) return 'partial';
@@ -125,6 +128,7 @@ export function OdooOrderMatching({
     partial: 'Partly confirmed',
     waiting: 'Awaiting bill',
     matched: 'Deduction confirmed',
+    historical: 'Previous bill only',
   };
   const terms = search.trim().toLowerCase().split(/\s+/);
   const dated = data?.orders.some((order) => order.lines.some((line) => line.createdAt));
@@ -143,6 +147,7 @@ export function OdooOrderMatching({
     const text = [
       order.order,
       order.bill?.number,
+      order.previousBill?.number,
       ...order.lines.flatMap((line) => [line.product, line.stockItem]),
     ]
       .join(' ')
@@ -169,7 +174,7 @@ export function OdooOrderMatching({
             action="Last checked"
             at={data?.checked}
             format={indiaTimestamp}
-            failed={!!data?.problem}
+            failed={!!data?.problem || !!readError}
           />
         </div>
         {!readOnly && (
@@ -209,7 +214,7 @@ export function OdooOrderMatching({
           )}
         </div>
       )}
-      {data?.problem && (
+      {data?.problem && !error && !readError && (
         <p className="message error" role="alert">
           {data.problem}
         </p>
@@ -328,7 +333,9 @@ export function OdooOrderMatching({
                         ))}
                       </td>
                       <td data-label="Tally bill">
-                        {order.bill ? (
+                        {order.previousBill ? (
+                          <>Previous bill {order.previousBill.number} - No current order lines</>
+                        ) : order.bill ? (
                           <>
                             {order.bill.number} · {formatIndiaDay(order.bill.date)}
                           </>
@@ -376,7 +383,23 @@ export function OdooOrderMatching({
                           </button>
                         )}
                         {status(order) === 'partial' && (
-                          <small>Review remaining deductions in Inventory.</small>
+                          <div>
+                            <small>Review remaining deductions in Inventory.</small>
+                            {!readOnly &&
+                              onMapProduct &&
+                              order.lines.map((line) =>
+                                line.productId && !line.deducted ? (
+                                  <button
+                                    key={line.version}
+                                    className="text-button"
+                                    disabled={saving}
+                                    onClick={() => onMapProduct(host, line.productId!)}
+                                  >
+                                    Review {line.product} in Inventory
+                                  </button>
+                                ) : null,
+                              )}
+                          </div>
                         )}
                         {!readOnly && status(order) === 'waiting' && (
                           <button

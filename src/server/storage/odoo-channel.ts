@@ -66,6 +66,8 @@ export function restoredOdoo(
     shop.enabled = false;
     shop.needsVerification = true;
     delete shop.checked;
+    delete shop.lastOrdersAt;
+    delete shop.ordersProblem;
     delete shop.connectionCheckedAt;
     delete shop.connectionCheckFailed;
     delete shop.feedback;

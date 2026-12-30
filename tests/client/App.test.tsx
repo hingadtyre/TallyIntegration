@@ -25,6 +25,7 @@ import { createApp } from '../../src/server/http.js';
 import { InventoryService } from '../../src/server/service.js';
 import { MarketplaceService } from '../../src/server/marketplace-service.js';
 import { close, listen, serverFixture } from '../support/server-fixture.js';
+import type { ShopDashboard } from '../../src/shared/odoo.js';
 import { App } from '../../src/client/App.js';
 import { formatDateTime } from '../../src/client/format.js';
 import { startTrackingMessage } from '../../src/shared/stock-coverage.js';
@@ -3488,4 +3489,180 @@ test('a pending Inventory review stays with the screen and seller that requested
   );
   assert.equal(document.querySelector('dialog[open]'), null);
   assert.equal(screen.getByLabelText<HTMLInputElement>('Seller account').value, 'Other seller');
+});
+
+test('unmapped Odoo listings use the shared picker and keep the paused choice after failed verification', async (t) => {
+  const state = initialState('demo', 'unused');
+  const item = state.items[0];
+  const host = 'catalogue.odoo.com';
+  const companyId = item.companyId;
+  state.accounts = [];
+  state.shops = [{ host, companyId }];
+  const product = {
+    id: 14,
+    variant: 37,
+    name: item.name,
+    reference: 'TYRE',
+    unit: 1,
+    published: true,
+    canPublish: true,
+    quantity: 2,
+    edited: 'v2',
+    url: '',
+  };
+  const shop: ShopDashboard = {
+    connected: true,
+    demo: true,
+    syncQuantity: true,
+    host,
+    companyId,
+    enabled: true,
+    history: [],
+    rows: [
+      {
+        product,
+        action: 'Link',
+        reason: '',
+        physical: null,
+        kept: 0,
+        flipkart: null,
+        web: 0,
+        available: null,
+        lines: [],
+      },
+    ],
+  };
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/odoo/link') {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.keepPaused, true);
+      assert.equal(body.itemId, item.id);
+      assert.equal(body.id, 14);
+      if (++attempts === 1) return response({ error: 'Odoo unavailable' }, 409);
+    }
+    return response(url.startsWith('/api/odoo/') ? shop : state);
+  });
+  render(<App />);
+  const unmapped = await screen.findByRole('button', { name: 'Unmapped listings (1)' });
+  assert.ok(!screen.queryAllByText('Confirm starting stock in Order matching.').length);
+  assert.ok(screen.getAllByText('Map a listing to check its orders.').length);
+  fireEvent.click(unmapped);
+  const dialog = within(screen.getByRole('dialog', { name: 'Unmapped listings' }));
+  const listing = dialog.getByRole('combobox', { name: 'Listing' });
+  fireEvent.change(listing, { target: { value: '145/70R12' } });
+  fireEvent.click(dialog.getByRole('option', { name: /TYRE/ }));
+  const stock = dialog.getByRole('combobox', { name: 'Tally stock item' });
+  fireEvent.change(stock, { target: { value: item.externalId } });
+  fireEvent.click(dialog.getByRole('option', { name: /CEAT/ }));
+  const checked = dialog.getByRole<HTMLInputElement>('checkbox', { name: /I confirm the item/ });
+  fireEvent.click(checked);
+  const pause = dialog.getByRole<HTMLInputElement>('checkbox', {
+    name: 'Keep this listing paused',
+  });
+  fireEvent.click(pause);
+  assert.equal(checked.checked, false);
+  fireEvent.click(checked);
+  const save = dialog.getByRole<HTMLButtonElement>('button', { name: 'Save mapping' });
+  fireEvent.click(save);
+  await dialog.findByText('Odoo unavailable');
+  await waitFor(() => assert.ok(!save.disabled));
+  assert.ok(pause.checked);
+  fireEvent.click(save);
+  await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
+  assert.equal(attempts, 2);
+});
+
+test('Odoo review opens only the selected row and keeps automation off, blocked proposals allow discard', async (t) => {
+  const state = initialState('demo', 'unused');
+  const item = state.items[0];
+  const host = 'shop.odoo.com';
+  const companyId = item.companyId;
+  state.accounts = [];
+  state.shops = [{ host, companyId }];
+  const shop: ShopDashboard = {
+    connected: true,
+    demo: true,
+    syncQuantity: true,
+    host,
+    companyId,
+    enabled: false,
+    history: [],
+    rows: [1, 2].map((id) => {
+      const product = {
+        id,
+        variant: id,
+        name: 'Tyre ' + id,
+        reference: 'ABC' + id,
+        unit: 1,
+        published: true,
+        canPublish: true,
+        quantity: 1,
+        edited: 'v1',
+        url: '',
+      };
+      return {
+        product,
+        action: 'Update',
+        reason: '',
+        physical: 4,
+        kept: 0,
+        flipkart: 0,
+        web: 0,
+        available: 4,
+        lines: [],
+        draftProblem: id === 2 ? 'Stock changed. Calculate again.' : undefined,
+        link: {
+          itemId: item.id,
+          itemName: item.name,
+          unit: item.unit,
+          packSize: 1,
+          product,
+          paused: false,
+          hidden: false,
+          draft: {
+            kind: 'calculate',
+            id: 'draft-' + id,
+            paused: false,
+            edited: 'v1',
+            packSize: 1,
+            quantity: id === 2 ? 9 : 4,
+          },
+        },
+      };
+    }),
+  };
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/odoo/') && url !== '/api/odoo/status') {
+      requests.push(url);
+      assert.deepEqual(JSON.parse(String(init?.body)).tokens, ['draft-1']);
+      if (requests.length === 1)
+        return response({ ...shop, heldDrafts: { 'draft-1': 'Could not verify website orders.' } });
+    }
+    return response(url.startsWith('/api/odoo/') ? shop : state);
+  });
+  render(<App />);
+  await screen.findByText('1 blocked - 1 awaiting review');
+  const open = (id: number) => {
+    const menu = screen.getByLabelText('Actions for ABC' + id + ' - #' + id);
+    fireEvent.click(menu);
+    fireEvent.click(within(menu.parentElement!).getByText('Review proposal'));
+    return within(screen.getByRole('dialog', { name: 'Review changes' }));
+  };
+  const blocked = open(2);
+  assert.ok(blocked.getByRole<HTMLButtonElement>('button', { name: 'Publish' }).disabled);
+  assert.ok(!blocked.getByRole<HTMLButtonElement>('button', { name: 'Discard' }).disabled);
+  fireEvent.click(blocked.getByRole('button', { name: 'Cancel' }));
+  const review = open(1);
+  assert.ok(review.getByText(/Automatic updates will stay off/));
+  assert.equal(review.queryByText('Tyre 2'), null);
+  fireEvent.click(review.getByRole('checkbox'));
+  fireEvent.click(review.getByRole('button', { name: 'Publish' }));
+  await review.findByText('Could not verify website orders.');
+  assert.equal(review.getByRole<HTMLInputElement>('checkbox').checked, false);
+  fireEvent.click(review.getByRole('checkbox'));
+  fireEvent.click(review.getByRole('button', { name: 'Publish' }));
+  await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
+  assert.deepEqual(requests, ['/api/odoo/publish', '/api/odoo/publish']);
 });

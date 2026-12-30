@@ -422,9 +422,13 @@ export function App() {
               state,
               companyId,
               onChange: () => void workspace.refreshSnapshot(),
-              onOpenInventory: (shop) => {
+              onOpenInventory: (shop, productId) => {
                 if (!canSwitch(true)) return;
-                setMarketplaceTarget(null);
+                setMarketplaceTarget(
+                  productId
+                    ? { accountId: shopId(shop.host), companyId: shop.companyId, productId }
+                    : null,
+                );
                 if (companyId !== shop.companyId) inventorySearch.current = '';
                 setSelectedCompanyId(shop.companyId);
                 setInventoryReset((count) => count + 1);

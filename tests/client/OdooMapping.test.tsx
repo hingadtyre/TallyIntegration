@@ -250,7 +250,10 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   const save = dialog.getByRole<HTMLButtonElement>('button', { name: 'Save mapping' });
   assert.ok(dialog.getByText(/next scheduled sync/));
   assert.ok(save.disabled);
-  assert.equal(dialog.getAllByRole('checkbox').length, 1);
+  assert.equal(
+    dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Keep this listing paused' }).checked,
+    false,
+  );
   fireEvent.click(dialog.getByRole('checkbox', { name: /I confirm the item and Set of value/ }));
   assert.ok(!save.disabled);
   fireEvent.click(save);

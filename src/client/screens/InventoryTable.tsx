@@ -62,6 +62,7 @@ export function ItemRows({
 }: {
   shop?: {
     source: Shop;
+    review: (row: import('../../shared/odoo.js').ShopRow) => void;
     rows: import('../../shared/odoo.js').ShopRow[];
     open: (id?: number, editPack?: boolean) => void;
     disabled: boolean;
@@ -185,6 +186,8 @@ export function ItemRows({
             key={row.product.id}
             row={row}
             shop={shop.source}
+            review={() => shop.review(row)}
+            disableReview={busy || !!dirtyListings.length}
             open={(edit) => shop.open(row.product.id, edit)}
             selected={selected.includes(String(row.product.id))}
             toggle={() => onSelect(String(row.product.id))}

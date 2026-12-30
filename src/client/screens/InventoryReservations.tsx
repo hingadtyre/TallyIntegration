@@ -106,7 +106,8 @@ export function ReservationCheckResult({
             <span key={shop.host}>
               <CheckResult
                 action={name + ' orders checked through'}
-                at={shop.ordersCheckedThrough}
+                at={shop.ordersCheckedThrough ?? shop.lastOrdersAt}
+                failed={!shop.ordersCheckedThrough && !!shop.lastOrdersAt}
                 emptyLabel={
                   name +
                   (shop.problem ? ' · Order check unavailable.' : ' · Orders not checked yet.')

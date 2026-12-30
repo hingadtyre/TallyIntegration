@@ -79,16 +79,17 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         <p>
           In Inventory, choose the shop under Seller account and refresh. Use Map listing or
           Unmapped listings. Search tyre sizes with or without spaces and check whether the tyre is
-          tube type or tubeless. Choose the listing, confirm the item and Set of, then select Save
-          mapping. Expand the Tally row to manage the mapping. Map every listing that uses the same
-          stock. Stockbridge counts reservations from saved mappings. With automatic updates on,
-          Stockbridge checks new mappings at the next scheduled sync. Saving a mapping leaves the
-          listing unchanged. Zero complete sets verified with fresh Tally stock hide the product.
-          Stockbridge restores only products it hid. Orders on either marketplace reserve units on
-          both. Confirm website deductions after checking Tally. Keep company updates enabled for
-          automatic Flipkart updates. Turn off automatic updates in the Inventory header to pause
-          the selected Odoo shop. Order checks keep running. If a reserved order goes missing, check
-          API access and refresh before resuming.
+          tube type or tubeless. Choose Keep this listing paused to reserve orders without automatic
+          updates. Confirm the item and Set of, then select Save mapping. Expand the Tally row to
+          manage the mapping. Map every listing that uses the same stock. Stockbridge counts
+          reservations from saved mappings. With automatic updates on, Stockbridge checks active
+          mappings at the next scheduled sync. Saving a mapping leaves the listing unchanged. Zero
+          complete sets verified with fresh Tally stock hide the product. Stockbridge restores only
+          products it hid. Orders on either marketplace reserve units on both. Confirm website
+          deductions after checking Tally. Keep company updates enabled for automatic Flipkart
+          updates. Turn off automatic updates in the Inventory header to pause the selected Odoo
+          shop. Order checks keep running. If a reserved order goes missing, check API access and
+          refresh before resuming.
         </p>
         <p>
           If a Tally read fails, Odoo can update published quantities from saved stock and current
@@ -97,15 +98,17 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           In Order matching, choose the Odoo shop and set its Tally sales ledger and reference
-          field. Choose Refresh tracked orders. If the order shows Mapping required, open its
-          product in Inventory to map it. Use Find Tally bill on a mapped order to review the
-          voucher. Confirm the match to refresh Tally stock and release the verified reservation.
+          field. Choose Refresh tracked orders to check the catalogue and orders. If the order shows
+          Mapping required, open its product in Inventory to map it. Use Find Tally bill on a mapped
+          order to review the voucher. Confirm the match to refresh Tally stock and release the
+          verified reservation.
         </p>
         <p>
           Set of counts Tally units per sale. Singles and sets share the same stock. Calculate
-          prepares saved proposals. Use Review changes to discard or publish. Publishing Set to zero
-          hides the selected listings until you review and publish Resume sync. After a backup
-          restore, verify the shop, mappings, deductions and fresh stock before resuming.
+          prepares saved proposals. Use Review changes to publish ready drafts, even with automatic
+          updates off. Choose Review proposal on a row to inspect or discard one draft. Publishing
+          Set to zero hides the selected listings until you review and publish Resume sync. After a
+          backup restore, verify the shop, mappings, deductions and fresh stock before resuming.
         </p>
       </details>
       <details className="guide-topic">

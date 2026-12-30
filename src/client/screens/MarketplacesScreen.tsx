@@ -71,7 +71,7 @@ export function MarketplacesScreen({
     state: Snapshot;
     companyId: string;
     onChange: () => void;
-    onOpenInventory: (shop: ShopSummary) => void;
+    onOpenInventory: (shop: ShopSummary, productId?: number) => void;
   };
   active?: boolean;
   onOpenInventory: OpenInventory;
@@ -181,7 +181,8 @@ export function MarketplacesScreen({
           demo={mode === 'demo'}
           readOnly={viewer || !!odoo.state.hostedReadOnly}
           onBack={() => setShopHost(null)}
-          onOpenInventory={() => odoo.onOpenInventory(shop)}
+          onOpenInventory={(id) => odoo.onOpenInventory(shop, id)}
+          onChange={odoo.onChange}
         />
       ) : account ? (
         <MarketplaceListings

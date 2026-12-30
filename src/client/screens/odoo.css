@@ -112,21 +112,9 @@
   max-height: 70vh;
   overflow: auto;
 }
-.od-dialog .search-input {
-  margin: 16px 0;
-}
-.od-product {
-  width: 100%;
-  padding: 12px 8px;
-  border-top: 1px solid var(--line) !important;
-  overflow-wrap: anywhere;
-}
-.od-product:hover {
-  background: #f4f9f6;
-}
 .od-strip {
   justify-content: flex-end;
-  gap: 18px;
+  gap: 16px;
   font-size: var(--font-control);
   margin: 0 0 12px;
 }
@@ -158,13 +146,6 @@
 }
 .od-sync {
   margin: 20px 0 16px;
-}
-.od-product {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  text-align: left;
 }
 .od-state {
   display: inline-flex;
@@ -215,6 +196,14 @@
   gap: 24px;
   flex-wrap: wrap;
 }
+.od-order > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.od-log time {
+  display: block;
+  color: var(--text-muted);
+}
 .od-numbers,
 .od-order,
 .od-log time {
@@ -238,10 +227,6 @@
 .od-log p {
   padding-top: 8px;
   font-size: 13px;
-}
-.od-log time {
-  margin-right: 8px;
-  color: var(--ink);
 }
 
 @container (max-width:84rem) {

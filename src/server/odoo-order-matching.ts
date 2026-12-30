@@ -2,7 +2,12 @@ import { TallyClient, type TallySalesBill } from '../adapters/tally.js';
 import { saleDay } from '../domain/sale-day.js';
 import { fieldLabels, type BillField } from '../shared/billing-contracts.js';
 import type { Snapshot, StockItem } from '../shared/contracts.js';
-import type { WebLine, WebsiteBillChoice, WebsiteOrderMatching } from '../shared/odoo.js';
+import type {
+  WebLine,
+  WebsiteBillChoice,
+  WebsiteBillMatch,
+  WebsiteOrderMatching,
+} from '../shared/odoo.js';
 import { fingerprint, mentionsIdentifier } from './billing-matcher.js';
 import { currentStock, sameProduct } from './odoo-policy.js';
 import type { Channel } from './odoo-service.js';
@@ -15,6 +20,23 @@ export const localWebsiteTally: WebsiteTally = (endpoint) => new TallyClient(end
 
 function orderKey(line: WebLine) {
   return line.orderId ? String(line.orderId) : line.order;
+}
+
+function coversConfirmedLines(
+  bill: WebsiteBillMatch,
+  lines: Pick<WebLine, 'version'>[],
+  confirmed: ReadonlySet<string>,
+) {
+  return (
+    lines.length > 0 &&
+    lines.length === bill.versions.length &&
+    lines.every((line) => bill.versions.includes(line.version) && confirmed.has(line.version))
+  );
+}
+
+export function currentWebsiteBill(shop: Channel, bill: WebsiteBillMatch) {
+  const lines = shop.orders.filter((line) => line.units > 0 && orderKey(line) === bill.orderKey);
+  return coversConfirmedLines(bill, lines, new Set(shop.confirmed));
 }
 
 function orderContext(shop: Channel, state: Snapshot) {
@@ -48,6 +70,7 @@ export function websiteOrders(shop: Channel, state: Snapshot): WebsiteOrderMatch
   const orders = new Map<string, WebsiteOrderMatching['orders'][number]>();
   const confirmed = new Set(shop.confirmed);
   for (const line of shop.orders) {
+    if (line.units === 0) continue;
     const key = orderKey(line);
     const order = orders.get(key) ?? { key, order: line.order, lines: [] };
     const mapped = mappedItem(line);
@@ -67,13 +90,18 @@ export function websiteOrders(shop: Channel, state: Snapshot): WebsiteOrderMatch
   for (const bill of shop.billMatches ?? []) {
     const order = orders.get(bill.orderKey);
     if (!order)
-      orders.set(bill.orderKey, { key: bill.orderKey, order: bill.order, bill, lines: [] });
-    else if (order.lines.every((line) => bill.versions.includes(line.version))) order.bill = bill;
+      orders.set(bill.orderKey, {
+        key: bill.orderKey,
+        order: bill.order,
+        previousBill: bill,
+        lines: [],
+      });
+    else if (coversConfirmedLines(bill, order.lines, confirmed)) order.bill = bill;
   }
   return {
     rule: shop.billRule,
-    checked: shop.checked,
-    problem: shop.problem,
+    checked: shop.checked ?? shop.lastOrdersAt,
+    problem: shop.ordersProblem ?? (!shop.checked ? shop.problem : undefined),
     orders: [...orders.values()].reverse(),
   };
 }
@@ -105,7 +133,9 @@ export async function findWebsiteBills(
   const key = requireText(input.orderKey, 'Website order');
   const byKey = shop.orders.filter((line) => orderKey(line) === key);
   // An existing shop may have saved the order number before numeric IDs were imported.
-  const lines = byKey.length ? byKey : shop.orders.filter((line) => line.order === key);
+  const lines = (byKey.length ? byKey : shop.orders.filter((line) => line.order === key)).filter(
+    (line) => line.units > 0,
+  );
   if (new Set(lines.map(orderKey)).size > 1)
     throw new InputError(
       'Several website orders share this number. Refresh orders and select the order again.',
@@ -183,6 +213,7 @@ export async function findWebsiteBills(
   const choices: WebsiteBillChoice[] = bills.map((bill) => {
     const quantitiesMatch =
       bill.lines.length === items.size &&
+      new Set(bill.lines.map((line) => line.itemExternalId)).size === items.size &&
       bill.lines.every((line) => {
         const expected = items.get(line.itemExternalId);
         return expected && expected.item.unit === line.unit && expected.baseUnits === line.quantity;

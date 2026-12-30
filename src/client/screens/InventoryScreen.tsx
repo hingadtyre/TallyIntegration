@@ -205,7 +205,10 @@ export function InventoryScreen({
   }
   const draftShop = (ids: string[], kind: string) => shop?.run('draft', { ids, kind });
   const checkShop = (r: import('../../shared/odoo.js').ShopRow) =>
-    ['Hold', 'Pause', 'Clear'].includes(r.action) || r.lines.length > 0;
+    !!r.draftProblem ||
+    r.link?.paused ||
+    ['Hold', 'Pause', 'Clear'].includes(r.action) ||
+    r.lines.length > 0;
   const filters = {
     companyId,
     accountId,
@@ -256,7 +259,10 @@ export function InventoryScreen({
       ? mapped.map((r) => String(r.product.id)).filter((id) => selected.includes(id))
       : shopIds
     : actionScope(state, filters, selected, groups);
-  const shopDrafts = mapped.filter((r) => r.link?.draft && scope.includes(String(r.product.id)));
+  const savedShopDrafts = mapped.filter((r) => r.link?.draft);
+  const shopDrafts = savedShopDrafts.filter(
+    (r) => !r.draftProblem && scope.includes(String(r.product.id)),
+  );
   const selectedListingIds = selected.length ? scope : [];
   // Calculating in Saved proposals can remove matching rows from that view.
   const scopeKey = JSON.stringify([
@@ -299,6 +305,14 @@ export function InventoryScreen({
           const feedback = workspace.inventoryRefreshFeedback(companyId, seller.id);
           return feedback?.pending || feedback?.progress;
         })));
+  const flipkartStockItems = new Set(
+    state.listings
+      .filter(
+        (listing) =>
+          listing.itemId && companyItemIds.has(listing.itemId) && !billingOnlyMapping(listing),
+      )
+      .map((listing) => listing.itemId),
+  );
   function reservationStatus(itemId: string) {
     const observation = reservations?.items[itemId];
     const checkedAt = observation?.calculatedAt ?? observation?.checkedAt;
@@ -323,7 +337,15 @@ export function InventoryScreen({
     }
     if (issue) return { failure: 'Last reservation check failed. ' + issue };
     if (company?.stockIssue) return formatCompanyStockIssue(company) + '.';
-    if (!company?.stockTrackingFrom) return 'Confirm starting stock in Order matching.';
+    if (!company?.stockTrackingFrom) {
+      if (!shop) return 'Confirm starting stock in Order matching.';
+      if (flipkartStockItems.has(itemId))
+        return 'Confirm starting stock for Flipkart in Order matching.';
+      if (!observation)
+        return shopRows.has(itemId)
+          ? 'Refresh inventory to check website orders.'
+          : 'Map a listing to check its orders.';
+    }
     return undefined;
   }
   const account = state.accounts.find((value) => value.id === accountId);
@@ -361,7 +383,7 @@ export function InventoryScreen({
     reservations?.attemptedAt ||
     reservations?.ordersCheckedThrough ||
     reservations?.lastSuccessfulAt ||
-    state.listings.some((listing) => listing.itemId && companyItemIds.has(listing.itemId))
+    flipkartStockItems.size
   );
   const blockedOrders = new Map<
     string,
@@ -482,7 +504,9 @@ export function InventoryScreen({
     const draft = proposals.get(id);
     if (draft?.stale || draft?.reviewProblem) blockedIds.add(id);
   }
-  const blockedDrafts = savedDrafts.filter(({ id }) => blockedIds.has(id)).length;
+  const blockedDrafts = shop
+    ? savedShopDrafts.filter((r) => r.draftProblem).length
+    : savedDrafts.filter(({ id }) => blockedIds.has(id)).length;
   const reviewIds = scope.filter((id) => reviewDraftIds.has(id) && !blockedIds.has(id));
   const scopedProposalCount = shop ? shopDrafts.length : reviewIds.length;
   const brandOptions = [
@@ -721,7 +745,7 @@ export function InventoryScreen({
                         indicator="Refreshed"
                         action="Listings last refreshed"
                         at={shop.data?.catalogueCheckedAt}
-                        failed={!!shop.data?.problem}
+                        failed={shop.data?.catalogueFailed}
                       />
                     ) : !shop.data ? (
                       shop.error ? (
@@ -767,7 +791,9 @@ export function InventoryScreen({
             onClick={() => void refreshInventory()}
           >
             <Icon name="refresh" className={refreshFeedback?.pending ? 'spin' : ''} />
-            {refreshFeedback?.pending ? 'Refreshing inventory…' : 'Refresh inventory'}
+            {refreshFeedback?.pending || shop?.working === 'preview'
+              ? 'Refreshing inventory…'
+              : 'Refresh inventory'}
           </button>
         </div>
       </header>
@@ -789,28 +815,33 @@ export function InventoryScreen({
         />
       )}
       {refreshFeedback?.progress && <p role="status">{refreshFeedback.progress}</p>}
-      {refreshFeedback?.result && (
-        <div
-          className={'message ' + refreshFeedback.result.kind}
-          role={refreshFeedback.result.kind === 'success' ? 'status' : 'alert'}
-        >
-          <Icon name={refreshFeedback.result.kind === 'success' ? 'check' : 'info'} />
-          <span>{refreshFeedback.result.message}</span>
-          {!refreshFeedback.pending && !refreshFeedback.progress && (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Dismiss refresh result"
-              onClick={() => {
-                refreshButton.current?.focus();
-                workspace.dismissInventoryRefresh(companyId, accountId);
-              }}
-            >
-              <Icon name="close" />
-            </button>
-          )}
-        </div>
-      )}
+      {refreshFeedback?.result &&
+        !(
+          shop &&
+          refreshFeedback.result.kind === 'success' &&
+          (shop.working === 'preview' || shop.error || shop.data?.catalogueFailed)
+        ) && (
+          <div
+            className={'message ' + refreshFeedback.result.kind}
+            role={refreshFeedback.result.kind === 'success' ? 'status' : 'alert'}
+          >
+            <Icon name={refreshFeedback.result.kind === 'success' ? 'check' : 'info'} />
+            <span>{refreshFeedback.result.message}</span>
+            {!refreshFeedback.pending && !refreshFeedback.progress && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Dismiss refresh result"
+                onClick={() => {
+                  refreshButton.current?.focus();
+                  workspace.dismissInventoryRefresh(companyId, accountId);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            )}
+          </div>
+        )}
     </>
   );
   if (companyItems.length === 0)
@@ -905,10 +936,10 @@ export function InventoryScreen({
             onSelect={() => setView('drafts')}
             disabled={hasUnsaved}
             label="Saved proposals"
-            value={shop ? mapped.filter((row) => row.link?.draft).length : savedDrafts.length}
+            value={shop ? savedShopDrafts.length : savedDrafts.length}
             detail={
               blockedDrafts
-                ? `${blockedDrafts} blocked · ${savedDrafts.length - blockedDrafts} awaiting review`
+                ? `${blockedDrafts} blocked - ${(shop ? savedShopDrafts : savedDrafts).length - blockedDrafts} awaiting review`
                 : 'Awaiting review'
             }
           />
@@ -1151,7 +1182,7 @@ export function InventoryScreen({
                 }
                 onClick={() => (shop ? reviewShop(shopDrafts) : void openReview())}
               >
-                {blockedIds.size > 0 && scopedProposalCount
+                {(shop ? blockedDrafts : blockedIds.size) > 0 && scopedProposalCount
                   ? 'Review ready drafts'
                   : 'Review changes'}
                 {scopedProposalCount > 0 && (
@@ -1264,6 +1295,7 @@ export function InventoryScreen({
                       shop
                         ? {
                             source: shop,
+                            review: (row) => reviewShop([row]),
                             rows: matches ?? [],
                             disabled: !connected || shop.busy || !!busy,
                             open: (productId, editPack) =>

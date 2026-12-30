@@ -13,13 +13,15 @@ export function OdooListings({
   readOnly,
   onBack,
   onOpenInventory,
+  onChange,
 }: {
   shop: ShopSummary;
   companyName?: string;
   demo: boolean;
   readOnly: boolean;
   onBack: () => void;
-  onOpenInventory: () => void;
+  onOpenInventory: (id?: number) => void;
+  onChange: () => void;
 }) {
   const { data, error, working, run } = useOdoo(true, shop.companyId, readOnly, shop.host);
   const [searchText, setSearchText] = useState('');
@@ -68,20 +70,27 @@ export function OdooListings({
             source={`Odoo listings (${shop.host})`}
             action="Last refreshed"
             at={data?.catalogueCheckedAt ?? shop.catalogueCheckedAt}
-            failed={!!data?.problem}
+            failed={data?.catalogueFailed ?? shop.catalogueFailed}
           />
         </div>
         <button
           className="button secondary"
           disabled={readOnly || !!working || !data}
-          onClick={() => void run('preview')}
+          onClick={async () => {
+            await run('preview');
+            onChange();
+          }}
         >
           <Icon name="refresh" className={refreshing ? 'spin' : ''} />
-          {refreshing ? 'Refreshing listings…' : 'Refresh listings'}
+          {refreshing
+            ? 'Refreshing listings…'
+            : data?.catalogueFailed && !readOnly
+              ? 'Retry refresh'
+              : 'Refresh listings'}
         </button>
       </div>
       <div className="marketplace-help">
-        <button className="text-button" disabled={!companyName} onClick={onOpenInventory}>
+        <button className="text-button" disabled={!companyName} onClick={() => onOpenInventory()}>
           Open inventory{companyName ? ` for ${companyName}` : ''} <Icon name="arrow" />
         </button>
       </div>
@@ -185,7 +194,26 @@ export function OdooListings({
                       {data.syncQuantity && (
                         <td data-label="Observed quantity">{formatQuantity(product.quantity)}</td>
                       )}
-                      <td data-label="Tally mapping">{link?.itemName ?? 'Unmapped'}</td>
+                      <td data-label="Tally mapping">
+                        {link ? (
+                          <>
+                            {link.itemName} - Set of {link.packSize ?? 1}
+                          </>
+                        ) : (
+                          'Unmapped'
+                        )}
+                        {companyName && (
+                          <div>
+                            <button
+                              className="text-button"
+                              onClick={() => onOpenInventory(product.id)}
+                            >
+                              {readOnly ? 'View details' : link ? 'View mapping' : 'Map listing'}
+                              <Icon name="arrow" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

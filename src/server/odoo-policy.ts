@@ -1,5 +1,6 @@
 import { availableForMarketplaces, completePacks } from '../domain/stock-policy.js';
 import {
+  billingOnlyMapping,
   reservationIssue,
   reservationInputsChanged,
   reservationCheckMaxAgeMs,
@@ -76,9 +77,11 @@ export function planRow(
   reservations: Reservations,
   ordersAt?: string,
 ): ShopRow {
+  const fresh = !!item && currentStock(s, item);
   const row: ShopRow = {
     product,
     link,
+    canConfirmDeduction: !!link && fresh,
     physical: item?.physical ?? null,
     kept: item?.keepBackUnits ?? 0,
     flipkart: null,
@@ -114,14 +117,10 @@ export function planRow(
       reason,
     );
   const offline = savedStock(s, item);
-  if (
-    (!offline && !currentStock(s, item)) ||
-    item.physical === null ||
-    !Number.isSafeInteger(item.physical)
-  )
+  if ((!offline && !fresh) || item.physical === null || !Number.isSafeInteger(item.physical))
     return hold('Waiting for fresh Tally stock.');
   if (offline) row.usingSaved = true;
-  const listings = s.listings.filter((l) => l.itemId === item.id);
+  const listings = s.listings.filter((l) => l.itemId === item.id && !billingOnlyMapping(l));
   const knownZero =
     item.physical <= item.keepBackUnits && !listings.some((l) => l.orderProposalPending);
   if (!knownZero) {
