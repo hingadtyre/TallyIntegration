@@ -260,7 +260,10 @@ export class OdooService {
         );
         result = await this.worker(shop ?? empty()).command(action, { ...input, host });
       })
-      .finally(() => this.poll.settingsChanged());
+      .finally(() => {
+        if (action === 'link') this.poll.ensureScheduled();
+        else this.poll.settingsChanged();
+      });
     return result!;
   }
 }
@@ -950,9 +953,10 @@ class ShopSession {
           };
           d.links = d.links.filter((l) => l !== link).concat(verified);
           this.record('Verified ' + p.name + ' - ' + item.name, p.id);
-          this.persist();
-          if (action === 'resume') this.prepare(s, [String(p.id)], 'resume');
-          else if (d.enabled) await this.pass(true, p.id);
+          if (action === 'resume') {
+            this.persist();
+            this.prepare(s, [String(p.id)], 'resume');
+          }
         } else {
           ensure(link, 'Select a verified mapping.');
           if (action === 'pack' || action === 'unlink') {

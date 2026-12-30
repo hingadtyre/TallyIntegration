@@ -8,6 +8,19 @@ function normalize(value: string) {
   return value.normalize('NFKC').trim().toLowerCase();
 }
 
+const tyreSize = /(?<!\d)(\d{2,3})\s*\/\s*(\d{2,3})\s*(?:z?r|-)\s*(\d{2}(?:\.\d+)?)(?![\d.])/gu;
+const tyreConstruction = /(?<![\p{L}\p{N}])(?:tubeless|tube[\s_-]+type|tl|tt)(?![\p{L}\p{N}])/gu;
+
+function compactTyreSizes(value: string) {
+  return value.replace(tyreSize, (size) => size.replace(/\s+/gu, ''));
+}
+
+function constructions(value: string) {
+  return Array.from(value.matchAll(tyreConstruction), ([term]) =>
+    term === 'tl' || term === 'tubeless' ? 'tubeless' : 'tube type',
+  );
+}
+
 function words(value: string) {
   return value.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 }
@@ -19,7 +32,7 @@ export function searchMappingListings<T extends MappingCandidate>(
 ): T[] {
   const text = normalize(query);
   if (!text) return listings;
-  const parts = text.split(/\s+/u);
+  const parts = compactTyreSizes(text).split(/\s+/u);
   const exact: T[] = [];
   const prefix: T[] = [];
   const partial: T[] = [];
@@ -30,7 +43,7 @@ export function searchMappingListings<T extends MappingCandidate>(
     if (ids.includes(text)) exact.push(listing);
     else if (ids.some((id) => id.startsWith(text))) prefix.push(listing);
     else {
-      const fields = [...ids, normalize(listing.title)];
+      const fields = [...ids, normalize(listing.title)].map(compactTyreSizes);
       if (parts.every((part) => fields.some((field) => field.includes(part))))
         partial.push(listing);
     }
@@ -38,8 +51,6 @@ export function searchMappingListings<T extends MappingCandidate>(
   return [...exact, ...prefix, ...partial];
 }
 
-// Treat different tyre sizes as different variants even when the product name is identical.
-const tyreSize = /(?<!\d)(\d{2,3})\s*\/\s*(\d{2,3})\s*(?:z?r|-)\s*(\d{2}(?:\.\d+)?)(?![\d.])/gu;
 const genericWords = new Set([
   'a',
   'an',
@@ -72,7 +83,14 @@ export function suggestedMappingListings<T extends MappingCandidate>(
   const name = normalize(item.name);
   const itemSizes = sizes(name);
   const excluded = new Set([...genericWords, ...words(normalize(item.unit))]);
-  const nameWords = words(name.replace(tyreSize, ' ')).filter((word) => !excluded.has(word));
+  const construction = new Set(itemSizes.length ? constructions(name) : []);
+  if (construction.size > 1) return [];
+  const nameWithoutSize = name.replace(tyreSize, ' ');
+  if (itemSizes.length) excluded.add('ty');
+  const matchName = itemSizes.length
+    ? nameWithoutSize.replace(tyreConstruction, ' ')
+    : nameWithoutSize;
+  const nameWords = words(matchName).filter((word) => !excluded.has(word));
   const brand = new Set(words(normalize(item.brand)));
   const modelWords = nameWords.filter((word) => !brand.has(word));
   if (!modelWords.some((word) => /\p{L}/u.test(word))) return [];
@@ -84,6 +102,8 @@ export function suggestedMappingListings<T extends MappingCandidate>(
     const fields = [normalize(listing.title), normalize(listing.sku)];
     const listedSizes = fields.flatMap(sizes);
     if (itemSizes.length && listedSizes.some((size) => !itemSizes.includes(size))) return false;
+    if (construction.size && fields.flatMap(constructions).some((kind) => !construction.has(kind)))
+      return false;
 
     return fields.some((field) => {
       if (field === name) return true;

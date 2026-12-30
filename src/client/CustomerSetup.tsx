@@ -78,15 +78,17 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
         </p>
         <p>
           In Inventory, choose the shop under Seller account and refresh. Use Map listing or
-          Unmapped listings. Choose the listing, confirm the item and Set of, then select Save
+          Unmapped listings. Search tyre sizes with or without spaces and check whether the tyre is
+          tube type or tubeless. Choose the listing, confirm the item and Set of, then select Save
           mapping. Expand the Tally row to manage the mapping. Map every listing that uses the same
-          stock. Stockbridge counts reservations from saved mappings. Saving starts automatic
-          updates when the shop is enabled. Zero complete sets verified with fresh Tally stock hide
-          the product. Stockbridge restores only products it hid. Orders on either marketplace
-          reserve units on both. Confirm website deductions after checking Tally. Keep company
-          updates enabled for automatic Flipkart updates. Turn off automatic updates in the
-          Inventory header to pause the selected Odoo shop. Order checks keep running. If a reserved
-          order goes missing, check API access and refresh before resuming.
+          stock. Stockbridge counts reservations from saved mappings. With automatic updates on,
+          Stockbridge checks new mappings at the next scheduled sync. Saving a mapping leaves the
+          listing unchanged. Zero complete sets verified with fresh Tally stock hide the product.
+          Stockbridge restores only products it hid. Orders on either marketplace reserve units on
+          both. Confirm website deductions after checking Tally. Keep company updates enabled for
+          automatic Flipkart updates. Turn off automatic updates in the Inventory header to pause
+          the selected Odoo shop. Order checks keep running. If a reserved order goes missing, check
+          API access and refresh before resuming.
         </p>
         <p>
           If a Tally read fails, Odoo can update published quantities from saved stock and current

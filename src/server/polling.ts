@@ -46,6 +46,11 @@ export class PollingLoop {
     this.options.nextRunChanged(null);
   }
 
+  /** Start polling when the first mapping is saved, keeping any existing deadline. */
+  ensureScheduled(): void {
+    if (!this.cancelTimer) this.reschedule();
+  }
+
   settingsChanged(): void {
     // An active check keeps its current configuration. Its finally block reads new settings.
     if (!this.inFlight || this.cancelTimer) this.reschedule();

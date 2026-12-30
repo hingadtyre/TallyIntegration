@@ -111,6 +111,10 @@ function harness(
     unit: item.unit,
   });
   const link = () => shop.command('link', identity());
+  const linkAndSync = async () => {
+    await link();
+    return sync();
+  };
   const sync = () => shop.command('sync', base);
   return {
     state,
@@ -123,6 +127,7 @@ function harness(
     identity,
     base,
     link,
+    linkAndSync,
     sync,
     connect,
     writes,
@@ -150,7 +155,7 @@ test('Odoo bill matching verifies the voucher and refreshed stock before releasi
     refreshStock: async () => freshStock,
   });
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   h.orders.push({
     id: 1,
     order: 'SO43',
@@ -235,12 +240,12 @@ test('connection, preview and unverified default zero never publish or alter sto
 });
 for (const quantity of [true, false]) {
   test(
-    'verified link auto-syncs, hides and restores after restart, quantity mode ' + quantity,
+    'verified link syncs, hides and restores after restart, quantity mode ' + quantity,
     async (t) => {
       const h = harness(t, quantity);
       await h.connect();
       h.item.keepBackUnits = 1;
-      const first = await h.link();
+      const first = await h.linkAndSync();
       assert.equal(first.rows[0].available, 3);
       assert.equal(h.p.quantity, quantity ? 3 : null);
       await h.sync();
@@ -298,7 +303,7 @@ for (const quantity of [true, false]) {
 test('stale stock suppresses the managed count without hiding, manual overrides pause', async (t) => {
   const h = harness(t);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   h.item.observedAt = '2020-01-01T00:00:00Z';
   h.item.physical = 0;
   await h.sync();
@@ -320,7 +325,7 @@ test('stale stock suppresses the managed count without hiding, manual overrides 
 test('a failed Tally read keeps website stock usable without authorizing deductions or visibility changes', async (t) => {
   const h = harness(t);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   const company = h.state.companies[0];
   company.lastSuccess = h.item.observedAt = '2020-01-01T00:00:00Z';
   company.stockIssue = 'read-failed';
@@ -355,7 +360,7 @@ test('an unacknowledged hide never grants automatic restoration rights', async (
   await h.connect();
   h.item.physical = 0;
   h.flags.timeout = true;
-  const result = await h.link();
+  const result = await h.linkAndSync();
   assert.ok(result.rows[0].link?.paused);
   assert.equal(result.rows[0].link?.hidden, false);
   h.item.physical = 6;
@@ -366,7 +371,7 @@ test('an unacknowledged hide never grants automatic restoration rights', async (
 test('changed remote version between scan and write pauses the mapping', async (t) => {
   const h = harness(t);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   h.flags.concurrent = true;
   h.item.physical = 0;
   assert.equal((await h.sync()).rows[0].action, 'Pause');
@@ -376,7 +381,7 @@ test('website lines reserve until Tally confirmation, a revised line reserves ag
   const h = harness(t);
   await h.connect();
   h.orders.push({ id: 1, variant: h.p.variant, order: 'S001', units: 2, version: '1' });
-  await h.link();
+  await h.linkAndSync();
   assert.equal(h.p.quantity, 2);
   h.item.physical = 2;
   h.item.version++;
@@ -393,7 +398,7 @@ test('website lines reserve until Tally confirmation, a revised line reserves ag
 test('overlapping reservation checks defer Odoo writes for one more interval, never a verified zero', async (t) => {
   const h = harness(t);
   await h.connect();
-  const result = await h.link();
+  const result = await h.linkAndSync();
   h.state.listings = h.listings;
   const at = new Date().toISOString();
   const prior = {
@@ -437,7 +442,7 @@ test('overlapping reservation checks defer Odoo writes for one more interval, ne
 test('shared Flipkart balances require verified recent reservations, ignoring advertising rules', async (t) => {
   const h = harness(t);
   await h.connect();
-  const result = await h.link();
+  const result = await h.linkAndSync();
   const link = { ...result.rows[0].link!, webOnly: true }; // Legacy shop saved before sharing.
   h.state.listings = h.listings;
   const at = new Date().toISOString();
@@ -474,7 +479,7 @@ for (const quantity of [true, false]) {
     async (t) => {
       const h = harness(t, quantity);
       await h.connect();
-      await h.link();
+      await h.linkAndSync();
       const draft = async (kind: string) =>
         (await h.shop.command('draft', { ...h.base, kind, ids: ['115'] })).rows[0].link!.draft!;
       const publish = (id: string) => h.shop.command('publish', { ...h.base, tokens: [id] });
@@ -503,7 +508,7 @@ for (const quantity of [true, false]) {
 test('Calculate is local, publish rechecks the proposed count and discard is scoped', async (t) => {
   const h = harness(t);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   h.item.physical = 9;
   const input = { ...h.base, kind: 'calculate', ids: ['115'] };
   const drafted = await h.shop.command('draft', input);
@@ -522,13 +527,14 @@ test('singles and pairs share order commitments and cannot silently convert an o
   const h = harness(t);
   h.item.physical = 5;
   await h.connect();
-  await h.link();
-  const pair = await h.shop.command('link', {
+  await h.linkAndSync();
+  await h.shop.command('link', {
     ...h.identity(),
     id: 116,
     edited: h.pair.edited,
     packSize: 2,
   });
+  const pair = await h.sync();
   assert.deepEqual(
     pair.rows.map((r) => r.available),
     [5, 2],
@@ -580,7 +586,7 @@ for (const reviewed of [false, true]) {
     async (t) => {
       const h = harness(t);
       await h.connect();
-      await h.link();
+      await h.linkAndSync();
       h.item.physical = 0;
       const draft = await h.shop.command('draft', { ...h.base, kind: 'calculate', ids: ['115'] });
       let reads = 0;
@@ -673,14 +679,15 @@ test('Odoo hosts isolate identical product and order IDs but share verified Tall
     },
   });
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   const connect = { ...second, add: true, key: h.key, syncQuantity: false };
   await h.shop.command('connect', connect);
   await assert.rejects(
     h.shop.command('connect', { ...connect, host: 'https://OUTLET.odoo.com/' }),
     /already connected/,
   );
-  const both = await h.shop.command('link', { ...h.identity(), ...second });
+  await h.shop.command('link', { ...h.identity(), ...second });
+  const both = await h.shop.command('sync', second);
   assert.equal(both.rows[0].available, 1);
   assert.equal(both.rows[0].web, 3);
   assert.deepEqual(
@@ -742,7 +749,7 @@ test('legacy encrypted key survives adding, replacing and removing a second shop
 test('a failed order check during key verification stays stale in memory and after restart', async (t) => {
   const h = harness(t);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   h.api.orders = async () => {
     throw new Error('order check failed');
   };
@@ -750,10 +757,74 @@ test('a failed order check during key verification stays stale in memory and aft
   for (const shop of [h.shop, h.service()])
     assert.equal((await shop.command('status', h.base)).checked, undefined);
 });
+test('new mappings share the first scheduled check without moving its deadline', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  const read = t.mock.method(h.api, 'read');
+  const catalog = t.mock.method(h.api, 'catalog');
+  const orders = t.mock.method(h.api, 'orders');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const interval = h.store.readStockWithoutActivity().settings.tallySeconds * 1000;
+  h.shop.start();
+  t.after(() => h.shop.stop());
+
+  const saved = await h.link();
+  assert.equal(saved.rows[0].link?.itemId, h.item.id);
+  assert.equal(saved.rows[0].link?.checked, undefined);
+  assert.equal((await h.service().command('status', h.base)).rows[0].link?.itemId, h.item.id);
+  t.mock.timers.tick(interval / 2);
+  await h.shop.command('link', {
+    ...h.identity(),
+    id: h.pair.id,
+    edited: h.pair.edited,
+    packSize: 2,
+  });
+  t.mock.timers.tick(interval / 2 - 1);
+  await h.shop.idle();
+  assert.deepEqual(
+    read.mock.calls.map((call) => call.arguments[0]),
+    [h.p.id, h.pair.id],
+  );
+  assert.equal(catalog.mock.callCount(), 0);
+  assert.equal(orders.mock.callCount(), 0);
+  assert.deepEqual(h.writes, []);
+  assert.equal(h.pair.quantity, 0);
+
+  h.orders.push({ id: 1, variant: h.p.variant, order: 'WEB', units: 1, version: 'one' });
+  t.mock.timers.tick(1);
+  await h.shop.idle();
+  assert.equal(catalog.mock.callCount(), 1);
+  assert.deepEqual(h.writes, [3]);
+  assert.equal(h.pair.quantity, 1);
+});
+
+test('the first scheduled check hides a verified zero only when shop updates are on', async (t) => {
+  const h = harness(t, false);
+  await h.connect();
+  h.item.physical = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const interval = h.store.readStockWithoutActivity().settings.tallySeconds * 1000;
+  h.shop.start();
+  t.after(() => h.shop.stop());
+  await h.link();
+  assert.equal(h.p.published, true);
+  t.mock.timers.tick(interval);
+  await h.shop.idle();
+  assert.equal(h.p.published, false);
+
+  await h.shop.command('toggle', { ...h.base, enabled: false });
+  await h.shop.command('link', { ...h.identity(), id: h.pair.id, edited: h.pair.edited });
+  const orders = t.mock.method(h.api, 'orders');
+  t.mock.timers.tick(interval);
+  await h.shop.idle();
+  assert.equal(orders.mock.callCount(), 1);
+  assert.equal(h.pair.published, true);
+});
+
 test('an offline shop does not delay the next healthy shop poll', async (t) => {
   const h = harness(t, false);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   const other = { host: 'other.odoo.com', companyId: h.base.companyId };
   const api = { ...h.api };
   h.apis.set(other.host, api);
@@ -780,7 +851,7 @@ test('an offline shop does not delay the next healthy shop poll', async (t) => {
 test('a fresh website check cannot renew expired or incomplete Flipkart inputs', async (t) => {
   const h = harness(t);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   h.state.listings = h.listings;
   const { id, companyId, unit, version } = h.item;
   const now = new Date().toISOString();
@@ -817,7 +888,7 @@ test('a fresh website check cannot renew expired or incomplete Flipkart inputs',
 test('a product missing from the Odoo catalogue remains available for mapping review only', async (t) => {
   const h = harness(t);
   await h.connect();
-  await h.link();
+  await h.linkAndSync();
   h.api.catalog = async () => [{ ...h.pair }];
   const result = await h.sync();
   const missing = result.rows.find((row) => row.product.id === h.p.id)!;

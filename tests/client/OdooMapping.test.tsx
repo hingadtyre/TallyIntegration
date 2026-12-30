@@ -248,6 +248,7 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
   assert.ok(dialog.getByText('Possible matches for this item'));
   fireEvent.click(dialog.getByRole('option', { name: /TEST-CODE/ }));
   const save = dialog.getByRole<HTMLButtonElement>('button', { name: 'Save mapping' });
+  assert.ok(dialog.getByText(/next scheduled sync/));
   assert.ok(save.disabled);
   assert.equal(dialog.getAllByRole('checkbox').length, 1);
   fireEvent.click(dialog.getByRole('checkbox', { name: /I confirm the item and Set of value/ }));

@@ -61,3 +61,31 @@ test('a distinctive model can match a seller SKU while additional variants still
   assert.deepEqual(suggestedMappingListings([listing], { ...item, name: 'Acme QX200 Pro' }), []);
   assert.deepEqual(suggestedMappingListings([listing], { ...item, name: 'Acme QX20' }), []);
 });
+
+test('mapping search matches the tyre size with or without spaces', () => {
+  const tubeless = { ...unmapped, title: 'CEAT MILAZE X3 145/80 R12 74T Tubeless Car Tyre' };
+  const tubeType = { ...unmapped, title: 'CEAT MILAZE X3 145/80R12 74T Tube Type Car Tyre' };
+  const otherSize = { ...unmapped, title: 'CEAT MILAZE X3 145/70 R12 69T Tubeless Car Tyre' };
+  const listings = [tubeless, tubeType, otherSize];
+  assert.deepEqual(searchMappingListings(listings, '145/80R12'), [tubeless, tubeType]);
+  assert.deepEqual(searchMappingListings(listings, '145/80 R12'), [tubeless, tubeType]);
+  assert.deepEqual(searchMappingListings(listings, '145/80R12 tubeless'), [tubeless]);
+  assert.deepEqual(searchMappingListings(listings, '145/80 R12 tube type'), [tubeType]);
+});
+
+test('tyre mapping suggestions keep tube type and tubeless variants separate', () => {
+  const tubeless = { ...unmapped, title: 'CEAT MILAZE X3 145/80 R12 74T Tubeless Car Tyre' };
+  const tubeType = { ...unmapped, title: 'CEAT MILAZE X3 145/80 R12 74T Tube Type Car Tyre' };
+  const otherPattern = { ...unmapped, title: 'CEAT MILAZE X5 145/80 R12 74T Tubeless Car Tyre' };
+  const items = [tubeless, tubeType, otherPattern];
+  const stock = { ...apollo, name: 'Ceat TL Ty.145/80R12 Milaze X3', brand: 'CEAT', unit: 'Nos.' };
+  assert.deepEqual(suggestedMappingListings(items, stock), [tubeless]);
+  assert.deepEqual(
+    suggestedMappingListings(items, { ...stock, name: 'CEAT MILAZE X3 145/80 R12 Tubeless' }),
+    [tubeless],
+  );
+  assert.deepEqual(
+    suggestedMappingListings(items, { ...stock, name: 'Ceat TT Ty.145/80R12 Milaze X3' }),
+    [tubeType],
+  );
+});

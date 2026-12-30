@@ -96,7 +96,7 @@ function Detail({
       {link
         ? 'Review and publish the calculated proposal to resume sync.'
         : enabled
-          ? 'Saving starts automatic updates immediately. Zero complete sets verified with fresh Tally stock will unpublish this listing.'
+          ? 'Stockbridge will check this listing at the next scheduled sync. If fresh Tally stock confirms zero complete sets, Stockbridge will unpublish it.'
           : 'Updates are off until you turn them on for this shop.'}
     </MappingConfirmation>
   );

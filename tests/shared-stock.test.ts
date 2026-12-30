@@ -68,6 +68,7 @@ async function sharedShop(t: TestContext, syncQuantity = true, packSize = 4) {
     packSize,
   });
   await shop.command('link', identity());
+  await shop.command('sync', base);
   const line = { id: 81, variant: p.variant, units: 1, version: '81-v1', order: 'SO-81' };
   const sync = () => shop.command('sync', base);
   const calculate = async () =>
