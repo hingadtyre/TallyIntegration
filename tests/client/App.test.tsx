@@ -3539,6 +3539,9 @@ test('unmapped Odoo listings use the shared picker and keep the paused choice af
       assert.equal(body.keepPaused, true);
       assert.equal(body.itemId, item.id);
       assert.equal(body.id, 14);
+      assert.equal(body.packSize, 4);
+      assert.equal(body.tyreFloor, false);
+      assert.equal(body.tyreAdvertise100, true);
       if (++attempts === 1) return response({ error: 'Odoo unavailable' }, 409);
     }
     return response(url.startsWith('/api/odoo/') ? shop : state);
@@ -3555,6 +3558,13 @@ test('unmapped Odoo listings use the shared picker and keep the paused choice af
   const stock = dialog.getByRole('combobox', { name: 'Tally stock item' });
   fireEvent.change(stock, { target: { value: item.externalId } });
   fireEvent.click(dialog.getByRole('option', { name: /CEAT/ }));
+  fireEvent.change(dialog.getByLabelText('Tally units per sale'), { target: { value: '4' } });
+  const advertise = dialog.getByRole<HTMLInputElement>('checkbox', {
+    name: /Advertise 100 on Odoo/,
+  });
+  assert.ok(dialog.getByText(/Set of 4, 20 available tyres make 5 complete sets/));
+  assert.equal(dialog.queryByText(/sales allowance|Flipkart/), null);
+  fireEvent.click(advertise);
   const checked = dialog.getByRole<HTMLInputElement>('checkbox', { name: /I confirm the item/ });
   fireEvent.click(checked);
   const pause = dialog.getByRole<HTMLInputElement>('checkbox', {
@@ -3568,6 +3578,7 @@ test('unmapped Odoo listings use the shared picker and keep the paused choice af
   await dialog.findByText('Odoo unavailable');
   await waitFor(() => assert.ok(!save.disabled));
   assert.ok(pause.checked);
+  assert.ok(advertise.checked);
   fireEvent.click(save);
   await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
   assert.equal(attempts, 2);
@@ -3626,7 +3637,8 @@ test('Odoo review opens only the selected row and keeps automation off, blocked 
             paused: false,
             edited: 'v1',
             packSize: 1,
-            quantity: id === 2 ? 9 : 4,
+            available: id === 2 ? 9 : 4,
+            quantity: id === 2 ? 9 : 5,
           },
         },
       };
@@ -3656,6 +3668,7 @@ test('Odoo review opens only the selected row and keeps automation off, blocked 
   fireEvent.click(blocked.getByRole('button', { name: 'Cancel' }));
   const review = open(1);
   assert.ok(review.getByText(/Automatic updates will stay off/));
+  assert.ok(review.getByText(/Calculated from 4 complete sets. Proposed quantity on Odoo is 5/));
   assert.equal(review.queryByText('Tyre 2'), null);
   fireEvent.click(review.getByRole('checkbox'));
   fireEvent.click(review.getByRole('button', { name: 'Publish' }));

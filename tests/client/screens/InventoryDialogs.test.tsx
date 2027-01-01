@@ -339,6 +339,11 @@ test('a changed package count can be accepted or the confirmed number kept as a 
     />,
   );
   assert.ok(screen.getByText(/Reported package count changed from 2 to 1/));
+  assert.ok(
+    screen.getByText(
+      /Set of 1, 5 available tyres make 5 complete sets.*before any sales allowance/,
+    ),
+  );
   assert.equal(
     (screen.getByLabelText(/Use 1 .current package count/) as HTMLInputElement).checked,
     true,
@@ -350,6 +355,7 @@ test('a changed package count can be accepted or the confirmed number kept as a 
   fireEvent.click(screen.getByRole('button', { name: 'Save Set of' }));
   await screen.findByRole('alert');
   fireEvent.click(screen.getByLabelText(/Keep 2 as my own value/));
+  assert.ok(screen.getByText(/Set of 2, 10 available tyres make 5 complete sets/));
   fireEvent.click(advertise100);
   assert.equal((screen.getByLabelText('Tally units per sale') as HTMLInputElement).value, '2');
   assert.equal((confirm as HTMLInputElement).checked, false);

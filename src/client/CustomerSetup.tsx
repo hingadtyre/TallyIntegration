@@ -77,6 +77,13 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           and do not limit checkout.
         </p>
         <p>
+          For shops that update quantity, choose the advertising options when mapping a listing or
+          in Edit Set of. Both start off. The minimum of 5 raises one to four complete sets to five.
+          Advertise 100 applies only when at least five real sets remain after keep-back and
+          reservations. These options can display more than you can supply. Zero complete sets
+          always gives zero.
+        </p>
+        <p>
           In Inventory, choose the shop under Seller account and refresh. Use Map listing or
           Unmapped listings. Search tyre sizes with or without spaces and check whether the tyre is
           tube type or tubeless. Choose Keep this listing paused to reserve orders without automatic

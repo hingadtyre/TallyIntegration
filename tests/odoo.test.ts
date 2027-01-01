@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkHost, OdooClient, type ShopApi } from '../src/adapters/odoo.js';
 import { OdooService } from '../src/server/odoo-service.js';
+import { InputError } from '../src/server/validation.js';
 import { reservationInputsChanged } from '../src/shared/contracts.js';
 import { displayWebsiteReservations } from '../src/server/website-reservations.js';
 import { planRow } from '../src/server/odoo-policy.js';
@@ -671,6 +672,139 @@ test('Calculate is local, publish rechecks the proposed count and discard is sco
   await h.shop.command('discard', review);
   await assert.rejects(h.shop.command('publish', review), /changed/);
 });
+
+test('Odoo applies tyre options per listing after keep-back and reservations', async (t) => {
+  const h = harness(t);
+  h.item.physical = 11;
+  h.item.keepBackUnits = 1;
+  await h.connect();
+  const mapping = { ...h.identity(), packSize: 2 };
+  await h.shop.command('link', { ...mapping, tyreFloor: true, tyreAdvertise100: true });
+  await h.shop.command('link', { ...mapping, id: h.pair.id, edited: h.pair.edited });
+  const { rows } = await h.shop.command('draft', {
+    ...h.base,
+    kind: 'calculate',
+    ids: ['115', '116'],
+  });
+  assert.deepEqual(
+    rows.map((r) => [r.available, r.link?.draft?.quantity]),
+    [
+      [5, 100],
+      [5, 5],
+    ],
+  );
+  const tokens = rows.map((r) => r.link!.draft!.id);
+  await h.shop.command('publish', { ...h.base, tokens });
+  assert.equal(h.p.quantity, 100);
+  assert.equal(h.pair.quantity, 5);
+
+  h.orders.push({ id: 1, variant: h.p.variant, order: 'WEB', units: 1, version: 'one-pair' });
+  const reserved = await h.sync();
+  assert.equal(reserved.rows[0].available, 4);
+  assert.equal(reserved.rows[0].action, 'Current');
+  assert.equal(h.p.quantity, 5);
+  assert.equal(h.pair.quantity, 4);
+  h.item.physical = 4;
+  const last = await h.sync();
+  assert.equal(last.rows[0].available, 0);
+  assert.equal(h.p.published, false);
+  assert.deepEqual(h.writes, [100, 5, 0]);
+});
+
+test('Odoo advertising edits invalidate drafts and survive a pack change and resume', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.shop.command('toggle', { ...h.base, enabled: false });
+  await assert.rejects(h.shop.command('link', { ...h.identity(), tyreFloor: 'false' }), InputError);
+  const linked = await h.link();
+  assert.match(linked.history[0].message, /Minimum of 5 off, Advertise 100 off/);
+  const draft = await h.shop.command('draft', { ...h.base, kind: 'calculate', ids: ['115'] });
+  assert.equal(draft.rows[0].link?.draft?.quantity, 4);
+  const edit = { ...h.identity(), previous: 1, packSize: 1 };
+  await assert.rejects(
+    h.shop.command('pack', { ...edit, previousTyreAdvertise100: false, tyreAdvertise100: 1 }),
+    /advertising options/,
+  );
+  const changed = await h.shop.command('pack', {
+    ...edit,
+    previousTyreFloor: false,
+    previousTyreAdvertise100: false,
+    tyreFloor: true,
+    tyreAdvertise100: true,
+  });
+  assert.equal(changed.rows[0].link?.draft, undefined);
+  assert.equal(changed.history[0].productId, h.p.id);
+  assert.match(changed.history[0].message, /Minimum of 5 on, Advertise 100 on/);
+  await assert.rejects(
+    h.shop.command('pack', { ...edit, previousTyreFloor: false, tyreFloor: false }),
+    InputError,
+  );
+  await h.shop.command('pack', { ...edit, packSize: 2 });
+  await h.shop.command('pause', h.identity());
+  const resumed = await h.service().command('resume', { ...h.identity(), packSize: 2 });
+  assert.equal(resumed.rows[0].link?.tyreAdvertise100, true);
+  assert.equal(resumed.rows[0].link?.draft?.quantity, 5);
+  assert.deepEqual(h.writes, []);
+});
+
+test('a fixed advertised quantity cannot mask changes to the stock behind a reviewed proposal', async (t) => {
+  const h = harness(t);
+  await h.connect();
+  await h.shop.command('link', { ...h.identity(), tyreFloor: true });
+  const prepared = await h.shop.command('draft', { ...h.base, kind: 'calculate', ids: ['115'] });
+  const draft = prepared.rows[0].link!.draft!;
+  assert.equal(draft.available, 4);
+  assert.equal(draft.quantity, 5);
+  h.item.physical = 1;
+  const held = await h.shop.command('publish', { ...h.base, tokens: [draft.id] });
+  assert.match(held.rows[0].draftProblem!, /Stock changed/);
+  assert.deepEqual(h.writes, []);
+});
+
+test('editing advertising alone keeps outstanding order units and a pending manual zero', async (t) => {
+  const h = harness(t);
+  h.orders.push({ id: 1, variant: h.p.variant, order: 'WEB', units: 1, version: 'one' });
+  await h.connect();
+  await h.shop.command('toggle', { ...h.base, enabled: false });
+  await h.link();
+  const pending = await h.shop.command('draft', { ...h.base, kind: 'zero', ids: ['115'] });
+  const zero = pending.rows[0].link!.draft!;
+  const result = await h.shop.command('pack', {
+    ...h.identity(),
+    previous: 1,
+    packSize: 1,
+    previousTyreFloor: false,
+    tyreFloor: true,
+  });
+  assert.equal(result.rows[0].web, 1);
+  assert.equal(result.rows[0].available, 3);
+  assert.match(result.history[0].message, /Minimum of 5 on, Advertise 100 off/);
+  assert.equal(result.rows[0].link?.draft?.id, zero.id);
+  const published = await h.shop.command('publish', { ...h.base, tokens: [zero.id] });
+  assert.equal(published.rows[0].link?.paused, true);
+  assert.equal(h.p.published, false);
+  assert.deepEqual(h.writes, [0]);
+});
+
+test('visibility-only Odoo shops reject quantity advertising options', async (t) => {
+  const h = harness(t, false);
+  await h.connect();
+  await assert.rejects(h.shop.command('link', { ...h.identity(), tyreFloor: true }), InputError);
+  const linked = await h.link();
+  assert.doesNotMatch(linked.history[0].message, /Minimum of 5|Advertise 100/);
+  const edit = {
+    ...h.identity(),
+    previous: 1,
+    packSize: 1,
+    previousTyreAdvertise100: false,
+    tyreAdvertise100: true,
+  };
+  await assert.rejects(h.shop.command('pack', edit), /visibility/);
+  await h.sync();
+  assert.equal(h.p.quantity, null);
+  assert.deepEqual(h.writes, []);
+});
+
 test('singles and pairs share order commitments and cannot silently convert an open order', async (t) => {
   const h = harness(t);
   h.item.physical = 5;

@@ -32,7 +32,7 @@ If a Tally stock or seller order check fails, Calculate, reviewed Publish and au
 
 If Tally changes a stock item's base unit, confirm its positive keep-back amount in the new unit before publishing from that item. Inventory shows the saved amount and its original unit when known. After upgrading or restoring an older workspace, confirm each positive keep-back amount whose original unit was never recorded. Zero kept back needs no confirmation.
 
-**Keep back from marketplaces** on each Tally stock item sets aside stock for other uses. Enter the quantity once in the item's Tally unit. All mapped marketplace listings draw on the same balance after this deduction and unbilled orders. For Flipkart, the listing's pack size, tyre advertising choices and sales allowance then determine the proposed stock. Saving queues eligible listings for their next sync. The field defaults to zero.
+**Keep back from marketplaces** on each Tally stock item sets aside stock for other uses. Enter the quantity once in the item's Tally unit. All mapped marketplace listings draw on the same balance after this deduction and unbilled orders. Flipkart and Odoo shops that update quantity can advertise a minimum of five or exactly 100 from five complete sets. Each Odoo listing starts with both options off. Flipkart applies any remaining sales allowance last. Saving queues eligible listings for their next sync. The field defaults to zero.
 
 For a disputed Flipkart return or a missing held order, Stockbridge checks the exact shipment and both customer and courier return records. A cancelled return leaves the sale in place. The original Tally stock deduction must still verify. A replacement reserves its own units, even under the same order ID. [What the seller should check](docs/customer-setup.md#review-a-blocked-reservation)
 
@@ -163,7 +163,7 @@ Tests exercise real loopback HTTP transport with Tally-shaped fixtures, stock-po
 
 ## Structure
 
-- `src/domain`: pure pack arithmetic, named Flipkart tyre rule and separately tested allowance-consumption helper.
+- `src/domain`: pure pack arithmetic, shared advertising rules and separately tested allowance-consumption helper.
 - `src/adapters`: read-only Tally XML transport, Flipkart self-access tokens and bounded listing search/detail/stock/price transport.
 - `src/server`: local HTTP API, inventory commands and separate account/catalog/publication modules, plus stock refresh, polling, settings, backups, protected credentials and diagnostics.
 - `src/server/storage`: SQLite schema, record conversion, validation and migrations.

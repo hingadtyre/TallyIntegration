@@ -175,10 +175,10 @@ A standing quantity of a Tally stock item that its seller sets aside for other u
 The number of complete packs that can be supplied from the available Tally units before applying a marketplace advertising policy. Available units are the verified Tally balance less the quantity kept back and outstanding Flipkart sales and confirmed Odoo website orders awaiting their Tally deductions, with a lower bound of zero.
 
 **Advertised stock floor**:
-A minimum marketplace quantity applied when at least one complete pack is physically available. For the agreed Flipkart tyre policy the floor is five; zero fulfillable packs still results in zero advertised stock.
+An optional minimum of five advertised packs for a Flipkart pickup or a quantity-enabled Odoo listing with at least one complete pack available. Zero complete packs always gives zero. The floor leaves the **fulfillable pack quantity** unchanged.
 
 **Advertise 100**:
-A seller's option for a Flipkart tyre listing at one pickup location to advertise exactly 100 packs when the **fulfillable pack quantity** is at least five, before any **sales allowance** applies. Below five packs, the listing follows its usual **advertised stock floor** setting, with zero advertised when no complete pack is available.
+A seller's choice to advertise exactly 100 packs when the **fulfillable pack quantity** is at least five. Each Flipkart listing and pickup location or quantity-enabled Odoo listing has its own setting. Below five packs, only the **advertised stock floor** can apply. Flipkart applies any **sales allowance** last.
 
 **Low physical stock**:
 A stock balance at or below a configured threshold in base units. It is determined from physical stock, not the advertised marketplace quantity.

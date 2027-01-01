@@ -7,6 +7,7 @@ import {
 } from '../shared/contracts.js';
 import type { Snapshot, StockItem, VerifiedItemReservations } from '../shared/contracts.js';
 import type { ShopLink, ShopProduct, ShopRow, WebLine } from '../shared/odoo.js';
+import { shopQuantity } from '../shared/odoo.js';
 import { isRecentObservation, hasCurrentTallyObservation } from './validation.js';
 
 export function sameProduct(a: ShopProduct, b: ShopProduct) {
@@ -177,8 +178,8 @@ export function planRow(
   if (!qty && product.published) return result('Hide', 'No complete sets available.');
   if (qty > 0 && !product.published && link.hidden)
     return result('Restore', 'Stock returned after a verified sync hide.');
-  if (product.quantity !== null && qty !== product.quantity)
-    return result('Update', 'Update available quantity.');
+  if (product.quantity !== null && shopQuantity(row) !== product.quantity)
+    return result('Update', 'Update advertised quantity.');
   return result(
     'Current',
     product.published ? 'In stock and published.' : 'Hidden by Stockbridge.',
