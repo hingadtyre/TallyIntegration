@@ -38,9 +38,9 @@ import { BillingService, type BillingSources } from './billing-service.js';
 import { FlipkartConnection, FlipkartConnectionError } from './flipkart-connection.js';
 import {
   cataloguesOverlap,
+  expirePackageSuggestions,
   findMarketplaceListing,
   listingView,
-  markPackageCountsUnavailable,
   seedSampleMarketplace,
   updateInventoryObservations,
 } from './marketplace-catalog.js';
@@ -266,7 +266,7 @@ export class MarketplaceService {
     );
     store.updateMarketplace((data, state) => {
       seedSampleMarketplace(data, state);
-      if (this.mode === 'live') markPackageCountsUnavailable(state);
+      if (this.mode === 'live') expirePackageSuggestions(state);
       for (const change of data.changes) {
         if (['pending', 'sending', 'checking'].includes(change.state)) {
           change.state = 'uncertain';
@@ -537,7 +537,19 @@ export class MarketplaceService {
     this.client.resetSearch?.(id);
     this.invalidate(id);
     this.verifiedImportErrors.delete(id);
-    this.store.update((state) => markPackageCountsUnavailable(state, id));
+    this.store.update((state) => expirePackageSuggestions(state, id));
+  }
+
+  /** Checking the same credentials does not replace the authenticated seller.
+   * A failed check still revokes access before the next queued operation. */
+  private async checkSavedAccess(id: string, check: () => Promise<FlipkartConnectionStatus>) {
+    let status: FlipkartConnectionStatus | undefined;
+    try {
+      status = await check();
+      return status;
+    } finally {
+      if (status?.state !== 'verified') this.resetAccess(id);
+    }
   }
 
   runLegacyCommand(
@@ -546,8 +558,11 @@ export class MarketplaceService {
   ): Promise<FlipkartConnectionStatus> {
     return this.serial('flipkart-primary', async (isLatest) => {
       const candidate = action === 'connect' ? this.reconnect('flipkart-primary') : undefined;
-      if (!candidate) this.resetAccess('flipkart-primary');
-      const result = await operation(candidate?.verify);
+      if (!candidate && action !== 'check') this.resetAccess('flipkart-primary');
+      const result =
+        action === 'check'
+          ? await this.checkSavedAccess('flipkart-primary', operation)
+          : await operation(candidate?.verify);
       if (candidate) this.resetAccess('flipkart-primary');
       if (action !== 'check') {
         this.store.updateMarketplace((data) => {
@@ -575,11 +590,11 @@ export class MarketplaceService {
         throw new InputError('Sample accounts do not use seller credentials.', 409);
       const connection = this.connection(account.id);
       const candidate = input.action === 'connect' ? this.reconnect(account.id) : undefined;
-      if (!candidate) this.resetAccess(account.id);
+      if (!candidate && input.action !== 'check') this.resetAccess(account.id);
       let status: FlipkartConnectionStatus;
       switch (input.action) {
         case 'check':
-          status = await connection.check();
+          status = await this.checkSavedAccess(account.id, () => connection.check());
           break;
         case 'disconnect':
           status = await connection.disconnect();
@@ -683,7 +698,6 @@ export class MarketplaceService {
         }
       });
     } else {
-      this.invalidate(account.id);
       try {
         const listings =
           verifiedListings ??
@@ -691,6 +705,9 @@ export class MarketplaceService {
             await this.connection(account.id).getAccessToken(),
             account.id,
           ));
+        // Keep the verified seller during a slow read. Invalidate outstanding
+        // reviews when replacing the catalogue or when access is in doubt.
+        this.invalidate(account.id);
         const reportedSeller = listings[0]?.sellerId ?? null;
         this.store.importCatalogue(account.id, reportedSeller, (data, state) => {
           const sellerId = validateSellerCatalogue(account, listings, data);
@@ -827,9 +844,11 @@ export class MarketplaceService {
         });
         if (listings.length) this.verifiedAccounts.add(account.id);
       } catch (error) {
+        if (!(error instanceof FlipkartListingReadUnavailable) && this.catalogVerified(account.id))
+          this.invalidate(account.id);
         this.store.updateMarketplace((data, state) => {
           data.accounts.find((row) => row.id === account.id)!.lastRefreshFailed = true;
-          markPackageCountsUnavailable(state, account.id);
+          expirePackageSuggestions(state, account.id);
         });
         throw error;
       }
@@ -976,10 +995,14 @@ export class MarketplaceService {
     return listingView(listing, state);
   }
 
-  private async verifiedToken(accountId: string): Promise<string | null> {
+  private async verifiedToken(accountId: string, purpose?: 'direct-edit'): Promise<string | null> {
     if (this.mode === 'demo') return null;
     const account = this.account(accountId);
-    if (!this.verifiedAccounts.has(accountId) || !account.lastRefreshedAt)
+    if (
+      !this.verifiedAccounts.has(accountId) ||
+      !account.lastRefreshedAt ||
+      (purpose === 'direct-edit' && account.lastRefreshFailed)
+    )
       throw new InputError(
         'Refresh listings to verify this seller account before applying or checking updates.',
         409,
@@ -1035,7 +1058,7 @@ export class MarketplaceService {
       const result = await this.publisher.apply(
         accountId,
         input,
-        await this.verifiedToken(accountId),
+        await this.verifiedToken(accountId, 'direct-edit'),
         undefined,
         { keepBack, verify: this.sellerGuard(accountId) },
       );
@@ -1619,12 +1642,15 @@ export class MarketplaceService {
       );
     return (shared.inventoryStatus ??= shared.result.then(
       (imported) => (imported ? 'refreshed' : 'skipped'),
-      () => {
+      (error) => {
+        const retry = error instanceof FlipkartListingReadUnavailable && this.catalogVerified(id);
         this.store.update((state) =>
           recordActivity(
             state,
             'catalog-refresh',
-            `${account.name}: could not refresh marketplace listings. Check the seller account connection.`,
+            retry
+              ? `${account.name}: listing refresh temporarily unavailable. Keeping confirmed pack sizes and retrying automatically.`
+              : `${account.name}: could not refresh marketplace listings. Check the seller account connection.`,
             { level: 'warning' },
           ),
         );
@@ -1718,7 +1744,7 @@ export class MarketplaceService {
     const changeId = requireText(input.changeId, 'Update');
     return this.serial(account.id, async () => {
       const verify = this.sellerGuard(account.id);
-      const token = await this.verifiedToken(account.id);
+      const token = await this.verifiedToken(account.id, 'direct-edit');
       verify();
       if (action === 'review') return this.recovery.review(account.id, changeId, token, verify);
       const result = await this.recovery.approve(

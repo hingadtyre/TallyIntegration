@@ -10,7 +10,10 @@ import { BillLookupService } from '../../src/server/bill-lookup.js';
 import { saleDay } from '../../src/server/billing-matcher.js';
 import { BillingService, type BillingSources } from '../../src/server/billing-service.js';
 import { requireStockSource } from '../../src/server/proposals.js';
-import { updateInventoryObservations } from '../../src/server/marketplace-catalog.js';
+import {
+  expirePackageSuggestions,
+  updateInventoryObservations,
+} from '../../src/server/marketplace-catalog.js';
 import { ScheduledOrderReadBatch } from '../../src/server/scheduled-order-reads.js';
 import { StockAvailabilityService } from '../../src/server/stock-availability.js';
 import { TrackedBillingService } from '../../src/server/tracked-billing.js';
@@ -1764,6 +1767,35 @@ test('saved bill matches survive another company losing a pickup or disputing it
   assert.equal((await page()).hasSnapshot, false);
 });
 
+test('a failed refresh during a pack dispute preserves unrelated bills for the same seller', async (t) => {
+  const f = fixture(t);
+  f.store.updateMarketplace((market, state) => {
+    state.listings.push({
+      ...state.listings[0],
+      id: 'disputed',
+      sku: 'OTHER',
+      packSource: 'packages',
+      packageCount: 3,
+      packageAvailable: true,
+      verified: false,
+    });
+    market.listings.push({
+      ...market.listings[0],
+      id: 'other-offer',
+      sku: 'OTHER',
+      packageCount: 3,
+    });
+  });
+  f.orders.set('standard', [f.sale('line-a')]);
+  f.bills.push(f.voucher('TALLY-100', 'line-a'));
+  await f.command('tracked-refresh');
+  const page = () => f.command('tracked-page', { search: 'line-a' }) as Promise<TrackedBillPage>;
+  const saved = await page();
+  assert.equal(saved.billed[0]?.bill.number, 'TALLY-100');
+  f.store.update((state) => expirePackageSuggestions(state, f.accountId));
+  assert.deepEqual(await page(), saved);
+});
+
 test('a supplemental outage flags saved counts without discarding the primary order search', async (t) => {
   const f = fixture(t);
   const read = f.sources.orders.readFulfilmentOrders!;
@@ -1838,6 +1870,56 @@ test('a Tally outage preserves independently verified marketplace counts and sta
   assert.equal(result.orders[0].canFindBill, false);
   assert.equal(result.orders[0].reserved, undefined);
   assert.deepEqual(result.billed, []);
+});
+
+for (const change of ['removed', 'replaced', 'renumbered', 'reissued']) {
+  test(`an unavailable seller cannot keep a ${change} Tally voucher in Billed`, async (t) => {
+    const f = fixture(t);
+    f.orders.set('standard', [f.sale('paid')]);
+    f.bills.push(f.voucher('SALE-12', 'paid'));
+    const first = await f.history();
+    assert.equal(first.billed[0]?.bill.number, 'SALE-12');
+    f.inaccessible.add(f.accountId);
+    await f.command('tracked-refresh');
+    const saved = (await f.command('tracked-page', { filter: 'billed' })) as TrackedBillPage;
+    assert.equal(saved.orders[0]?.previouslyMatched, true);
+    assert.equal(JSON.stringify(saved).includes(f.bills[0].externalId), false);
+    if (change === 'removed') f.bills.length = 0;
+    if (change === 'replaced') f.bills[0] = f.voucher('SALE-13', 'paid');
+    if (change === 'renumbered') f.bills[0].number = 'SALE-13';
+    if (change === 'reissued') f.bills[0].externalId = 'different-voucher';
+    await f.command('tracked-refresh');
+    const waiting = (await f.command('tracked-page', {
+      filter: 'waiting',
+      search: 'SALE-12',
+    })) as TrackedBillPage;
+    assert.equal(waiting.orders[0]?.previousBills?.[0].number, 'SALE-12');
+    assert.equal(waiting.orders[0]?.previouslyMatched, undefined);
+    assert.deepEqual(waiting.billed, []);
+  });
+}
+
+test('the same two vouchers assigned to different shipments require another seller check', async (t) => {
+  const f = fixture(t, true, 'tracked', 'invoiceNumber');
+  const parts = ['a', 'b'].map((shipmentId) => ({
+    shipmentId,
+    quantity: 1,
+    invoiceNumber: 'INV-' + shipmentId,
+    marketplaceStatus: 'PACKED',
+  }));
+  f.orders.set('standard', [summarizeShipments({ ...f.sale('split'), quantity: 2 }, parts)]);
+  f.bills.push(f.voucher('SALE-1', 'INV-a'), f.voucher('SALE-2', 'INV-b'));
+  assert.equal((await f.history()).billed.length, 2);
+  f.inaccessible.add(f.accountId);
+  await f.command('tracked-refresh');
+  const page = (filter: string) =>
+    f.command('tracked-page', { filter }) as Promise<TrackedBillPage>;
+  assert.equal((await page('billed')).orders[0]?.previouslyMatched, true);
+  f.bills[0].reference = 'INV-b';
+  f.bills[1].reference = 'INV-a';
+  await f.command('tracked-refresh');
+  assert.equal((await page('billed')).total, 0);
+  assert.equal((await page('waiting')).orders[0]?.previousBills?.length, 2);
 });
 
 test('an offline connector leaves new Flipkart orders visible and prior bills awaiting recheck', async (t) => {
@@ -2445,6 +2527,44 @@ test('a saved clean billing observation cannot erase a later uncertain stock rec
   const current = await f.history();
   assert.equal(current.orders[0].status, 'review');
   assert.equal(current.billed.length, 0);
+});
+
+test('a voucher claimed by a second seller moves the earlier match to Waiting during an outage', async (t) => {
+  const f = fixture(t);
+  const peer = marketplaceData('peer', 'other-seller');
+  f.store.updateMarketplace((market, state) => {
+    market.accounts.push(...peer.accounts);
+    market.listings.push({ ...peer.listings[0], id: 'peer-listing' });
+    state.accounts.push({ ...state.accounts[0], id: 'peer' });
+    state.listings.push({ ...state.listings[0], accountId: 'peer', id: 'peer-mapped' });
+  });
+  f.store.updateBilling((billing) =>
+    billing.rules.push({ ...billing.rules[0], accountId: 'peer', ledgerId: 'peer-ledger' }),
+  );
+  f.orders.set('standard', [f.sale('original')]);
+  f.bills.push(f.voucher('SALE-12', 'original'));
+  const tally = f.sources.tally('');
+  let offline = false;
+  f.sources.tally = () => ({
+    ...tally,
+    readSalesBills: async (_, ledgerId) => {
+      if (ledgerId === 'peer-ledger') return offline ? [f.voucher('SALE-12', 'another')] : [];
+      if (offline) throw new Error('Original ledger unavailable');
+      return structuredClone(f.bills);
+    },
+  });
+  assert.equal((await f.history()).billed[0]?.bill.number, 'SALE-12');
+  offline = true;
+  f.inaccessible.add(f.accountId);
+  f.sources.orders.readFulfilmentOrders = async (seller, _from, _to, group) =>
+    seller === 'peer' && group === 'standard'
+      ? [{ ...f.sale('another'), listingId: 'peer-listing' }]
+      : [];
+  await f.command('tracked-refresh');
+  const saved = (await f.command('tracked-page', { filter: 'waiting' })) as TrackedBillPage;
+  assert.equal(saved.orders[0]?.previousBills?.[0].number, 'SALE-12');
+  assert.equal(saved.orders[0]?.previouslyMatched, undefined);
+  assert.deepEqual(saved.billed, []);
 });
 
 test('an inaccessible peer holds shared stock-item bill claims and preserves independent seller matches', async (t) => {

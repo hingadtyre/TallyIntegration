@@ -217,7 +217,7 @@ An attempt to send a proposed stock quantity to a marketplace. A sent request an
 Evidence that a Flipkart order item was billed through the selected Tally company and sales ledger for its mapped item and units. An approved order can already have a Tally bill while it awaits packing or pickup. A ledger entry identifies a possible sales channel. A matching reference or explicit seller confirmation links a qualifying bill to the whole order item or to one verified shipment of that item.
 
 **Previous bill match**:
-An **order-to-bill match** verified on an earlier check and awaiting confirmation from Tally. The bill number, date and matching method identify what was verified then.
+An **order-to-bill match** verified on an earlier check and awaiting another check of the Flipkart order or Tally bill. The bill number, date and matching method identify what was verified then.
 
 **Order cutoff**:
 The latest time through which a marketplace order check covered the participating **seller accounts** for a **Tally company**. Each **Odoo shop** has its own cutoff. A later Tally bill check can change a reservation without changing the order cutoff.

@@ -315,13 +315,15 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           company. With starting stock confirmed, review any earlier reservations before saving.
         </p>
         <p>
-          A first sale on a mapped pickup uses its saved setup. If Inventory flags a missing pickup
-          or changed package count, check that listing and its Set of. Other stock items can keep
-          syncing. If an established stock source or billing rule changes, choose Review changed
-          setup to see the recorded changes. Check the sellers, sales ledgers, pickup locations,
-          Tally stock items and units per sale. If they apply to the retained orders, choose Keep
-          date and recheck stock to preserve the tracking period. Stockbridge rechecks orders, bills
-          and balances before eligible listings sync.
+          A first sale on a mapped pickup uses its saved setup. If a Flipkart listing refresh times
+          out, Stockbridge keeps the confirmed Set of. Eligible updates can continue for a verified
+          seller while Stockbridge retries. If Inventory flags a missing pickup or changed package
+          count, check that listing and its Set of. Other stock items can keep syncing. If an
+          established stock source or billing rule changes, choose Review changed setup to see the
+          recorded changes. Check the sellers, sales ledgers, pickup locations, Tally stock items
+          and units per sale. If they apply to the retained orders, choose Keep date and recheck
+          stock to preserve the tracking period. Stockbridge rechecks orders, bills and balances
+          before eligible listings sync.
         </p>
         <p>
           Tracked orders opens the saved results for the selected seller. The Marketplace orders

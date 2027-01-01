@@ -31,6 +31,7 @@ import {
   readTrackedBillCheck,
   readTrackedBillPage,
   saveTrackedBillHistory,
+  type CheckPreviousBills,
 } from './storage/tracked-bill-history.js';
 import { prepareDatabase } from './storage/migrations.js';
 import {
@@ -711,8 +712,9 @@ export class Store {
     accountId: string,
     signature: string,
     history: TrackedBillHistory,
+    checkPrevious?: CheckPreviousBills,
   ) {
-    saveTrackedBillHistory(this.database, companyId, accountId, signature, history);
+    saveTrackedBillHistory(this.database, companyId, accountId, signature, history, checkPrevious);
   }
 
   readBillingPreviewCheck(
