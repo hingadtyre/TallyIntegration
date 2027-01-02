@@ -6,6 +6,8 @@ import './screens/documents.css';
 import './screens/document-preview.css';
 import './screens/quotations.css';
 import './screens/odoo.css';
+import './screens/returns.css';
+import './screens/return-details.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

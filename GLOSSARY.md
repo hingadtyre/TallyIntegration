@@ -146,6 +146,24 @@ Goods sent back after the marketplace buyer received them and requested a return
 **Open return**:
 A customer or courier return that Flipkart still reports as open. It may concern a sale from before the **order tracking start date**. It gives no assurance that the goods are back in the shop or fit for sale.
 
+**Return follow-up**:
+The shop's record for one Flipkart return ID under one seller account. It stays open until the owner records every expected package as received, resolves a cancellation or records an **SPF settlement**. A completed Flipkart return can still have an open follow-up.
+
+**SPF claim**:
+The seller's request for compensation from Flipkart's Seller Protection Fund for a particular return. The original return and a replacement return can have different claims even on the same order.
+
+**Pending claim**:
+An **SPF claim** the seller is still pursuing, even when the **Return follow-up** is closed. It stays pending until payment is confirmed or the seller stops pursuing a rejection.
+
+**SPF settlement**:
+Payment the seller confirms receiving for an **SPF claim**. Approval alone does not establish payment or receipt of any packages.
+
+**Order item selling price**:
+The price the seller listed for the exact item in the order, before any promotional discount.
+
+**Order payout**:
+The amount Flipkart paid the seller for the sale after adjustments. An **SPF settlement** is a separate payment.
+
 **Cancelled return**:
 A withdrawn return request. The original sale remains in place and the seller expects no goods back from that request.
 

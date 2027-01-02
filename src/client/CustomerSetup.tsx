@@ -351,9 +351,31 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           fails, some bills still need checking.
         </p>
         <p>
-          Open returns shows customer and courier returns started in the last 90 days, even for
-          sales before tracking began. It leaves stock and bills unchanged. Choose Refresh returns
-          to check both return types again.
+          Open Returns in the sidebar and choose a Flipkart seller. The first owner check covers 365
+          days. For older returns, apply Custom dates and choose Refresh returns. Open over 60 days
+          shows unresolved returns across saved history from day 61 in India. Check whether you need
+          to raise a claim on Flipkart.
+        </p>
+        <p>
+          Expand each return, enter the expected package count and tick packages as they arrive.
+          Save changes after each delivery. Even completed or cancelled returns stay open until you
+          confirm all packages, mark an SPF settlement or resolve a cancellation. You can correct a
+          receipt or reopen a decision. These records leave Flipkart, stock and bills unchanged.
+        </p>
+        <p>
+          File Seller Protection Fund claims on Flipkart. In Returns, expand the return, choose the
+          SPF claim status and save. Add a claim ID, submission date and next follow-up if known.
+          Open and Closed track package receipts. Pending claims includes unpaid claims even after
+          all packages arrive. Follow-up due shows reminders due today or earlier in India. If you
+          accept a rejection, tick Stop following up on this rejection and save. Untick to resume.
+        </p>
+        <p>
+          Item selling price comes from the matching order item when available. You can enter a
+          missing price. Record Order payout for the original sale. Once you receive compensation,
+          select Settled, check the settlement date, add the SPF payment if known and choose Confirm
+          SPF settlement. Enter rupees with up to two decimal places. To keep the payment details
+          while reopening, choose another claim status and select Reopen claim. Stockbridge does not
+          check claim progress or payments for you.
         </p>
         <p>
           Above the Tracked orders section, Saved billing setup shows the selected seller’s sales

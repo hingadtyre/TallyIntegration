@@ -51,6 +51,7 @@ For frontend editing, keep the built Demo backend running in one terminal, and r
 | Allowance consumption arithmetic                | `src/domain/allowance.ts`                                                 |
 | Reading Tally XML                               | `src/adapters/tally.ts`                                                   |
 | Flipkart token transport and expiry             | `src/adapters/flipkart.ts`                                                |
+| Flipkart returns, package receipts and claims   | `src/adapters/flipkart-billing.ts`, `src/server/seller-returns.ts`        |
 | Local protected credentials and connection      | `src/server/flipkart-credentials.ts`, `src/server/flipkart-connection.ts` |
 | Importing stock observations                    | `src/server/stock-refresh.ts`                                             |
 | Poll timing, overlap and backoff                | `src/server/polling.ts`                                                   |
@@ -244,6 +245,10 @@ Manual backups use a [worker](src/server/storage/backup-worker.ts) with a separa
 Schema 30 records the original username and role for [quotation creators](docs/adr/0021-quotation-creators.md). Backups preserve both fields. Upgrades and restores from earlier versions leave them empty, so only the owner can change those drafts.
 
 Schema 31 records the creator of each file and folder. The server takes the username and role from the signed-in session when a transfer starts and checks both on every chunk, finish and cancellation. Backups from schemas 29 and 30 restore files and folders with an unknown creator.
+
+Schema 32 adds a [returns register](src/server/storage/return-register.ts) for each Flipkart seller account, independent of Tally companies and billing rules. Offline restore recovers the selected backup’s observations, check dates, package receipts, prices, order payouts and SPF claims. It checks seller identity and advances each restored return’s version so an earlier browser edit cannot overwrite the recovered record. Backups before schema 32 restore an empty register.
+
+The [return types](src/shared/returns.ts) separate Flipkart observations from owner edits. Store optional amounts in integer paise. A save replaces the complete follow-up for one return, so include unchanged package, claim and payment details. The [follow-up validator](src/server/seller-returns.ts) reads an older settlement date and reference as a settled claim with an optional ID. It leaves unknown amounts absent.
 
 Keep schema definitions, record conversion and version upgrades in `src/server/storage/`. Add a numbered migration for a schema change; never reinterpret old rows just by changing a TypeScript interface. Validate legacy data before conversion, preserve a verified pre-upgrade backup, and apply the migration transactionally. Test both successful upgrades and failures that leave the old data intact.
 

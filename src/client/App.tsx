@@ -21,11 +21,13 @@ import { MarketplaceAccountForm } from './screens/MarketplaceAccountForm.js';
 import { OdooAccount } from './screens/OdooScreen.js';
 const DocumentsScreen = lazy(() => import('./screens/DocumentsScreen.js'));
 const QuotationsScreen = lazy(() => import('./screens/QuotationsScreen.js'));
+const ReturnsScreen = lazy(() => import('./screens/ReturnsScreen.js'));
 const screens = {
   inventory: 'Inventory',
   marketplaces: 'Marketplaces',
 
   billing: 'Order matching',
+  returns: 'Returns',
   documents: 'Documents',
   quotations: 'Quotations',
   activity: 'Activity',
@@ -53,6 +55,7 @@ export function App() {
   const screen = selectedScreen ?? (state?.needsComputer ? 'connections' : 'inventory');
   const [unsavedInventory, setUnsavedInventory] = useState(false);
   const [unsavedBilling, setUnsavedBilling] = useState(false);
+  const [returnEdit, setReturnEdit] = useState<'clean' | 'dirty' | 'saving'>('clean');
   const [unsavedQuotation, setUnsavedQuotation] = useState(false);
   const [inventoryReset, setInventoryReset] = useState(0);
   const [marketplaceTarget, setMarketplaceTarget] = useState<MarketplaceInventoryTarget | null>(
@@ -117,8 +120,12 @@ export function App() {
   const tallyLabel = tallyConnectionLabel(state);
   const companyItems = state.items.filter((item) => item.companyId === companyId);
   const workspaceScreen =
-    screen === 'settings' || screen === 'connections' || screen === 'documents';
+    screen === 'settings' ||
+    screen === 'connections' ||
+    screen === 'documents' ||
+    screen === 'returns';
   function canSwitch(changingCompanyOrSeller: boolean) {
+    if (screen === 'returns' && returnEdit === 'saving') return false;
     if (
       screen === 'quotations' &&
       unsavedQuotation &&
@@ -127,8 +134,13 @@ export function App() {
       return false;
     const discardInventory = changingCompanyOrSeller && unsavedInventory;
     const discardBilling = screen === 'billing' && unsavedBilling;
-    if (!discardInventory && !discardBilling) return true;
-    const affected = [discardInventory && 'Inventory', discardBilling && 'Order matching']
+    const discardReturns = screen === 'returns' && returnEdit === 'dirty';
+    if (!discardInventory && !discardBilling && !discardReturns) return true;
+    const affected = [
+      discardInventory && 'Inventory',
+      discardBilling && 'Order matching',
+      discardReturns && 'Returns',
+    ]
       .filter(Boolean)
       .join(' and ');
     if (!window.confirm(`Discard unsaved ${affected} edits and switch?`)) return false;
@@ -181,7 +193,7 @@ export function App() {
     if (
       !savedInventoryLoaded &&
       screen === 'marketplaces' &&
-      (value === 'inventory' || value === 'billing')
+      (value === 'inventory' || value === 'billing' || value === 'returns')
     )
       void workspace.refreshSnapshot();
   }
@@ -296,7 +308,7 @@ export function App() {
           )}
           <div className="topbar-right">
             {state.viewer && <span className="connection-pill">Viewer</span>}
-            {screen !== 'marketplaces' && state.mode !== 'demo' && (
+            {screen !== 'marketplaces' && screen !== 'returns' && state.mode !== 'demo' && (
               <span
                 className={`connection-pill ${tallyLabel === 'Connected' ? 'online' : 'offline'}`}
               >
@@ -499,6 +511,18 @@ export function App() {
                   </section>
                 </>
               )}
+            </Suspense>
+          )}
+          {screen === 'returns' && (
+            <Suspense fallback={<p role="status">Opening returns…</p>}>
+              <ReturnsScreen
+                key={accountId}
+                accounts={state.accounts}
+                accountId={accountId}
+                readOnly={!!state.viewer || !!state.hostedReadOnly}
+                onSellerChange={changeAccount}
+                onEditState={setReturnEdit}
+              />
             </Suspense>
           )}
           {screen === 'billing' && (

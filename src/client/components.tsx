@@ -3,6 +3,7 @@ import type { Activity } from '../shared/contracts.js';
 import { formatQuantity as quantity, formatDateTime as time } from './format.js';
 export type IconName =
   | 'billing'
+  | 'returns'
   | 'documents'
   | 'quotations'
   | 'inventory'
@@ -36,6 +37,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   ),
   quotations: <path d="M5 3h10l4 4v14H5V3Zm9 0v5h5M8 12h8m-8 4h6" />,
   billing: <path d="M5 3h14v18l-3-2-4 2-4-2-3 2V3Zm3 5h8m-8 4h3m1 3 2 2 4-5" />,
+  returns: <path d="M4 10V4h16v16h-7M4 9h16M10 4v5m-4 4-4 4 4 4m-4-4h8a4 4 0 0 0 4-4" />,
   marketplaces: (
     <>
       <path d="M3 10h18l-2-6H5l-2 6ZM5 10v10h14V10M9 20v-6h6v6" />

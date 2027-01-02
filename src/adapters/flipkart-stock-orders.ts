@@ -42,10 +42,9 @@ export async function readReturns(
     to: string,
   ): Promise<Map<string, ReturnRecord>> {
     const rows = new Map<string, ReturnRecord>();
+    const filters = { source, createdAfter: from, createdBefore: to };
     let url = new URL(returnsUrl);
-    url.searchParams.set('source', source);
-    url.searchParams.set('createdAfter', from);
-    url.searchParams.set('createdBefore', to);
+    url.search = new URLSearchParams(filters).toString();
     for (;;) {
       if (seen.has(url.href) || seen.size >= 100) invalid();
       seen.add(url.href);
@@ -88,14 +87,15 @@ export async function readReturns(
         return newer;
       }
       url = new URL(page.nextUrl, returnsUrl);
+      const cursors = [...url.searchParams].filter(([key]) => pageKeys.has(key));
       if (
         url.origin !== 'https://api.flipkart.net' ||
         !/^\/sellers\/v2\/returns\/?$/u.test(url.pathname) ||
         url.username ||
         url.password ||
         url.hash ||
-        [...url.searchParams].filter(([key, value]) => pageKeys.has(key) && value.trim()).length !==
-          1 ||
+        cursors.length !== 1 ||
+        !cursors[0][1].trim() ||
         [...url.searchParams.keys()].some(
           (key) =>
             (!pageKeys.has(key) && !returnFilters.has(key)) ||
@@ -106,6 +106,13 @@ export async function readReturns(
         url.searchParams.getAll('createdBefore').some((value) => value !== to)
       )
         invalid();
+      // Page numbers and offsets carry no search context. Keep the source and
+      // dates even when the continuation only includes the next position.
+      const [[key, value]] = cursors;
+      if (key === 'page' || key === 'offset') {
+        if (!/^\d+$/u.test(value)) invalid();
+        url.search = new URLSearchParams({ ...filters, [key]: value }).toString();
+      }
     }
     return rows;
   }

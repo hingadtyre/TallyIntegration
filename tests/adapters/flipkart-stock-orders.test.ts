@@ -544,6 +544,326 @@ test('open returns use 90 India dates across both sources and do not expose priv
   await assert.rejects(fixture([], page(customer, customer)).client.readOpenReturns(token));
 });
 
+test('history keeps separate return IDs, even for one item, and uses exact forward details', async () => {
+  const from = '2025-12-25T04:30:00.000Z';
+  const customer = {
+    ...cancelled,
+    createdDate: from,
+    orderDate: '2025-11-19T12:30:00',
+    trackingId: 'tracking',
+    courierName: 'Sample Carrier',
+    sellerId: 'seller',
+  };
+  const s = fixture(
+    [exact(original, 'RETURNED'), exact({ ...held, sku: 'NEW' }, 'RETURNED', true)],
+    page(customer, {
+      ...customer,
+      returnId: 'retry',
+      status: 'completed',
+      createdDate: '2026-12-24T11:00:00',
+      shipmentStatus: 'delivered',
+    }),
+    page({
+      ...returning,
+      orderItemId: held.orderItemId,
+      returnId: 'replacement',
+      createdDate: now,
+    }),
+  );
+  const rows = await s.client.readReturnHistory(token, from, now);
+  assert.deepEqual(
+    rows.map((r) => [r.returnId, r.type, r.status, r.replacement, r.sku]),
+    [
+      ['replacement', 'courier_return', 'created', true, 'NEW'],
+      ['retry', 'customer_return', 'completed', false, original.sku],
+      ['reverse', 'customer_return', 'cancelled', false, original.sku],
+    ],
+  );
+  assert.equal(rows[1].createdDate, '2026-12-24T05:30:00.000Z');
+  assert.equal(rows[2].orderDate, '2025-11-19T07:00:00.000Z');
+  assert.equal(rows[2].trackingId, 'tracking');
+  assert.equal(rows[2].shipmentId, 'different-reverse-id');
+  assert.equal(rows[2].shipmentStatus, 'start');
+  assert.equal(rows[2].courierName, 'Sample Carrier');
+  assert.equal(rows[2].sellerId, 'seller');
+  assert.doesNotMatch(JSON.stringify(rows), /comments|private details/);
+  assert.equal(s.calls.length, 3);
+  for (const url of s.calls.slice(0, 2)) {
+    assert.equal(url.searchParams.get('createdAfter'), from);
+    assert.equal(url.searchParams.get('createdBefore'), now);
+    assert.equal(url.searchParams.has('status'), false);
+  }
+  assert.equal(s.calls[2].searchParams.get('orderItemIds'), 'item,other');
+});
+
+test('return history keeps the exact order-item selling price once across split shipments', async () => {
+  const item = {
+    ...exact(original, 'RETURNED').orderItems[0],
+    priceComponents: { sellingPrice: 4123.45, totalPrice: 5000 },
+  };
+  const sibling = {
+    ...exact(held, 'RETURNED', true).orderItems[0],
+    priceComponents: { sellingPrice: 0 },
+  };
+  const row = { ...returning, createdDate: now, quantity: 2 };
+  const s = fixture(
+    [
+      { shipmentId: 'first', orderItems: [sibling, item] },
+      { shipmentId: 'second', orderItems: [item] },
+    ],
+    empty,
+    page(row, { ...row, returnId: 'replacement', orderItemId: held.orderItemId, quantity: 1 }),
+  );
+  const rows = await s.client.readReturnHistory(token, orderDate, now);
+  assert.equal(rows.find((r) => r.orderItemId === original.orderItemId)!.sellingPricePaise, 412345);
+  assert.equal(rows.find((r) => r.orderItemId === held.orderItemId)!.sellingPricePaise, 0);
+  assert.equal(s.calls.length, 3);
+});
+
+test('missing, invalid or disputed prices leave other return details intact', async () => {
+  const item = exact(original, 'RETURNED', true).orderItems[0];
+  for (const parts of [
+    [undefined],
+    [null],
+    ['1200'],
+    [{ totalPrice: 1200 }],
+    [{ sellingPrice: '1200' }],
+    [{ sellingPrice: -1 }],
+    [{ sellingPrice: 1.001 }],
+    [{ sellingPrice: 1200 }, undefined],
+    [{ sellingPrice: 1200 }, { sellingPrice: 1201 }],
+  ]) {
+    const shipments = parts.map((priceComponents, i) => ({
+      shipmentId: 'part-' + i,
+      orderItems: [{ ...item, priceComponents }],
+    }));
+    const s = fixture(shipments, empty, page({ ...returning, createdDate: now }));
+    const [row] = await s.client.readReturnHistory(token, orderDate, now);
+    assert.equal(row.sellingPricePaise, undefined);
+    assert.equal(row.sku, original.sku);
+    assert.equal(row.replacement, true);
+  }
+});
+
+test('numeric return pages keep the source and both creation dates', async () => {
+  const client = new FlipkartBillingClient({
+    request: async (input) => {
+      const { searchParams } = new URL(String(input));
+      if (searchParams.has('orderItemIds')) return Response.json({ shipments: [] });
+      assert.equal(searchParams.get('createdAfter'), orderDate);
+      assert.equal(searchParams.get('createdBefore'), now);
+      const type = searchParams.get('source');
+      const row = { ...returning, type, createdDate: now };
+      if (searchParams.has('page') || searchParams.has('offset')) {
+        if (type === 'customer_return') assert.equal(searchParams.get('page'), '2');
+        else assert.equal(searchParams.get('offset'), '25');
+        return Response.json(page({ ...row, returnId: type + '-second' }));
+      }
+      return Response.json({
+        ...page({ ...row, returnId: type + '-first' }),
+        hasMore: true,
+        nextUrl: type === 'customer_return' ? '?page=2' : '?offset=25',
+      });
+    },
+  });
+  const result = await client.readReturnHistory(token, orderDate, now);
+  assert.deepEqual(result.map((row) => row.returnId).sort(), [
+    'courier_return-first',
+    'courier_return-second',
+    'customer_return-first',
+    'customer_return-second',
+  ]);
+});
+
+test('forward details must agree with the seller, including on split shipments', async () => {
+  const row = { ...returning, createdDate: now };
+  const sale = exact(original, 'RETURNED', true);
+  const first = { ...sale, sellerId: 'A' };
+  const second = {
+    orderItems: [{ ...sale.orderItems[0], sellerId: 'B', priceComponents: { sellingPrice: 12 } }],
+  };
+  const known = fixture([second], empty, page(row));
+  const [withoutSeller] = await known.client.readReturnHistory(token, orderDate, now, 'A');
+  assert.equal(withoutSeller.sku, undefined);
+  assert.equal(withoutSeller.replacement, undefined);
+  assert.equal(withoutSeller.sellingPricePaise, undefined);
+
+  const other = {
+    ...cancelled,
+    createdDate: now,
+    returnId: 'other',
+    orderItemId: held.orderItemId,
+    sellerId: 'A',
+  };
+  const fromFeed = fixture([second, exact(held, 'RETURNED')], page(other), page(row));
+  const rows = await fromFeed.client.readReturnHistory(token, orderDate, now, null);
+  assert.deepEqual(
+    rows.map((r) => [r.returnId, r.sku, r.replacement]),
+    [
+      ['other', held.sku, false],
+      ['reverse', undefined, undefined],
+    ],
+  );
+
+  const split = fixture([first, second], empty, page(row));
+  assert.deepEqual(await split.client.readReturnHistory(token, orderDate, now), [withoutSeller]);
+  const matched = fixture([second], empty, page(row));
+  const [identified] = await matched.client.readReturnHistory(token, orderDate, now, 'B');
+  assert.equal(identified.sku, original.sku);
+  assert.equal(identified.replacement, true);
+  assert.equal(identified.sellingPricePaise, 1200);
+});
+
+test('conflicting shipment sellers across batches discard earlier details for an unidentified seller', async () => {
+  const customers = Array.from({ length: 25 }, (_, i) => ({
+    ...cancelled,
+    returnId: 'return-' + i,
+    orderItemId: 'item-' + i,
+    createdDate: now,
+  }));
+  const courier = { ...returning, createdDate: now };
+  const batches: string[][] = [];
+  const client = new FlipkartBillingClient({
+    request: async (input) => {
+      const { searchParams } = new URL(String(input));
+      const ids = searchParams.get('orderItemIds')?.split(',');
+      if (!ids)
+        return Response.json(
+          searchParams.get('source') === 'customer_return' ? page(...customers) : page(courier),
+        );
+      batches.push(ids);
+      const orderItems = ids.map((orderItemId) => ({
+        orderId: original.orderId,
+        orderItemId,
+        sellerId: orderItemId === courier.orderItemId ? 'B' : 'A',
+        sku: original.sku,
+        isReplacement: false,
+        priceComponents: { sellingPrice: 12 },
+      }));
+      return Response.json({ shipments: [{ orderItems }] });
+    },
+  });
+  const rows = await client.readReturnHistory(token, orderDate, now, null);
+  assert.deepEqual(batches, [customers.map((row) => row.orderItemId), [courier.orderItemId]]);
+  assert.equal(rows.length, 26);
+  for (const row of rows) {
+    assert.equal(row.sku, undefined);
+    assert.equal(row.replacement, undefined);
+    assert.equal(row.sellingPricePaise, undefined);
+  }
+});
+
+test('a mismatched return seller reaches the register without forward lookups', async () => {
+  const row = { ...returning, createdDate: now, sellerId: 'B' };
+  const s = fixture([exact(original, 'RETURNED', true)], empty, page(row));
+  const [result] = await s.client.readReturnHistory(token, orderDate, now, 'A');
+  assert.equal(result.sellerId, 'B');
+  assert.equal(result.sku, undefined);
+  assert.equal(s.calls.length, 2);
+});
+
+test('return read failures expose the HTTP status for the seller service', async () => {
+  for (const status of [401, 403, 429, 503]) {
+    const s = fixture([], new Response(null, { status }));
+    await assert.rejects(s.client.readReturnHistory(token, orderDate, now), { httpStatus: status });
+  }
+});
+
+test('a custom interval filters by return creation and survives absent shipment details', async () => {
+  const date = '2023-01-05T00:00:00.000Z';
+  const item = {
+    returnId: 'old',
+    orderId: original.orderId,
+    orderItemId: original.orderItemId,
+    createdDate: date,
+    quantity: 2,
+    type: 'courier_return',
+    status: 'completed',
+  };
+  const before = { ...item, returnId: 'before', createdDate: '2023-01-04T23:59:59.999Z' };
+  const after = { ...item, returnId: 'after', createdDate: '2023-01-05T00:00:00.001Z' };
+  const sale = exact(original, 'RETURNED');
+  const wrongOrder = {
+    ...sale.orderItems[0],
+    orderId: 'wrong',
+    priceComponents: { sellingPrice: 12 },
+  };
+  for (const shipments of [
+    [],
+    [exact(held, 'RETURNED', true)],
+    [{ orderItems: [wrongOrder] }],
+    [sale, exact(original, 'RETURNED', true)],
+    [sale, exact({ ...original, sku: 'OTHER' }, 'RETURNED')],
+    [{ orderItems: [{ ...sale.orderItems[0], isReplacement: true }] }],
+  ]) {
+    const s = fixture(shipments, empty, page(before, item, after));
+    assert.deepEqual(await s.client.readReturnHistory(token, date, date), [item]);
+  }
+});
+
+test('one failed shipment batch leaves its returns intact and later batches can still match', async () => {
+  const rows = Array.from({ length: 26 }, (_, i) => ({
+    ...returning,
+    returnId: 'return-' + i,
+    orderItemId: 'item-' + i,
+    createdDate: now,
+  }));
+  const batches: string[][] = [];
+  const client = new FlipkartBillingClient({
+    request: async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('orderItemIds')) {
+        batches.push(url.searchParams.get('orderItemIds')!.split(','));
+        if (batches.length === 1) return new Response(null, { status: 503 });
+        const item = { orderId: 'order', orderItemId: 'item-25', isReplacement: true };
+        return Response.json({ shipments: [{ orderItems: [item] }] });
+      }
+      if (url.searchParams.get('source') === 'customer_return') return Response.json(empty);
+      if (url.searchParams.has('pageToken')) return Response.json(page(rows[25]));
+      return Response.json({
+        ...page(...rows.slice(0, 25)),
+        hasMore: true,
+        nextUrl: '?pageToken=next',
+      });
+    },
+  });
+  const result = await client.readReturnHistory(token, orderDate, now);
+  assert.equal(result.length, 26);
+  assert.deepEqual(
+    batches.map((batch) => batch.length),
+    [25, 1],
+  );
+  assert.deepEqual(
+    result.filter((row) => row.replacement !== undefined).map((row) => row.returnId),
+    ['return-25'],
+  );
+});
+
+test('invalid ranges or incomplete reverse history fail before any shipment lookup', async () => {
+  const customer = { ...cancelled, sellerId: 'seller', createdDate: now };
+  const courier = { ...returning, returnId: 'second', sellerId: 'seller', createdDate: now };
+  const invalid = fixture([]);
+  await assert.rejects(invalid.client.readReturnHistory(token, now, orderDate));
+  assert.equal(invalid.calls.length, 0);
+  for (const body of [
+    new Response(null, { status: 503 }),
+    page({ ...courier, returnId: customer.returnId }),
+    page({ ...courier, sellerId: 'different' }),
+    page({ ...courier, quantity: 0 }),
+    page({ ...courier, status: 'unknown' }),
+    page({ ...courier, orderId: '' }),
+    page({ ...courier, createdDate: 'invalid' }),
+    { ...page(courier), hasMore: true, nextUrl: '?page=2&createdAfter=other' },
+    { ...page(courier), hasMore: true, nextUrl: '?offset=-1' },
+    { ...page(courier), hasMore: true, nextUrl: '?offset=25&page=' },
+    { ...page(courier), hasMore: true, nextUrl: 'https://other.example/?pageToken=next' },
+  ]) {
+    const s = fixture([], page(customer), body);
+    await assert.rejects(s.client.readReturnHistory(token, orderDate, now));
+    assert.equal(s.calls.length, 2);
+  }
+});
+
 test('opaque return pages are recovered using complete shorter windows and matching overlap', async () => {
   const edge = { ...returning, createdDate: '2026-11-10T03:30:00Z' };
   const newest = { ...edge, returnId: 'omitted', createdDate: '2026-12-24T12:30:00Z' };

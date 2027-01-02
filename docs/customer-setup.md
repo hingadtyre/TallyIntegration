@@ -336,7 +336,7 @@ If you find the original sales bill after Flipkart reports a cancellation or ret
 
 If the bill is missing, check the number, company and ledger. If its stock details disagree or another order claims its units, resolve the discrepancy in Tally or review the existing order link, then search again. You can also correct the original reference in Tally and refresh Order matching. Use **Release manual match** to undo a link. If the voucher is later amended or cancelled, Stockbridge rechecks the evidence before using the match for stock.
 
-Choose **Open returns** in **Order matching** for this seller's open customer and courier returns. The 90-day window uses the date the return started in India. A tyre sold in October and sent back in December can appear even when bill tracking began in December. Choose **Refresh returns** for a fresh check. If either return type fails, retry before relying on the count. Viewing a return leaves all stock and bills unchanged.
+Use [Returns](#follow-up-on-flipkart-returns) to track parcels and settlements for this seller. Keep using **Order matching** to check sales bills and release eligible reservations.
 
 From Inventory, **View order details** opens the seller and order in **Order matching**. Use **Needs action** to find orders you can map, match or resolve. **Waiting for Flipkart** means there is no action to take in Stockbridge. The scheduled check follows the order. Only confirm receipt when the goods have arrived and are sellable.
 
@@ -399,9 +399,49 @@ In **Order matching**, **Refresh tracked orders** shows the last full Flipkart s
 
 Tally must be open with the relevant company loaded for fresh stock. Turning off the PC, sleeping it, signing out, closing Tally or stopping Stockbridge interrupts some or all of these checks. A restart of Windows does not automatically start this pilot; follow the daily startup steps below.
 
+## Follow up on Flipkart returns
+
+Open **Returns** in the sidebar and select the Flipkart seller. Everyone can browse saved returns across the seller's pickup locations. Only the owner can refresh or make changes. You can use this page without opening Tally or setting up bill matching. If Stockbridge asks you to verify the seller, choose **Marketplaces → Open listings → Refresh listings** for that account.
+
+1. The first time the owner opens a seller, Stockbridge checks customer and courier returns started in the last 365 days including today in India. Later visits show saved records. For an earlier period, choose **Custom dates → Apply dates** to filter saved history, then **Refresh returns** to check Flipkart. Each refresh covers up to 365 days. You can filter a longer period of saved history.
+2. Choose **Open over 60 days** to see unresolved returns from day 61 across all saved dates, oldest first. Even returns Flipkart marks completed can appear here. Check claim deadlines and eligibility with Flipkart. Expand the **Return ID** before editing. One order can have several returns, including a replacement.
+3. Enter the physical count from your dispatch records under **Expected packages** (1–100). A quantity of one can mean a set of four tyres in four parcels. If two arrive today, enter four, tick only those two, check their receipt dates and choose **Save changes**. You can record a tracking or label reference for each package.
+4. Save the remaining receipts as parcels arrive. The last one closes the follow-up. To correct a receipt, untick it and save. Before reducing the count, clear and save any receipts and references on the packages you plan to remove.
+
+If Flipkart reports a cancellation, check that you expect no more parcels and choose **Resolve cancellation**. Use **Reopen follow-up** to undo that decision and keep the receipts. A later refresh also undoes the decision if Flipkart changes the return status.
+
+### Track a Seller Protection Fund claim
+
+File the claim on Flipkart and check its progress there. Stockbridge saves the details you enter. You can record a claim before counting packages or after receiving all of them, for example if one tyre arrived damaged.
+
+**Package receipt** and **SPF claim** show separate results. If all four packages arrive and one tyre is damaged, tick all four and save. The return leaves **Open over 60 days** and appears in **Closed**. An approved claim for the damage stays in **Pending claims** until you receive payment and record settlement.
+
+1. Expand the return and set **SPF claim status** to **Raised**, **Under review**, **Approved** or **Rejected**. Add the **Claim ID**, **Submission date** and **Next follow-up** if known. Choose **Save changes**. The SPF badge on the row shows the saved status.
+2. Choose **Pending claims** to see claims awaiting settlement. The earliest follow-up dates appear first and undated claims appear last. **Follow-up due** shows claims due today or earlier in India. These reminders use the date you set. **Open** and **Closed** keep your search and custom dates. Selecting any other count clears both.
+3. Once you receive the money, choose **Settled**, check the required **Settlement date**, enter the **SPF payment** if known and choose **Confirm SPF settlement**. Approval alone leaves payment pending. Settlement keeps the saved receipts.
+4. To reopen a claim, select another claim status and choose **Reopen claim**. The previous settlement date and payment stay visible. Choosing **No claim → Remove claim** and confirming removes the claim and its payment details.
+
+Use Indian dates from return creation through today for receipts, submissions and settlements. A follow-up can be in the future. The follow-up and settlement dates must be on or after submission when you supply that date. Package references and claim IDs allow up to 100 characters each.
+
+If you accept a rejection, tick **Stop following up on this rejection** and save. This removes the claim from both claim filters and keeps its details in **All returns**. Untick and save to resume. Any missing packages stay open.
+
+### Record prices and payments
+
+**Item selling price** is the seller's price for this order item before promotional discounts. If Flipkart supplies it, the page labels it **Flipkart**. Otherwise you can enter it yourself. If a later refresh finds a different Flipkart price, both values remain visible. Enter **Order payout** for the amount Flipkart paid you for the original sale after adjustments. Record compensation separately under **SPF payment**. Stockbridge does not fetch or verify either payment.
+
+All three amounts are optional. Enter rupees with up to ten digits before the decimal point and two after it, such as **8450.75**. Leave an unknown amount blank. Enter **0** for a confirmed zero.
+
+### Find a return or retry a check
+
+Search by order, return ID, SKU, tracking ID, package reference or claim ID. If a record changed while you were editing, choose **Reload saved returns** and check the latest details before saving again. Reload reads saved records only. Choose **Refresh returns** to check Flipkart.
+
+If a refresh fails, retry with a shorter date range before relying on saved statuses. **Missing from latest check** means Flipkart omitted a saved return in the checked period. Check it against Seller Hub. Returns outside the chosen dates remain saved.
+
+**Stock and bills stay separate.** Recording a package here confirms it arrived, even if it was damaged. For an unbilled sale, use **Received back and sellable** in **Order matching** only when all the goods are back and fit for sale. Record any reversal of a billed sale in Tally.
+
 ## Use Documents
 
-Open **Documents** after **Order matching**. Everyone with access to this shop, including every Viewer, can read and download every file. Upload only material you intend to share with the whole shop. The library stays the same when you switch Tally companies and works when Tally is offline.
+Open **Documents**. Everyone with access to this shop, including every Viewer, can read and download every file. Upload only material you intend to share with the whole shop. The library stays the same when you switch Tally companies and works when Tally is offline.
 
 1. Everyone, including Viewers, can choose **New folder** or open an existing folder. Add files here or at the top level. Choose **Upload files** to select one or more files, or drag files into Documents. Keep the page open until the upload finishes. Uploading the same name twice keeps both files, for example **Invoice.pdf** and **Invoice (2).pdf**.
 2. Use **Large icons** or **Details**. **Created by** shows who uploaded the file or created the folder, even after the owner renames or moves it. Older items show **Not recorded**. New items added without a hosted login show **Local workspace**. Search by file or folder name across the whole shop. Choose the path beneath a result to visit its folder.
@@ -453,6 +493,8 @@ Changing the backup folder affects future backups immediately. It does not move 
 Flipkart application credentials are not included in these database backups. Restoring the stock database in the same workspace keeps its existing protected credential file. Access tokens are held only while Stockbridge is running. After restarting, check the intended account and wait for a successful listing refresh, or choose **Refresh listings** yourself. A moved/new workspace, another computer or another Windows login needs credential setup again. Do not send protected credential files as a support attachment or try to copy them to another Windows login. After recovery, seller bindings remain but listing freshness is cleared; refresh each account before Apply or Check result. Unfinished attempts remain uncertain and are not resent automatically.
 
 If you need to recover a backup, stop normal work and contact the provider. The pilot has no customer-facing import/restore button. Support can inspect a verified pilot backup and, with your approval, restore it while the app is stopped. This keeps a safety copy and your current connection settings, then requires fresh stock reads. The backup restores each item’s saved **Keep back from marketplaces** amount. Check these amounts against what you need to set aside today before resuming sync. Do not overwrite the active database yourself or assume that an old backup can safely resume marketplace policies. Your provider can guide you through recovery. A Stockbridge recovery restores the local inventory workspace. Your Tally accounting records and the quantities on Flipkart remain separate.
+
+**Returns** recovers the records in the chosen backup. Older backups from before this feature have no return records. Refresh each seller's returns after recovery and recheck any receipts, cancellations and settlements recorded since that backup. Flipkart cannot restore the shop's manual entries.
 
 For Odoo, recovery keeps each connected shop’s latest mappings and order history. It recovers missing shops from the backup without API keys. A conflicting company or stock mode for the same hostname or an incompatible mapping stops the restore. Reconnect recovered shops with their own keys. Shop and listing updates start paused and saved Odoo proposals are cleared. Verify access, refresh stock and orders, and check the retained deductions and hidden listings before resuming.
 

@@ -35,6 +35,15 @@ import type {
 } from '../shared/marketplace-contracts.js';
 import { recordActivity } from './activity.js';
 import { BillingService, type BillingSources } from './billing-service.js';
+import { FlipkartBillingClient, FlipkartBillingError } from '../adapters/flipkart-billing.js';
+import { saleDay } from '../domain/sale-day.js';
+import {
+  demoReturns,
+  mergeReturns,
+  observedSeller,
+  returnWindow,
+  saveFollowUp,
+} from './seller-returns.js';
 import { FlipkartConnection, FlipkartConnectionError } from './flipkart-connection.js';
 import {
   cataloguesOverlap,
@@ -519,7 +528,8 @@ export class MarketplaceService {
                 'The catalogue is empty. Seller ownership could not be verified.',
                 409,
               );
-            validateSellerCatalogue(account, listings, this.store.readMarketplace());
+            const seller = validateSellerCatalogue(account, listings, this.store.readMarketplace());
+            this.store.returns.checkSeller(id, seller);
             candidate.listings = listings;
           } catch (error) {
             const reason =
@@ -711,6 +721,7 @@ export class MarketplaceService {
         const reportedSeller = listings[0]?.sellerId ?? null;
         this.store.importCatalogue(account.id, reportedSeller, (data, state) => {
           const sellerId = validateSellerCatalogue(account, listings, data);
+          this.store.returns.checkSeller(account.id, sellerId);
           for (const listing of listings) {
             // Preserve a previously authenticated seller binding when the current API
             // proves catalogue continuity without repeating the provider's seller ID.
@@ -1076,10 +1087,74 @@ export class MarketplaceService {
         revision !== this.verificationRevision.get(accountId)
       )
         throw new InputError(
-          'Seller verification changed during the billing review. Refresh listings and try again.',
+          'Seller verification changed during this check. Refresh listings and try again.',
           409,
         );
     };
+  }
+
+  async returnsCommand(path: string, input: Record<string, unknown>) {
+    const { id, sellerId } = this.account(input.accountId);
+    const read = () => this.store.returns.read(id, sellerId);
+    if (path === '/api/returns/saved') return read();
+    if (path !== '/api/returns/refresh' && path !== '/api/returns/save')
+      throw new InputError('Unknown return action.', 404);
+    const checkSeller = () => {
+      if (this.store.cutoverManifest() || this.account(id).sellerId !== sellerId)
+        throw new InputError('The workspace or seller changed. Reload saved returns.', 409);
+    };
+    return this.serial('returns:' + id, async () => {
+      checkSeller();
+      const saved = read();
+      const now = new Date().toISOString();
+      if (path === '/api/returns/save') {
+        const updated = saveFollowUp(saved, input, saleDay(now));
+        this.store.returns.write(id, sellerId, updated);
+        return updated;
+      }
+      const range = returnWindow(input, now);
+      const verify = this.sellerGuard(id);
+      const token = await this.verifiedToken(id);
+      verify();
+      const source = this.dependencies.billingSources?.orders ?? new FlipkartBillingClient();
+      const observations =
+        token === null
+          ? demoReturns(range, saved)
+          : await this.readSellerReturns(source, token, range, sellerId ?? observedSeller(saved));
+      verify();
+      checkSeller();
+      const updated = mergeReturns(saved, sellerId, observations, range.check);
+      this.store.returns.write(id, sellerId, updated);
+      return updated;
+    });
+  }
+
+  private async readSellerReturns(
+    source: BillingSources['orders'],
+    token: string,
+    range: ReturnType<typeof returnWindow>,
+    sellerId: string | null,
+  ) {
+    if (!source.readReturnHistory) throw new InputError('Return history is unavailable.', 503);
+    try {
+      return await source.readReturnHistory(token, range.start, range.end, sellerId);
+    } catch (error) {
+      const status = error instanceof FlipkartBillingError ? error.httpStatus : undefined;
+      if (status === 429)
+        throw new InputError(
+          'Flipkart is limiting requests. Wait before refreshing returns again.',
+          429,
+        );
+      const failure = new InputError(
+        status === 401 || status === 403
+          ? 'Flipkart denied access to returns. Check the seller account and permissions in Marketplaces.'
+          : 'Flipkart could not provide a complete return history. Saved returns are unchanged. Try again or choose a shorter date range.',
+        502,
+      );
+      // The adapter replaces provider payloads with safe status and timeout details.
+      if (error instanceof FlipkartBillingError) failure.cause = error;
+      throw failure;
+    }
   }
 
   async billingCommand(
