@@ -1,6 +1,6 @@
 # Stockbridge: customer setup and daily use
 
-**Version 0.3.0 pilot. Guide updated on 2026-12-29.**
+**Version 0.4.0 pilot. Guide updated on 2027-01-02.**
 
 ## Odoo shops
 
