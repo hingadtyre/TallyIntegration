@@ -32,13 +32,13 @@ If a Tally stock or seller order check fails, Calculate, reviewed Publish and au
 
 If Tally changes a stock item's base unit, confirm its positive keep-back amount in the new unit before publishing from that item. Inventory shows the saved amount and its original unit when known. After upgrading or restoring an older workspace, confirm each positive keep-back amount whose original unit was never recorded. Zero kept back needs no confirmation.
 
-**Keep back from marketplaces** on each Tally stock item sets aside stock for other uses. Enter the quantity once in the item's Tally unit. All mapped marketplace listings draw on the same balance after this deduction and unbilled orders. For Flipkart, the listing's pack size, tyre advertising choices and sales allowance then determine the proposed stock. Saving queues eligible listings for their next sync. The field defaults to zero.
+**Keep back from marketplaces** on each Tally stock item sets aside stock for other uses. Enter the quantity once in the item's Tally unit. All mapped marketplace listings draw on the same balance after this deduction and unbilled orders. Flipkart and Odoo shops that update quantity can advertise a minimum of five or exactly 100 from five complete sets. Each Odoo listing starts with both options off. Flipkart applies any remaining sales allowance last. Saving queues eligible listings for their next sync. The field defaults to zero.
 
 For a disputed Flipkart return or a missing held order, Stockbridge checks the exact shipment and both customer and courier return records. A cancelled return leaves the sale in place. The original Tally stock deduction must still verify. A replacement reserves its own units, even under the same order ID. [What the seller should check](docs/customer-setup.md#review-a-blocked-reservation)
 
 **Upcoming** shows approved shipments with a future processing time at the last check. **On hold** takes priority. Both still need stock. If the extra check for returns and replacements fails, Order matching warns about missing orders. Stock sync continues with known commitments under the usual saved-input rules. Resume checks again after a partial scan.
 
-In **Order matching**, choose **Open returns** to see customer and courier returns started in the last 90 days, including returns for older sales. This check leaves bills, reservations and available stock unchanged.
+**Returns** keeps a [separate record for each Flipkart return](docs/customer-setup.md#follow-up-on-flipkart-returns). Owners can check the last 365 days or an earlier period, record package receipts, resolve cancellations and track SPF claims filed on Flipkart. **Pending claims** and **Follow-up due** use the owner's saved updates. Open follow-ups older than 60 days stand out even if Flipkart reports completion. Each return can show the item selling price, order payout and SPF payment separately. Viewers can browse saved records. These records leave bills, reservations and stock unchanged.
 
 **Order matching** lets each seller select a Tally company, seller account and sales ledger. Choose where the order ID, order-item ID or invoice number is recorded, or review bills manually. Select today, the last 7 days or the last 30 days, preview the results, then save the setup. An exact reference, matching stock item and quantity can identify a unique bill. A seller can confirm or release a manual match. Flipkart supplies the orders and Tally supplies posted sales evidence. A ledger entry alone cannot establish that a Flipkart order exists. The setup preview shows bill matches and their units. Open Inventory for the company’s available stock.
 
@@ -54,7 +54,7 @@ During a Tally outage, **Refresh inventory** still checks Flipkart listings and 
 
 If a saved sale conflicts with the current Flipkart shipments, **Review order conflict** lets the seller check its quantities, pickups and affected Tally items. An unresolved conflict holds the stock it could affect once its destinations are known. For a company-wide change to the stock or billing setup, **Review changed setup** lets the seller confirm that the current mappings and billing rules apply to retained sales. **Keep date and recheck stock** preserves the tracking date and orders while checking fresh Flipkart orders and Tally bills and balances. [Customer setup](docs/customer-setup.md#set-the-starting-stock-for-automatic-updates)
 
-A first order for a mapped pickup uses its saved stock setup. If a catalogue refresh learns the seller ID for the same verified account, eligible listings keep syncing. When a mapped pickup or its pack size needs verification, Inventory identifies the affected destination. Order matching shows the recorded differences when an established company stock or billing rule changes.
+A first order for a mapped pickup uses its saved stock setup. A temporary Flipkart catalogue outage preserves confirmed pack sizes and previous bill matches. Verified sellers can keep syncing eligible listings. A changed package count or missing pickup still requires review. If a catalogue refresh learns the seller ID for the same verified account, eligible listings keep syncing. Order matching shows the recorded differences when an established company stock or billing rule changes.
 
 Each row shows the latest known marketplace status and its Tally bill result. A verified match shows its bill number, date and match method. Expand a split order to see each shipment, quantity and bill. A partial check labels saved items and shows **Unknown** for unavailable fulfilment counts. Search by order, order item, shipment or bill number. For a missing order, the seller can look up its exact Flipkart ID and check the handover shipment count at a returned location.
 
@@ -163,7 +163,7 @@ Tests exercise real loopback HTTP transport with Tally-shaped fixtures, stock-po
 
 ## Structure
 
-- `src/domain`: pure pack arithmetic, named Flipkart tyre rule and separately tested allowance-consumption helper.
+- `src/domain`: pure pack arithmetic, shared advertising rules and separately tested allowance-consumption helper.
 - `src/adapters`: read-only Tally XML transport, Flipkart self-access tokens and bounded listing search/detail/stock/price transport.
 - `src/server`: local HTTP API, inventory commands and separate account/catalog/publication modules, plus stock refresh, polling, settings, backups, protected credentials and diagnostics.
 - `src/server/storage`: SQLite schema, record conversion, validation and migrations.

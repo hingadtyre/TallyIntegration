@@ -4024,6 +4024,15 @@ function billingPromotion(t: TestContext) {
   return { ...s, sale, otherId, promote };
 }
 
+test('a saved package count cannot start a new stock source after a failed catalogue refresh', (t) => {
+  const s = billingPromotion(t);
+  s.f.store.updateMarketplace((market) => {
+    market.accounts.find((row) => row.id === 'seller-0')!.lastRefreshFailed = true;
+  });
+  assert.throws(() => s.promote(), /Refresh the reported package count/);
+  assert.equal(s.f.store.read().listings.find((row) => row.id === 'map-0')?.sourceScope, null);
+});
+
 test('a first stock source accounts for earlier seller-fulfilled orders and preserves unrelated saved checks through an outage', async (t) => {
   const s = billingPromotion(t);
   const { sale, otherId } = s;

@@ -299,6 +299,13 @@ export function createApp(
           return await documentDownload(service.store.documents, request, response);
         if (request.method !== 'POST') throw new InputError('Route not found.', 404);
         if (!hosted) requireDashboardRequest(request, path);
+        if (path.startsWith('/api/returns/')) {
+          if (!marketplaces) throw new InputError('Returns are unavailable in this runtime.', 503);
+          if (path !== '/api/returns/saved' && (access?.role === 'viewer' || hosted?.readOnly))
+            throw new InputError('Only an owner can refresh or edit returns.', 403);
+          const body = await readJsonObject(request, 64_000);
+          return sendJson(response, 200, await marketplaces.returnsCommand(path, body));
+        }
         if (path.startsWith('/api/odoo/')) {
           if (
             !odoo ||

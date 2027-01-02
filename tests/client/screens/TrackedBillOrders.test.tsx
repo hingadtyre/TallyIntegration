@@ -332,48 +332,6 @@ test('changing seller discards a pending conflict review even for an identical o
   assert.deepEqual(reads, ['seller-a']);
 });
 
-test('open returns are loaded on request independently of the tracking date and stage filters', async (t) => {
-  let reads = 0;
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url.endsWith('/workspace')) return response({ trackingFrom: from, rule, report: null });
-    if (url.endsWith('/coverage')) return response({ from, current: true });
-    if (url.endsWith('/tracked-page'))
-      return response({
-        hasSnapshot: true,
-        total: 0,
-        page: 1,
-        pageSize: 50,
-        billed: [],
-        orders: [],
-      });
-    assert.equal(url, '/api/billing/open-returns');
-    assert.deepEqual(JSON.parse(String(init.body)), scope);
-    reads++;
-    return response({
-      checkedAt: from,
-      items: ['customer_return', 'courier_return'].map((type, i) => ({
-        type,
-        returnId: 'reverse-' + i,
-        orderItemId: 'item',
-        orderId: 'order',
-        quantity: 1,
-        orderDate: '2025-01-01T02:00:00Z',
-        createdDate: from,
-        shipmentStatus: 'in_transit',
-      })),
-    });
-  });
-  showOrders();
-  const toggle = await screen.findByRole('button', { name: 'Open returns' });
-  assert.equal(reads, 0);
-  fireEvent.click(toggle);
-  await screen.findByText('2 open · 1 customer · 1 courier');
-  assert.ok(screen.getByText('Courier · In transit'));
-  assert.equal(reads, 1);
-  fireEvent.click(toggle);
-  assert.equal(screen.queryByText('Courier · In transit'), null);
-});
-
 test('a missing exact order lookup is seller scoped, read only and exposes the location shipment count on request', async (t) => {
   const calls: unknown[] = [];
   let finish!: (r: Response) => void;

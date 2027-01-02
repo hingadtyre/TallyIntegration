@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { saleDay } from '../../src/domain/sale-day.js';
 import { saveCutover, CutoverReview } from '../../src/hosted/cutover.js';
 import { deferred, queryFile } from '../support/server-fixture.js';
 import { test, type TestContext } from 'node:test';
-import { FlipkartListingError } from '../../src/adapters/flipkart-listings.js';
+import {
+  FlipkartListingError,
+  FlipkartListingReadUnavailable,
+} from '../../src/adapters/flipkart-listings.js';
 import {
   FlipkartBillingClient,
   summarizeShipments,
@@ -293,7 +297,180 @@ test('learning the seller ID on the same catalogue keeps both mapped items synci
   );
 });
 
-test('an unavailable package count holds a sale without losing the last good reservation input', async (t) => {
+async function catalogueTimeout(): Promise<never> {
+  throw new FlipkartListingReadUnavailable('Catalogue timeout');
+}
+
+test('checking saved access keeps a verified seller through a catalogue timeout only', async (t) => {
+  const f = fixture(t);
+  const { id } = await f.add();
+  f.client.listListings = catalogueTimeout;
+  const check = () => f.service.changeConnection({ accountId: id, action: 'check' });
+  const result = await check();
+  assert.equal(result.catalogOwnershipVerified, true);
+  assert.equal(result.lastRefreshFailed, true);
+  await assert.rejects(f.stock(id, 0), /Refresh listings/);
+  f.credentials.delete(id);
+  assert.equal((await check()).catalogOwnershipVerified, false);
+  assert.equal(f.writes.length, 0);
+});
+
+test('the original seller connection keeps ownership on a timeout and revokes it on access failure', async (t) => {
+  const f = fixture(t);
+  const id = 'flipkart-primary';
+  f.credentials.set(id, 'seller-a');
+  f.remote.set('seller-a', marketplaceData(id).listings);
+  await f.service.initialize();
+  await f.service.refresh(id);
+  const account = (await f.service.accounts()).accounts.find((row) => row.id === id)!;
+  f.client.listListings = catalogueTimeout;
+  await f.service.runLegacyCommand(async () => account.connection, 'check');
+  assert.equal(f.service.catalogVerified(id), true);
+  await assert.rejects(
+    f.service.runLegacyCommand(async () => {
+      throw new Error('Access rejected');
+    }, 'check'),
+    /Access rejected/,
+  );
+  assert.equal(f.service.catalogVerified(id), false);
+});
+
+test('a failed catalogue read before a Tally outage keeps the previous bill for an unchanged sale', async (t) => {
+  const orders: FlipkartBillingOrder[] = [];
+  const s = await mappedInventory(t, 'packages', {
+    reportedSellerId: null,
+    orderReader: {
+      readOrders: async () => structuredClone(orders),
+      readStockOrders: async () => structuredClone(orders),
+      readFulfilmentOrders: async (_token, _from, _to, group) =>
+        group === 'standard' ? structuredClone(orders) : [],
+    },
+  });
+  const scope = { companyId: s.item.companyId, accountId: s.account.id };
+  const refresh = () => s.f.service.billingCommand('/api/billing/tracked-refresh', scope);
+  const page = () =>
+    s.f.service.billingCommand('/api/billing/tracked-page', {
+      ...scope,
+      search: 'SALE-12',
+    }) as Promise<TrackedBillPage>;
+  recordMappedSale(s);
+  orders.push(s.orders[0]);
+  s.bills.push({
+    externalId: 'voucher',
+    number: 'SALE-12',
+    reference: orders[0].orderItemId,
+    narration: '',
+    date: saleDay(orders[0].orderDate),
+    lines: [{ itemExternalId: 'item', quantity: 2, unit: 'pieces' }],
+  });
+  await refresh();
+  const initial = await page();
+  assert.equal(initial.billed[0]?.bill.number, 'SALE-12');
+  assert.ok(initial.check?.lastCompleteAt);
+
+  s.f.setFailImport(true);
+  await assert.rejects(s.f.service.refresh(scope.accountId), /Import failed/);
+  await refresh();
+  assert.equal((await page()).orders[0]?.previousBills?.[0].number, 'SALE-12');
+  s.setTallyOutage('all');
+  await s.f.restart();
+  assert.equal(s.f.service.catalogVerified(scope.accountId), false);
+  await refresh();
+  s.f.setFailImport(false);
+  await s.f.service.refresh(scope.accountId);
+  await refresh();
+  const saved = await page();
+  assert.equal(saved.check?.lastCompleteAt, initial.check.lastCompleteAt);
+  assert.equal(saved.orders[0]?.previouslyMatched, true);
+  assert.equal(saved.orders[0]?.previousBills?.[0].verifiedAt, initial.check.lastCompleteAt);
+  assert.deepEqual(saved.billed, []);
+  assert.equal(s.f.writes.length, 0);
+
+  s.remote.packageCount = 3;
+  await s.f.service.refresh(scope.accountId);
+  assert.equal((await page()).hasSnapshot, false);
+});
+
+test('a catalogue timeout keeps verified pack conversions and syncs new sales while Tally is offline', async (t) => {
+  const s = await twoMappedItems(t, { packSource: 'packages', reportedSellerId: null });
+  const { companyId, id } = s.item;
+  const refresh = () => s.service.refreshInventory(companyId, s.account.id);
+  const mapped = () => s.f.store.read().listings.find((row) => row.id === s.listing.id)!;
+  const original = mapped();
+  const account = () =>
+    s.f.store.readMarketplace().accounts.find((row) => row.id === s.account.id)!;
+  const importedAt = account().lastRefreshedAt;
+  s.f.client.listListings = catalogueTimeout;
+  s.setTallyOutage('all');
+  recordMappedSale(s);
+  const result = await refresh();
+  const check = result.inventoryReservations![companyId];
+  assert.equal(result.refresh.partial, true);
+  assert.equal(result.accounts.find((row) => row.id === s.account.id)?.lastRefreshFailed, true);
+  assert.equal(s.f.service.catalogVerified(s.account.id), true);
+  assert.equal(mapped().packConfirmedAt, original.packConfirmedAt);
+  assert.equal(check.blockers?.[id], undefined);
+  assert.equal(check.items[id].units, 2);
+  assert.deepEqual(s.quantities(), [3, 6, 11]);
+  const writes = s.f.writes.length;
+  await refresh();
+  assert.equal(s.f.writes.length, writes);
+  assert.equal(account().lastRefreshedAt, importedAt);
+  await assert.rejects(s.f.stock(s.account.id, 0), /Refresh listings/);
+
+  // A fresh detail read still stops a write when the pack really changed.
+  s.remote.packageCount = 3;
+  s.orders.push({ ...s.orders[0], orderId: 'another', orderItemId: 'another-line' });
+  await refresh();
+  assert.equal(mapped().verified, false);
+  assert.equal(mapped().packageCount, 3);
+  assert.equal(s.remote.locations[0].quantity, 3);
+  await assert.rejects(s.f.service.refresh(s.account.id), /Catalogue timeout/);
+  const setPack = (packSource: 'manual' | 'packages', packSize: number) =>
+    s.service.mapping({
+      listingId: mapped().id,
+      listingVersion: mapped().version,
+      itemId: id,
+      confirmPackEvidence: true,
+      packSize,
+      packSource,
+      sourceScope: 'company',
+      tyreFloor: false,
+    });
+  assert.throws(() => setPack('packages', 3), /Refresh the reported package count/);
+  setPack('manual', 2);
+  assert.equal(mapped().packageAvailable, false);
+  assert.throws(() => setPack('packages', 3), /Refresh the reported package count/);
+});
+
+test('a count retained through a timeout cannot be reused after unlinking the mapping', async (t) => {
+  const s = await mappedInventory(t, 'packages');
+  s.f.client.listListings = catalogueTimeout;
+  await assert.rejects(s.f.service.refresh(s.account.id), /Catalogue timeout/);
+  const state = s.service.remove(s.item.companyId, s.listing.id, true);
+  const removed = state.listings.find((row) => row.id === s.listing.id)!;
+  assert.equal(removed.packageAvailable, false);
+  assert.equal(removed.packSize, null);
+});
+
+test('a returned listing without package details holds verification until the count returns', async (t) => {
+  const s = await twoMappedItems(t, { packSource: 'packages' });
+  const { companyId, id } = s.item;
+  const saved = () => s.f.store.readReservationInputs(companyId)[id]?.[s.account.id];
+  const baseline = saved();
+  s.setTallyOutage('all');
+  recordMappedSale(s);
+  s.remote.packageCount = null;
+  const result = await s.service.refreshInventory(companyId, s.account.id);
+  assert.match(result.inventoryReservations![companyId].blockers![id][0].reason, /package count/);
+  assert.deepEqual(s.quantities(), [4, 8, 11]);
+  assert.deepEqual(saved(), baseline);
+  s.remote.packageCount = 2;
+  await s.service.refreshInventory(companyId, s.account.id);
+  assert.deepEqual(s.quantities(), [3, 6, 11]);
+});
+
+test('a rejected catalogue keeps the reservation but cannot authorize a stock update', async (t) => {
   const s = await twoMappedItems(t, { packSource: 'packages' });
   const { companyId, id } = s.item;
   const saved = () => s.f.store.readReservationInputs(companyId)[id]?.[s.account.id];
@@ -307,6 +484,8 @@ test('an unavailable package count holds a sale without losing the last good res
   s.f.setFailImport(true);
   const failure = await refresh();
   assert.equal(failure.refresh.partial, true);
+  assert.equal(s.f.service.catalogVerified(s.account.id), false);
+  assert.equal(failure.inventoryReservations![companyId].blockers?.[id], undefined);
   assert.deepEqual(saved(), baseline);
   assert.deepEqual(s.quantities(), [3, 6, 11]);
   s.f.setFailImport(false);

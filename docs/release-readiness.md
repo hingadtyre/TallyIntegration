@@ -12,11 +12,13 @@ This is the readiness checklist for the first customer delivery. The [approved a
 
 ## Stockbridge 0.3.0 pilot
 
+The new [Flipkart Returns page](customer-setup.md#follow-up-on-flipkart-returns) passed a [read-only live API and isolated page check](integration/flipkart-validation.md#seller-return-history-on-2-january-2027-india). The annual import agreed with four smaller windows for one seller. Customer acceptance on the hosted workspace remains outstanding. Compare both return types with Seller Hub over the default year and an older range. Check repeated returns on one order, a replacement, a partial physical delivery and a cancellation. Verify that the Viewer sees saved records only and that owner changes leave bills and stock untouched.
+
 The 28 December 2026 branch includes [outstanding Flipkart orders and open returns](integration/flipkart-validation.md#seller-hub-comparison-on-28-december-2026-india), [Resume sync checks](adr/0020-reuse-recent-reservations-for-resume.md) and [creator records and staff permissions](adr/0021-quotation-creators.md). This is a source release. The hosted customer still needs a separate rollout and supervised acceptance.
 
 The local Windows checks passed with 1,167 tests and a production build. Chrome and the extracted connector were checked with a temporary shop and simulated Tally, including offline recovery and computer replacement. The [read-only comparison](integration/flipkart-validation.md#seller-hub-comparison-on-28-december-2026-india) covered one seller. Live stock and price writes, current Tally deductions and the upgraded shop still need verification.
 
-Before rollout, verify the workspace backup and recovery key. On upgrade from schema 29, confirm schema 31, check existing files and quotations, and verify that older drafts remain under owner control. Review individual Viewer logins with the owner. Viewers can now upload files, create folders and issue their own quotations. Verify that another user’s draft stays read-only for a Viewer. Check a known Tally balance and its outstanding reservations before resuming automatic stock updates.
+Before rollout, verify the workspace backup and recovery key. On upgrade, confirm schema 32, check existing files and quotations, and verify that older drafts remain under owner control. Review individual Viewer logins with the owner. Viewers can now upload files, create folders and issue their own quotations. Verify that another user’s draft stays read-only for a Viewer. Check a known Tally balance and its outstanding reservations before resuming automatic stock updates.
 
 ## Hosted 0.2.0 customer acceptance
 

@@ -50,6 +50,20 @@ export function MarketplaceSeller({
   );
 }
 
+export function sellerLabel(account: SellerAccount, accounts: SellerAccount[]) {
+  const duplicates = accounts.filter(
+    (other) => other.id !== account.id && other.name === account.name,
+  );
+  if (!duplicates.length) return account.name;
+  let length = 8;
+  while (
+    length < account.id.length &&
+    duplicates.some((other) => other.id.slice(0, length) === account.id.slice(0, length))
+  )
+    length++;
+  return account.name + ' - ' + account.id.slice(0, length);
+}
+
 export function SellerAccountPicker({
   accounts,
   selected,
@@ -71,11 +85,13 @@ export function SellerAccountPicker({
         options={accounts}
         selected={selected}
         getId={(seller) => seller.id}
-        getLabel={(seller) => seller.name}
+        getLabel={(seller) => sellerLabel(seller, accounts)}
         selectedIcon={
           selected?.marketplace && <MarketplaceLogo marketplace={selected.marketplace} />
         }
-        renderOption={(seller) => <MarketplaceSeller account={seller} />}
+        renderOption={(seller) => (
+          <MarketplaceSeller account={{ ...seller, name: sellerLabel(seller, accounts) }} />
+        )}
         emptyMessage="No matching seller accounts."
         disabled={!accounts.length}
         onSelect={onSelect}

@@ -81,12 +81,14 @@ export function listingView(
   };
 }
 
-export function markPackageCountsUnavailable(state: Snapshot, accountId?: string): void {
+/** A failed read leaves existing pack evidence, including a pending discrepancy,
+ * unchanged. Other counts are suggestions for a new mapping and must expire. */
+export function expirePackageSuggestions(state: Snapshot, accountId?: string): void {
   for (const row of state.listings) {
-    if ((!accountId || row.accountId === accountId) && row.packageAvailable) {
-      row.packageAvailable = false;
-      if (row.packSource !== 'manual') row.version++;
-    }
+    if (!row.packageAvailable || (accountId && row.accountId !== accountId)) continue;
+    if (row.itemId && row.packSource === 'packages') continue;
+    row.packageAvailable = false;
+    if (row.packSource !== 'manual') row.version++;
   }
 }
 

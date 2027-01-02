@@ -5,6 +5,11 @@ export interface StockPolicy {
   remaining: number | null;
 }
 
+export interface AdvertisingRules {
+  tyreFloor?: boolean;
+  tyreAdvertise100?: boolean;
+}
+
 export interface StockCalculation {
   completePacks: number;
   advertised: number;
@@ -67,26 +72,28 @@ export function completePacks(physical: number, packSize: number): number {
   return Math.floor(Math.max(0, physical) / packSize);
 }
 
-/** Seller-approved Flipkart tyre rule. This is not physical stock or a general
- * rule for other marketplaces: advertise at least five only for a complete pack. */
-export function applyFlipkartTyreFloor(packs: number): number {
+/** Both thresholds use fulfillable packs. The minimum cannot trigger Advertise 100. */
+export function advertisedPacks(packs: number, options: AdvertisingRules): number {
   requireNonnegativeUnits(packs, 'Complete packs');
-  return packs === 0 ? 0 : Math.max(5, packs);
+  if (packs >= 5 && options.tyreAdvertise100 === true) return 100;
+  return packs > 0 && options.tyreFloor === true ? Math.max(5, packs) : packs;
 }
 
 /** A remaining allowance is supplied by persisted order accounting. Recalculating
  * stock never grants allowance, consumes an order, or decides whether to publish. */
-export function calculateStock(input: {
-  physical: number;
-  packSize: number;
-  /** Existing callers model the original tyre policy. New mappings explicitly select a rule. */
-  tyreFloor?: boolean;
-  tyreAdvertise100?: boolean;
-  policy: StockPolicy;
-}): StockCalculation {
+export function calculateStock(
+  input: AdvertisingRules & {
+    physical: number;
+    packSize: number;
+    policy: StockPolicy;
+  },
+): StockCalculation {
   const packs = completePacks(input.physical, input.packSize);
-  const normalQuantity = input.tyreFloor === false ? packs : applyFlipkartTyreFloor(packs);
-  const advertised = input.tyreAdvertise100 && packs >= 5 ? 100 : normalQuantity;
+  const advertised = advertisedPacks(packs, {
+    // Preserve the original minimum for legacy callers. Live mappings pass an explicit choice.
+    tyreFloor: input.tyreFloor ?? true,
+    tyreAdvertise100: input.tyreAdvertise100,
+  });
   const { mode, remaining } = input.policy;
   if (remaining !== null) requireNonnegativeUnits(remaining, 'Remaining allowance');
 

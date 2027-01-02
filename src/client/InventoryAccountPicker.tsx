@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Snapshot } from '../shared/contracts.js';
 import { SearchablePicker } from './SearchablePicker.js';
 import { marketplaceName } from '../shared/marketplaces.js';
-import { MarketplaceLogo, OdooLogo } from './MarketplaceSeller.js';
+import { MarketplaceLogo, OdooLogo, sellerLabel } from './MarketplaceSeller.js';
 import { Icon } from './components.js';
 
 export const noMarketplace = 'inventory:no-marketplace';
@@ -12,18 +12,11 @@ export function shopId(host: string) {
 }
 function choices(state: Snapshot, companyId: string) {
   const accounts = state.accounts.map((a) => {
-    let length = 8;
-    const duplicates = state.accounts.filter((other) => other.id !== a.id && other.name === a.name);
-    while (
-      length < a.id.length &&
-      duplicates.some((other) => other.id.slice(0, length) === a.id.slice(0, length))
-    )
-      length++;
     return {
       id: a.id,
       host: '',
       platform: marketplaceName(a.marketplace) ?? 'Flipkart',
-      name: duplicates.length ? a.name + ' - ' + a.id.slice(0, length) : a.name,
+      name: sellerLabel(a, state.accounts),
       problem: a.connectionCheckFailed || a.lastRefreshFailed,
       icon: <MarketplaceLogo marketplace={a.marketplace} />,
     };

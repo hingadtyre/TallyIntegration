@@ -69,6 +69,7 @@ export interface BillingSources {
         | 'readFulfilmentOrders'
         | 'readExactOrder'
         | 'readOpenReturns'
+        | 'readReturnHistory'
         | 'readHandoverCount'
       >
     >;

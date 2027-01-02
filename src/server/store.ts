@@ -31,6 +31,7 @@ import {
   readTrackedBillCheck,
   readTrackedBillPage,
   saveTrackedBillHistory,
+  type CheckPreviousBills,
 } from './storage/tracked-bill-history.js';
 import { prepareDatabase } from './storage/migrations.js';
 import {
@@ -73,6 +74,7 @@ import { invalidateReservationDrafts } from './proposals.js';
 import { installDemoWorkspace } from './demo-workspace.js';
 import { Quotations } from './quotations.js';
 import { Documents } from './documents.js';
+import { ReturnRegisters } from './storage/return-register.js';
 
 /** SQLite owns records and transactions; callers receive a detached read model. */
 export class Store {
@@ -211,6 +213,7 @@ export class Store {
     return wake;
   }
   readonly documents: Documents;
+  readonly returns: ReturnRegisters;
 
   constructor(
     readonly file: string,
@@ -220,6 +223,7 @@ export class Store {
     mkdirSync(dirname(file), { recursive: true });
     this.database = new DatabaseSync(file);
     this.quotations = new Quotations(this.database);
+    this.returns = new ReturnRegisters(this.database);
     try {
       this.database.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
       this.migrationBackupPath = prepareDatabase(this.database, file, mode);
@@ -411,6 +415,7 @@ export class Store {
           }
         }
         change(market, state);
+        if (account.sellerId === sellerId) this.returns.identifySeller(accountId, sellerId);
         for (const { companyId } of rules) {
           const current = stockConfiguration(state, market, billing, companyId);
           carrySellerReceipts(this.database, current, accountId);
@@ -711,8 +716,9 @@ export class Store {
     accountId: string,
     signature: string,
     history: TrackedBillHistory,
+    checkPrevious?: CheckPreviousBills,
   ) {
-    saveTrackedBillHistory(this.database, companyId, accountId, signature, history);
+    saveTrackedBillHistory(this.database, companyId, accountId, signature, history, checkPrevious);
   }
 
   readBillingPreviewCheck(

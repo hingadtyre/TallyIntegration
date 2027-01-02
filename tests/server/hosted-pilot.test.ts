@@ -309,6 +309,23 @@ test('only the authenticated dashboard and designated connector can reach a host
   try {
     const companyId = 'tally:' + company.externalId;
     const at = new Date().toISOString();
+    await t.test('Viewers and the read-only owner can browse saved returns only', async () => {
+      const id = 'shop-returns';
+      store.updateMarketplace((market, state) => {
+        state.accounts.push({ id, name: id, marketplace: 'flipkart', status: 'not-connected' });
+        market.accounts.push({ id, name: id, sellerId: null, lastRefreshedAt: null });
+      });
+      const lastCheck = { from: '2026-12-01', to: '2026-12-10', checkedAt: at };
+      store.returns.write(id, null, { items: [], lastCheck });
+      const body = JSON.stringify({ accountId: id });
+      for (const session of [other, headers]) {
+        const saved = await call('/api/returns/saved', session, body);
+        assert.equal(saved.status, 200);
+        assert.deepEqual(JSON.parse(saved.text), { items: [], lastCheck });
+        for (const action of ['refresh', 'save'])
+          assert.equal((await call('/api/returns/' + action, session, body)).status, 403);
+      }
+    });
     store.update((s) => {
       s.connection.tally = 'online';
       s.connection.lastChecked = at;

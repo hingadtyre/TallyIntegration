@@ -16,8 +16,10 @@ import {
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Snapshot } from '../shared/contracts.js';
+import type { ReturnRegister } from '../shared/returns.js';
 import { recordActivity } from './activity.js';
 import { cataloguesOverlap } from './marketplace-catalog.js';
+import { observedSeller } from './seller-returns.js';
 import { acquireWorkspaceOwnership } from './runtime.js';
 import { isFullyQualifiedPath } from './filesystem-path.js';
 import { backupDatabase, backupDigest, writeBackupManifest } from './storage/backup.js';
@@ -31,6 +33,7 @@ import {
 } from './storage/marketplace-records.js';
 import { createSchema, CURRENT_SCHEMA_VERSION, schemaVersion } from './storage/schema.js';
 import { restoreDocuments, validateDocuments } from './storage/document-schema.js';
+import { ReturnRegisters, verifyReturnRegisters } from './storage/return-register.js';
 import { verifyStockCoverage } from './storage/stock-coverage.js';
 import {
   readInventoryReservations,
@@ -78,7 +81,7 @@ function requireNoSidecars(file: string): void {
   }
 }
 
-function readCheckedSnapshot(database: DatabaseSync, mode: WorkspaceMode): Snapshot {
+function readCheckedSnapshot(database: DatabaseSync, mode: WorkspaceMode) {
   const version = schemaVersion(database);
   if (version < 2 || version > CURRENT_SCHEMA_VERSION) {
     throw new Error(`Offline pilot restore accepts schemas 2 through ${CURRENT_SCHEMA_VERSION}.`);
@@ -102,7 +105,9 @@ function readCheckedSnapshot(database: DatabaseSync, mode: WorkspaceMode): Snaps
   if (version >= 29) validateDocuments(database);
   if (snapshot.mode !== mode)
     throw new Error('The backup and destination must use the same live or demo workspace mode.');
-  return snapshot;
+  const returns =
+    version >= 32 ? verifyReturnRegisters(database) : new Map<string, ReturnRegister>();
+  return { snapshot, returns };
 }
 
 function loadBackup(
@@ -114,6 +119,7 @@ function loadBackup(
   snapshot: Snapshot;
   marketplace: MarketplaceData;
   billing: BillingData;
+  returns: Map<string, ReturnRegister>;
 } {
   requireMode(mode);
   requireLocalAbsolutePath(file);
@@ -184,6 +190,7 @@ function loadBackup(
     );
   const database = new DatabaseSync(backupFile, { readOnly: true });
   let snapshot: Snapshot;
+  let returns: Map<string, ReturnRegister>;
   let odoo: string | undefined;
   let marketplace: MarketplaceData;
   let billing: BillingData;
@@ -196,7 +203,7 @@ function loadBackup(
     database.exec('BEGIN');
     if (schemaVersion(database) !== manifest.schemaVersion)
       throw new Error('The backup schema does not match its manifest. Nothing was replaced.');
-    snapshot = readCheckedSnapshot(database, mode);
+    ({ snapshot, returns } = readCheckedSnapshot(database, mode));
     odoo = readOdooChannel(database);
     billing = manifest.schemaVersion >= 5 ? readBilling(database) : { rules: [], links: [] };
     marketplace =
@@ -212,6 +219,7 @@ function loadBackup(
   requireNoSidecars(backupFile);
   return {
     snapshot,
+    returns,
     odoo,
     marketplace,
     billing,
@@ -340,7 +348,12 @@ function requirePreservedStockRestrictions(restored: Snapshot, current: Snapshot
   }
 }
 
-function restoredMarketplace(backup: MarketplaceData, current: MarketplaceData): MarketplaceData {
+function restoredMarketplace(
+  backup: MarketplaceData,
+  current: MarketplaceData,
+  savedReturns: Map<string, ReturnRegister>,
+  currentReturns: Map<string, ReturnRegister>,
+): MarketplaceData {
   const restored = structuredClone(backup);
   const unsentHere = new Set<string>();
   const savedPositions = new Map(restored.changes.map((change, index) => [change.id, index]));
@@ -356,15 +369,24 @@ function restoredMarketplace(backup: MarketplaceData, current: MarketplaceData):
   for (const account of current.accounts) {
     const saved = restored.accounts.find((row) => row.id === account.id);
     if (saved) {
-      if (saved.sellerId && account.sellerId && saved.sellerId !== account.sellerId)
+      // Current returns can identify the seller even when the backup predates the register.
+      const savedRegister = savedReturns.get(account.id);
+      const localRegister = currentReturns.get(account.id);
+      const savedId = saved.sellerId ?? (savedRegister && observedSeller(savedRegister));
+      const localId = account.sellerId ?? (localRegister && observedSeller(localRegister));
+      if (savedId && localId && savedId !== localId)
         throw new Error('The backup conflicts with a current marketplace seller binding.');
       if (!saved.sellerId || !account.sellerId) {
         const previous = current.listings.filter((row) => row.accountId === account.id);
         const incoming = restored.listings.filter((row) => row.accountId === account.id);
-        if (previous.length && incoming.length && !cataloguesOverlap(previous, incoming))
+        const overlap = cataloguesOverlap(previous, incoming);
+        if (previous.length && incoming.length && !overlap)
           throw new Error(
             'The backup conflicts with the current authenticated listing identities.',
           );
+        const hasLocalSeller = localId || previous.length || localRegister?.items.length;
+        if (savedRegister?.items.length && hasLocalSeller && (!savedId || !localId) && !overlap)
+          throw new Error('The return register cannot be linked to this marketplace seller.');
       }
       saved.sellerId = account.sellerId ?? saved.sellerId;
     } else if (
@@ -472,6 +494,8 @@ function writeStage(
   marketplace: MarketplaceData,
   billing: BillingData,
   backup: PilotBackupPreview,
+  returns: Map<string, ReturnRegister>,
+  currentReturns: Map<string, ReturnRegister>,
   odoo?: string,
 ): void {
   const database = new DatabaseSync(file);
@@ -482,6 +506,18 @@ function writeStage(
     writeSnapshot(database, snapshot);
     writeMarketplace(database, marketplace);
     writeBilling(database, billing);
+    const registers = new ReturnRegisters(database);
+    for (const { id, sellerId } of marketplace.accounts) {
+      const saved = returns.get(id);
+      if (!saved) continue;
+      // A form left open before the restore must not overwrite the recovered follow-up.
+      const versions = new Map(
+        currentReturns.get(id)?.items.map((item) => [item.returnId, item.version]),
+      );
+      for (const item of saved.items)
+        item.version = Math.max(item.version, versions.get(item.returnId) ?? 0) + 1;
+      registers.write(id, sellerId, saved);
+    }
     if (odoo) writeOdooChannel(database, odoo);
     if (backup.schemaVersion >= 27) {
       const source = new DatabaseSync(backup.backupFile, { readOnly: true });
@@ -590,7 +626,10 @@ export async function restorePilotBackup(options: {
         'Could not make the offline destination self-contained. Close other database tools and retry.',
       );
     }
-    const current = readCheckedSnapshot(database, options.mode);
+    const { snapshot: current, returns: currentReturns } = readCheckedSnapshot(
+      database,
+      options.mode,
+    );
     const currentBilling =
       schemaVersion(database) >= 5 ? readBilling(database) : { rules: [], links: [] };
     const currentMarketplace =
@@ -614,7 +653,12 @@ export async function restorePilotBackup(options: {
     );
     syncFile(safetyBackup);
     syncFile(`${safetyBackup}.json`);
-    const marketplace = restoredMarketplace(source.marketplace, currentMarketplace);
+    const marketplace = restoredMarketplace(
+      source.marketplace,
+      currentMarketplace,
+      source.returns,
+      currentReturns,
+    );
     const snapshot = restoredSnapshot(source.snapshot, current, marketplace);
     requirePreservedStockRestrictions(snapshot, current);
     const currentOdoo = readOdooChannel(database);
@@ -665,6 +709,8 @@ export async function restorePilotBackup(options: {
         marketplace,
         restoredBilling(source.billing, currentBilling, snapshot),
         source.preview,
+        source.returns,
+        currentReturns,
         odoo,
       );
     }

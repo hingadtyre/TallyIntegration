@@ -1,3 +1,4 @@
+import { advertisedPacks, type AdvertisingRules } from '../domain/stock-policy.js';
 import type { BillCandidate, BillField } from './billing-contracts.js';
 
 export function isWholeUnit(unit: string) {
@@ -82,11 +83,12 @@ export interface ShopDraft {
   id: string;
   kind: 'calculate' | 'zero' | 'resume';
   quantity: number;
+  available?: number;
   edited: string;
   paused: boolean;
   packSize: number;
 }
-export interface ShopLink {
+export interface ShopLink extends AdvertisingRules {
   packSize: number;
   draft?: ShopDraft;
   itemId: string;
@@ -138,6 +140,12 @@ export interface ShopRow {
   action: 'Link' | 'Hold' | 'Pause' | 'Hide' | 'Restore' | 'Update' | 'Current' | 'Clear';
   reason: string;
 }
+/** Visibility-only shops use actual sets to decide whether to publish. */
+export function shopQuantity({ available, product, link }: ShopRow) {
+  if (available === null || product.quantity === null || !link) return available;
+  return advertisedPacks(available, link);
+}
+
 export interface ShopDashboard {
   catalogueFailed?: boolean;
   needsVerification?: boolean;

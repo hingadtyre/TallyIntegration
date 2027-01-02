@@ -4,6 +4,7 @@ import {
   type MarketplaceOrderLookup,
   type OpenReturns,
 } from '../shared/billing-contracts.js';
+import { rupeesToPaise, type ReturnObservation } from '../shared/returns.js';
 import {
   returnOrderItems,
   readReturns,
@@ -294,7 +295,14 @@ function fulfilmentFor(profile: unknown, shipmentType: unknown): BillingFulfilme
   });
 }
 
-export class FlipkartBillingError extends Error {}
+export class FlipkartBillingError extends Error {
+  constructor(
+    message?: string,
+    readonly httpStatus?: number,
+  ) {
+    super(message);
+  }
+}
 class ShipmentSearchLimit extends FlipkartBillingError {}
 
 const maximumWindow = 31 * 86_400_000;
@@ -476,6 +484,82 @@ function sellerTimestamp(value: unknown): number {
   const date = Date.parse(localTime ? time + '+05:30' : time);
   if (!Number.isFinite(date)) incomplete();
   return date;
+}
+
+function returnObservation(row: Record<string, unknown>, created: number): ReturnObservation {
+  if (
+    (row.type !== 'customer_return' && row.type !== 'courier_return') ||
+    (row.status !== 'created' && row.status !== 'completed' && row.status !== 'cancelled')
+  )
+    incomplete();
+  const item: ReturnObservation = {
+    returnId: identifier(row.returnId),
+    orderId: identifier(row.orderId),
+    orderItemId: identifier(row.orderItemId),
+    type: row.type,
+    status: row.status,
+    quantity: orderQuantity(row.quantity),
+    createdDate: new Date(created).toISOString(),
+  };
+  // Only carry shipment details. The reverse feed also contains private buyer data.
+  for (const key of [
+    'shipmentStatus',
+    'trackingId',
+    'shipmentId',
+    'courierName',
+    'sellerId',
+  ] as const) {
+    const value = row[key];
+    if (value != null && value !== '') item[key] = identifier(value);
+  }
+  if (row.orderDate) item.orderDate = new Date(sellerTimestamp(row.orderDate)).toISOString();
+  return item;
+}
+
+// A split shipment can repeat the order item's price. Keep it once if every line agrees.
+function sellingPricePaise(items: Record<string, unknown>[]): number | undefined {
+  let price: number | undefined;
+  for (const { priceComponents } of items) {
+    if (
+      !priceComponents ||
+      typeof priceComponents !== 'object' ||
+      !('sellingPrice' in priceComponents) ||
+      typeof priceComponents.sellingPrice !== 'number'
+    )
+      return undefined;
+    const paise = rupeesToPaise(String(priceComponents.sellingPrice));
+    if (paise === undefined || (price !== undefined && price !== paise)) return undefined;
+    price = paise;
+  }
+  return price;
+}
+
+// Never use an order sibling or a disputed identity to enrich a return.
+function addReturnDetails(
+  returns: ReturnObservation[],
+  lines: { item: Record<string, unknown>; shipmentSellerId: unknown }[],
+  sellers: Set<unknown>,
+) {
+  const items = lines.map((line) => line.item);
+  const matching = returns.filter((row) => items.every((item) => item.orderId === row.orderId));
+  if (!matching.length) return;
+  for (const { item, shipmentSellerId } of lines) {
+    if (shipmentSellerId != null) sellers.add(shipmentSellerId);
+    if (item.sellerId != null) sellers.add(item.sellerId);
+  }
+  const skus = new Set(items.map((item) => item.sku).filter((sku) => sku != null));
+  const flags = new Set(
+    items.flatMap((item) => [item.is_replacement, item.isReplacement]).filter((v) => v != null),
+  );
+  if (sellers.size > 1 || skus.size > 1 || flags.size > 1) return;
+  const [sku] = skus;
+  const [replacement] = flags;
+  const price = sellingPricePaise(items);
+  for (const row of matching) {
+    if (typeof sku === 'string' && sku.trim()) row.sku = identifier(sku);
+    if (typeof replacement === 'boolean') row.replacement = replacement;
+    if (price !== undefined) row.sellingPricePaise = price;
+  }
 }
 
 // An optional processing time is display evidence only. It never changes eligibility.
@@ -946,6 +1030,80 @@ export class FlipkartBillingClient {
       orders.push(combineShipments(group, quantity));
     }
     return orders;
+  }
+
+  async readReturnHistory(
+    token: string,
+    from: string,
+    to: string,
+    expectedSellerId?: string | null,
+  ): Promise<ReturnObservation[]> {
+    verifyToken(token);
+    const start = Date.parse(from);
+    const end = Date.parse(to);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
+      throw new FlipkartBillingError('Choose a valid Flipkart return date range.');
+
+    const groups = await readReturns((url) => this.request(token, url), from, to);
+    let results: ReturnObservation[] = [];
+    let sellerId: string | undefined;
+    for (const group of groups.values()) {
+      for (const row of group) {
+        const created = sellerTimestamp(row.createdDate);
+        if (created < start || created > end) continue;
+        const item = returnObservation(row, created);
+        if (item.sellerId) {
+          if (sellerId && sellerId !== item.sellerId) incomplete(true);
+          sellerId = item.sellerId;
+        }
+        results.push(item);
+      }
+    }
+    // Leave a mismatched reverse feed intact for the register's seller conflict check.
+    if (!expectedSellerId || !sellerId || expectedSellerId === sellerId)
+      results = await this.readReturnDetails(token, results, expectedSellerId ?? sellerId);
+    return results.sort(
+      (a, b) => b.createdDate.localeCompare(a.createdDate) || a.returnId.localeCompare(b.returnId),
+    );
+  }
+
+  private async readReturnDetails(token: string, returns: ReturnObservation[], sellerId?: string) {
+    // Without an identified seller, a later batch can dispute earlier shipment details.
+    const shipmentSellers = new Set<unknown>();
+    const details = sellerId ? returns : returns.map((row) => ({ ...row }));
+    const groups = byOrderItem(details, (row) => row.orderItemId);
+    const ids = [...groups.keys()].filter((id) => /^[A-Za-z0-9_-]{1,128}$/u.test(id));
+    for (let i = 0; i < ids.length; i += 25) {
+      const batch = ids.slice(i, i + 25);
+      const url = new URL('https://api.flipkart.net/sellers/v3/shipments');
+      url.searchParams.set('orderItemIds', batch.join(','));
+      try {
+        const result = record(await this.request(token, url.href));
+        if (
+          !Array.isArray(result.shipments) ||
+          result.shipments.length > 100 ||
+          result.hasMore ||
+          result.nextPageUrl
+        )
+          continue;
+        const lines = result.shipments.flatMap((value) => {
+          const { orderItems, sellerId: shipmentSellerId } = record(value);
+          if (!Array.isArray(orderItems)) incomplete();
+          return orderItems.map((entry) => ({ item: record(entry), shipmentSellerId }));
+        });
+        const matches = byOrderItem(lines, ({ item }) => identifier(item.orderItemId));
+        for (const id of batch) {
+          const matching = matches.get(id);
+          if (!matching) continue;
+          const sellers = sellerId ? new Set([sellerId]) : shipmentSellers;
+          addReturnDetails(groups.get(id)!, matching, sellers);
+          if (shipmentSellers.size > 1) return returns;
+        }
+      } catch {
+        // A failed forward lookup cannot invalidate the complete reverse feed.
+      }
+    }
+    return details;
   }
 
   async readOpenReturns(token: string): Promise<OpenReturns> {
@@ -1867,17 +2025,20 @@ export class FlipkartBillingClient {
             'Flipkart rejected access to these seller orders or invoices' +
               reason +
               ' Verify the selected account and its order permissions.',
+            response.status,
           );
         if (response.status === 429)
           throw new FlipkartBillingError(
             'Flipkart is limiting order requests' +
               reason +
               ' Wait before refreshing the billing review.',
+            response.status,
           );
         throw new FlipkartBillingError(
           'Flipkart could not supply this billing review' +
             reason +
             ' Check the seller account and try again.',
+          response.status,
         );
       }
       return await readJson(response);

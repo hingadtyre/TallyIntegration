@@ -1684,8 +1684,8 @@ export function reconcileOrders(
         !mapping.packageAvailable &&
         mapping.packageCount === mapping.packSize
       ) {
-        // A temporary catalogue outage prevents verification without disproving the
-        // confirmed conversion. A changed count or missing pickup was handled above.
+        // The listing was returned without a usable count. A failed catalogue
+        // request leaves the previous observation intact.
         entry.packageUnavailable = true;
         result.status = 'review';
         result.reason = 'Refresh the reported package count before checking the shared stock.';

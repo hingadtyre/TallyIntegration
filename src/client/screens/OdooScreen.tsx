@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Snapshot, StockItem } from '../../shared/contracts.js';
-import { isWholeUnit, shopHostname, type ShopDashboard, type ShopRow } from '../../shared/odoo.js';
+import {
+  isWholeUnit,
+  shopHostname,
+  shopQuantity,
+  type ShopDashboard,
+  type ShopRow,
+} from '../../shared/odoo.js';
 import { requestJson, errorMessage } from '../api.js';
 import { formatDateTime } from '../format.js';
 import { ListingPicker } from './MappingListingPicker.js';
@@ -8,6 +14,8 @@ import {
   MappingModal,
   EmptyMappingActions,
   PackSizeInput,
+  AdvertisingOptions,
+  advertisingChoices,
   MappingPackFields,
   MappingConfirmation,
 } from './MappingDialog.js';
@@ -69,6 +77,7 @@ function Detail({
   run,
   busy,
   enabled,
+  syncQuantity,
   close,
   initial,
   picked,
@@ -80,13 +89,16 @@ function Detail({
   run: Run;
   busy: boolean;
   enabled: boolean;
+  syncQuantity: boolean;
   close: () => void;
   initial?: string;
   picked?: boolean;
 }) {
   const { link, product: p } = row;
+  const quantity = shopQuantity(row);
   const [selected, select] = useState(link?.itemId ?? initial ?? '');
   const [pack, setPack] = useState(String(link?.packSize ?? 1));
+  const [advertising, setAdvertising] = useState(() => advertisingChoices(link));
   const [confirmedItem, confirmItem] = useState<string>();
   const [keepPaused, setKeepPaused] = useState(false);
   const companyItems = state.items.filter((i) => i.companyId === companyId);
@@ -145,6 +157,7 @@ function Detail({
       (await run(link ? 'resume' : 'link', {
         ...identity,
         packSize: Number(pack),
+        ...(!link && syncQuantity && advertising),
         ...(keepPaused && { keepPaused }),
         itemId: item.id,
         itemName: item.name,
@@ -227,6 +240,7 @@ function Detail({
               </div>
             ))}
           </div>
+          {syncQuantity && quantity !== row.available && <p>Advertised quantity - {quantity}</p>}
           <p>{row.reason}</p>
         </>
       ) : (
@@ -260,6 +274,7 @@ function Detail({
               disabled={busy}
               onSelect={(id) => {
                 select(id);
+                setAdvertising(advertisingChoices());
                 confirmMapping(false);
               }}
             />
@@ -293,6 +308,17 @@ function Detail({
               confirmMapping(false);
             }}
           />
+          {syncQuantity && (
+            <AdvertisingOptions
+              marketplace="Odoo"
+              packSize={validPack ? Number(pack) : null}
+              value={advertising}
+              onChange={(options) => {
+                setAdvertising(options);
+                confirmMapping(false);
+              }}
+            />
+          )}
           <label className="checkbox-label">
             <input
               type="checkbox"
@@ -670,7 +696,7 @@ export function OdooAccount({
                   </strong>
                   <small>
                     {q
-                      ? 'Also write complete sets to x_available_qty. This integer field must exist in Odoo.'
+                      ? 'Write the advertised quantity to x_available_qty. This integer field must exist in Odoo.'
                       : 'Leave quantity fields untouched. No custom field required.'}
                   </small>
                 </span>
@@ -843,6 +869,8 @@ export function OdooTools({
             row.product.edited,
             row.link.itemId,
             row.link.packSize,
+            row.link.tyreFloor,
+            row.link.tyreAdvertise100,
             data.enabled,
           ])}
           shop={shop}
@@ -899,6 +927,8 @@ export function OdooTools({
                       row.product.edited,
                       row.link?.itemId,
                       row.link?.packSize,
+                      row.link?.tyreFloor,
+                      row.link?.tyreAdvertise100,
                       row.link?.paused,
                       data.enabled,
                     ])}
@@ -909,6 +939,7 @@ export function OdooTools({
                     run={run}
                     busy={busy}
                     enabled={data.enabled}
+                    syncQuantity={data.syncQuantity}
                     initial={selection.item?.id}
                     close={close}
                   />
@@ -1017,6 +1048,7 @@ function OdooMapping({
           run={run}
           busy={busy}
           enabled={data.enabled}
+          syncQuantity={data.syncQuantity}
           initial={item?.id}
           picked
           close={close}
@@ -1102,6 +1134,12 @@ export function OdooReview({
               <p>
                 {l.itemName} - Set of {d.packSize} - #{r.product.id}
               </p>
+              {d.available !== undefined && d.available !== d.quantity && (
+                <p>
+                  Calculated from {d.available} complete {d.available === 1 ? 'set' : 'sets'}.
+                  Proposed quantity on Odoo is {d.quantity}.
+                </p>
+              )}
               <p>
                 {d.kind === 'zero'
                   ? 'Manual zero - Pause automation'
@@ -1169,7 +1207,14 @@ export function OdooReview({
 }
 function EditPack({ shop, row, close }: { shop: Shop; row: ShopRow; close: () => void }) {
   const previous = row.link!.packSize ?? 1;
+  const previousOptions = advertisingChoices(row.link);
+  const [advertising, setAdvertising] = useState(previousOptions);
+  const syncQuantity = shop.data!.syncQuantity;
   const [value, set] = useState(String(previous));
+  const validPack = Number.isSafeInteger(+value) && +value >= 1 && +value <= 1000000;
+  const optionsChanged =
+    advertising.tyreFloor !== previousOptions.tyreFloor ||
+    advertising.tyreAdvertise100 !== previousOptions.tyreAdvertise100;
   const [confirmed, confirm] = useState(false);
   return (
     <MappingModal
@@ -1183,17 +1228,33 @@ function EditPack({ shop, row, close }: { shop: Shop; row: ShopRow; close: () =>
       {shop.data?.enabled && (
         <p>Saving rechecks active listings for this Tally item and can update them immediately.</p>
       )}
-      <PackSizeInput
-        value={value}
-        onChange={(v) => {
-          set(v);
-          confirm(false);
-        }}
-      />
-      <label className="checkbox-label mapping-confirmation">
-        <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />I
-        confirm the number of Tally units per sale. Automatic updates use complete sets.
-      </label>
+      <MappingPackFields busy={shop.busy}>
+        <PackSizeInput
+          value={value}
+          onChange={(v) => {
+            set(v);
+            confirm(false);
+          }}
+        />
+        {syncQuantity && (
+          <AdvertisingOptions
+            marketplace="Odoo"
+            packSize={validPack ? +value : null}
+            value={advertising}
+            onChange={(options) => {
+              setAdvertising(options);
+              confirm(false);
+            }}
+          />
+        )}
+        <label className="checkbox-label mapping-confirmation">
+          <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />
+          <span>
+            I confirm the number of Tally units per sale
+            {syncQuantity && ' and the advertising options'}.
+          </span>
+        </label>
+      </MappingPackFields>
       {shop.error && <DialogError message={shop.error} />}
       <div className="modal-actions">
         <button className="button secondary" onClick={close}>
@@ -1202,18 +1263,18 @@ function EditPack({ shop, row, close }: { shop: Shop; row: ShopRow; close: () =>
         <button
           className="button primary"
           disabled={
-            !confirmed ||
-            shop.busy ||
-            !Number.isSafeInteger(+value) ||
-            +value < 1 ||
-            +value > 1000000 ||
-            +value === previous
+            !confirmed || shop.busy || !validPack || (+value === previous && !optionsChanged)
           }
           onClick={async () => {
             if (
               await shop.run('pack', {
                 previous,
                 packSize: +value,
+                ...(syncQuantity && {
+                  ...advertising,
+                  previousTyreFloor: previousOptions.tyreFloor,
+                  previousTyreAdvertise100: previousOptions.tyreAdvertise100,
+                }),
                 id: row.product.id,
                 edited: row.product.edited,
               })
@@ -1250,6 +1311,7 @@ export function OdooListing({
   const { busy, run, data } = shop;
   const identity = { id: p.id, edited: p.edited };
   const title = (p.reference ? p.reference + ' - ' : '') + '#' + p.id;
+  const quantity = shopQuantity(row);
   return (
     <tr className={'listing-row ' + (selected ? 'row-selected' : '')}>
       <td className="select-column">
@@ -1323,7 +1385,7 @@ export function OdooListing({
         )}
       </td>
       <td data-label="Proposed stock" className="proposed-cell">
-        {row.missingFromCatalogue ? '-' : (link.draft?.quantity ?? row.available ?? '-')}
+        {row.missingFromCatalogue ? '-' : (link.draft?.quantity ?? quantity ?? '-')}{' '}
         <small>
           {row.draftProblem
             ? 'Blocked - ' + row.draftProblem
@@ -1339,8 +1401,19 @@ export function OdooListing({
                   ? 'Unavailable'
                   : row.usingSaved
                     ? 'Using saved inputs'
-                    : 'Sellable sets'}
-        </small>
+                    : quantity !== row.available
+                      ? 'Advertised quantity'
+                      : 'Sellable sets'}
+        </small>{' '}
+        {!row.missingFromCatalogue &&
+          row.available !== null &&
+          quantity !== row.available &&
+          !row.draftProblem &&
+          link.draft?.kind !== 'zero' && (
+            <small>
+              {row.available} complete {row.available === 1 ? 'set' : 'sets'} available
+            </small>
+          )}
       </td>
       <td data-label="Policy & automation">
         {['Hold', 'Clear', 'Pause'].includes(row.action) && <small>{row.reason}</small>}

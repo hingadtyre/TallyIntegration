@@ -14,6 +14,7 @@ import { carrySellerReceipts } from './seller-receipts.js';
 import { readBilling } from './billing-records.js';
 import { verifyStockCoverage } from './stock-coverage.js';
 import { verifyBillingOrders } from './billing-orders.js';
+import { verifyReturnRegisters } from './return-register.js';
 import { readInventoryReservations, verifyReservationInputs } from './inventory-reservations.js';
 import {
   createSchema,
@@ -23,6 +24,7 @@ import {
   createBillingOrdersSchema,
   createBillingCheckReceipts,
   createTrackedBillHistory,
+  createReturnRegisters,
   createInventoryReservationHistory,
   createReservationBaselineTrigger,
   createReservationInputs,
@@ -258,6 +260,7 @@ export function prepareDatabase(
     readBilling(database);
     verifyStockCoverage(database);
     verifyBillingOrders(database);
+    verifyReturnRegisters(database);
     readInventoryReservations(database);
     verifyReservationInputs(database);
     return upgradingExisting ? migrationBackup(database, file, mode, version) : null;
@@ -331,6 +334,7 @@ export function prepareDatabase(
       if (version < 29) createDocumentTables(database);
       if (version < 30) addQuotationCreator(database);
       if (version < 31) addDocumentCreator(database);
+      if (version < 32) createReturnRegisters(database);
     }
     database.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
     if (version >= 24) {

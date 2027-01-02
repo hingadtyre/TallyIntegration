@@ -171,6 +171,8 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
     if (url === '/api/odoo/link') {
       const input = JSON.parse(String(init?.body));
       assert.equal('webOnly' in input, false);
+      assert.equal(input.tyreFloor, true);
+      assert.equal(input.tyreAdvertise100, false);
       mapped = input.itemId;
       shop.rows[0].link = {
         itemId: item.id,
@@ -178,9 +180,20 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
         unit: item.unit,
         product,
         packSize: 1,
+        tyreFloor: input.tyreFloor,
+        tyreAdvertise100: input.tyreAdvertise100,
         paused: false,
         hidden: false,
       };
+      shop.rows[0].action = 'Update';
+    }
+    if (url === '/api/odoo/pack') {
+      const input = JSON.parse(String(init?.body));
+      assert.equal(input.packSize, 1);
+      assert.equal(input.previousTyreFloor, true);
+      assert.equal(input.tyreFloor, false);
+      assert.equal(input.tyreAdvertise100, false);
+      shop.rows[0].link!.tyreFloor = input.tyreFloor;
       shop.rows[0].action = 'Current';
     }
     return response(url.startsWith('/api/odoo/') ? shop : state);
@@ -254,11 +267,36 @@ test('Inventory shares the listing picker, fixed item, confirmation and expandab
     dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Keep this listing paused' }).checked,
     false,
   );
-  fireEvent.click(dialog.getByRole('checkbox', { name: /I confirm the item and Set of value/ }));
+  const floor = dialog.getByRole<HTMLInputElement>('checkbox', { name: /Odoo tyre minimum/ });
+  assert.equal(floor.checked, false);
+  assert.equal(
+    dialog.getByRole<HTMLInputElement>('checkbox', { name: /Advertise 100 on Odoo/ }).checked,
+    false,
+  );
+  const confirm = dialog.getByRole('checkbox', { name: /I confirm the item and Set of value/ });
+  fireEvent.click(confirm);
+  fireEvent.click(floor);
+  assert.ok(save.disabled);
+  fireEvent.click(confirm);
   assert.ok(!save.disabled);
   fireEvent.click(save);
   await waitFor(() => assert.equal(mapped, item.id));
   await screen.findByRole('button', { name: 'Pause automation' });
+  assert.ok(screen.getByRole('cell', { name: '5 Advertised quantity 4 complete sets available' }));
+  fireEvent.click(screen.getByRole('button', { name: /Edit Set of for TEST-CODE/ }));
+  const edit = within(screen.getByRole('dialog', { name: 'Edit Set of' }));
+  const savedFloor = edit.getByRole<HTMLInputElement>('checkbox', { name: /Odoo tyre minimum/ });
+  assert.ok(savedFloor.checked);
+  const editConfirm = edit.getByRole('checkbox', { name: /I confirm/ });
+  const saveEdit = edit.getByRole<HTMLButtonElement>('button', { name: 'Save Set of' });
+  fireEvent.click(editConfirm);
+  assert.ok(saveEdit.disabled);
+  fireEvent.click(savedFloor);
+  assert.ok(saveEdit.disabled);
+  fireEvent.click(editConfirm);
+  fireEvent.click(saveEdit);
+  await waitFor(() => assert.equal(shop.rows[0].link?.tyreFloor, false));
+  await screen.findByText('Sellable sets');
   fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
   assert.equal(screen.queryByRole('button', { name: 'Pause automation' }), null);
   fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));

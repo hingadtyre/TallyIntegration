@@ -30,7 +30,6 @@ import type { BillTarget } from './FindTallyBill.js';
 import {
   BillingOrderStatus,
   ExactOrderLookup,
-  OpenReturnsLookup,
   fulfilmentLabels,
   indiaTimestamp,
 } from './MarketplaceOrderLookup.js';
@@ -203,13 +202,6 @@ export function TrackedBillOrders({
           )}
         </div>
       </header>
-      {!viewer && (
-        <OpenReturnsLookup
-          key={JSON.stringify([viewKey, scope.revision])}
-          companyId={scope.companyId}
-          accountId={scope.accountId}
-        />
-      )}
       {check && (
         <div className="fulfilment-check">
           <p

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Snapshot, StockItem } from '../shared/contracts.js';
-import { isWholeUnit } from '../shared/odoo.js';
+import { isWholeUnit, shopQuantity, type ShopDraft } from '../shared/odoo.js';
 import type {
   ShopDashboard,
   ShopLink,
@@ -79,6 +79,33 @@ const message = (e: unknown) =>
     : 'Odoo check interrupted. Refresh and review before continuing.';
 function ensure(test: unknown, why: string): asserts test {
   if (!test) throw new InputError(why, 409);
+}
+function advertisingOptions(
+  syncQuantity: boolean,
+  input: Record<string, unknown>,
+  link?: ShopLink,
+) {
+  const {
+    tyreFloor = link?.tyreFloor ?? false,
+    tyreAdvertise100 = link?.tyreAdvertise100 ?? false,
+  } = input;
+  ensure(
+    typeof tyreFloor === 'boolean' && typeof tyreAdvertise100 === 'boolean',
+    'Choose the advertising options again.',
+  );
+  ensure(syncQuantity || (!tyreFloor && !tyreAdvertise100), 'This shop only updates visibility.');
+  return { tyreFloor, tyreAdvertise100 };
+}
+function advertisingSummary(link: ShopLink) {
+  if (link.product.quantity === null) return '';
+  return ` - Minimum of 5 ${link.tyreFloor ? 'on' : 'off'}, Advertise 100 ${link.tyreAdvertise100 ? 'on' : 'off'}`;
+}
+function matchesDraft(row: ShopRow, draft: ShopDraft) {
+  // Older drafts always advertised the real count. A fixed quantity can mask a stock change.
+  return (
+    draft.kind === 'zero' ||
+    (row.available === (draft.available ?? draft.quantity) && shopQuantity(row) === draft.quantity)
+  );
 }
 function sample(s: Snapshot, company: string, syncQuantity: boolean) {
   return s.items
@@ -526,7 +553,7 @@ class ShopSession {
               };
             if (draft.kind === 'calculate' && row.action === 'Current')
               return { ...row, link: { ...link, draft: undefined } };
-            if (draft.kind !== 'zero' && row.available !== draft.quantity)
+            if (!matchesDraft(row, draft))
               return {
                 ...row,
                 draftProblem:
@@ -592,7 +619,7 @@ class ShopSession {
   private async write(api: ShopApi, row: ShopRow, manualZero = false) {
     const link = row.link!;
     const p = row.product;
-    const quantity = row.action === 'Clear' ? 0 : row.available!;
+    const quantity = row.action === 'Clear' || manualZero ? 0 : shopQuantity(row)!;
     const visibility = row.action === 'Hide' ? false : row.action === 'Restore' ? true : undefined;
     const expected = {
       ...p,
@@ -640,7 +667,9 @@ class ShopSession {
         p.name +
         ' - ' +
         quantity +
-        ' available' +
+        (quantity !== row.available && row.available !== null && !manualZero
+          ? ` advertised (${row.available} complete ${row.available === 1 ? 'set' : 'sets'})`
+          : ' available') +
         (row.action === 'Clear' ? ' (stale count hidden)' : ''),
       p.id,
     );
@@ -760,7 +789,7 @@ class ShopSession {
         skipped.push(row.product.name + ' - Already in sync');
         continue;
       }
-      const quantity = kind === 'zero' ? 0 : row.available;
+      const quantity = kind === 'zero' ? 0 : shopQuantity(row);
       if (
         quantity === null ||
         !row.product.canPublish ||
@@ -774,6 +803,7 @@ class ShopSession {
         id: randomUUID(),
         kind,
         quantity,
+        ...(kind !== 'zero' && row.available !== null && { available: row.available }),
         edited: row.product.edited,
         paused: l.paused,
         packSize: l.packSize ?? 1,
@@ -832,14 +862,13 @@ class ShopSession {
           'Listing changed. Review it again.',
         );
         ensure(
-          zero || current.available === draft.quantity,
+          matchesDraft(current, draft),
           'Stock changed or is unavailable. Recalculate before publishing.',
         );
         ensure(!this.context.blocked(), 'Updates are disabled.');
         const row: ShopRow = zero
           ? {
               ...current,
-              available: 0,
               action: p.published ? 'Hide' : p.quantity ? 'Update' : 'Current',
             }
           : current;
@@ -858,7 +887,11 @@ class ShopSession {
           p.name +
           ' - ' +
           draft.quantity +
-          (draft.quantity === 1 ? ' set' : ' sets') +
+          (draft.available !== undefined && draft.quantity !== draft.available
+            ? ' advertised'
+            : draft.quantity === 1
+              ? ' set'
+              : ' sets') +
           (zero ? ' - Paused' : draft.kind === 'resume' ? ' - Resumed' : '');
         d.feedback.push(message);
         this.record('Published ' + message, p.id);
@@ -1000,6 +1033,11 @@ class ShopSession {
             'Enter a positive whole number for Set of.',
           );
           ensure(!link || packSize === (link.packSize ?? 1), 'Edit Set of separately.');
+          const options = advertisingOptions(
+            d.syncQuantity,
+            action === 'resume' ? {} : input,
+            link,
+          );
           ensure(
             !link || (link.product.variant === p.variant && link.product.unit === p.unit),
             'The Odoo variant or unit changed. Resolve outstanding orders before remapping.',
@@ -1024,6 +1062,7 @@ class ShopSession {
           );
           const verified: ShopLink = {
             packSize,
+            ...options,
             itemId: item.id,
             itemName: item.name,
             unit: item.unit,
@@ -1034,7 +1073,12 @@ class ShopSession {
           };
           d.links = d.links.filter((l) => l !== link).concat(verified);
           this.record(
-            'Verified ' + p.name + ' - ' + item.name + (verified.error ? ' - Paused' : ''),
+            'Verified ' +
+              p.name +
+              ' - ' +
+              item.name +
+              advertisingSummary(verified) +
+              (verified.error ? ' - Paused' : ''),
             p.id,
           );
           if (action === 'resume') {
@@ -1051,12 +1095,13 @@ class ShopSession {
               'Listing changed. Refresh inventory.',
             );
             ensure(
-              !d.orders.some(
-                (o) =>
-                  o.units > 0 &&
-                  o.variant === link.product.variant &&
-                  !d.confirmed.includes(o.version),
-              ),
+              (action === 'pack' && input.packSize === (link.packSize ?? 1)) ||
+                !d.orders.some(
+                  (o) =>
+                    o.units > 0 &&
+                    o.variant === link.product.variant &&
+                    !d.confirmed.includes(o.version),
+                ),
               'Confirm the existing order deductions before changing Set of or removing the mapping.',
             );
           }
@@ -1071,12 +1116,16 @@ class ShopSession {
             );
             ensure(
               input.previous === (link.packSize ?? 1) &&
+                (input.tyreFloor === undefined || input.previousTyreFloor === !!link.tyreFloor) &&
+                (input.tyreAdvertise100 === undefined ||
+                  input.previousTyreAdvertise100 === !!link.tyreAdvertise100) &&
                 d.products.some((x) => x.id === p.id && sameVersion(x, link.product)),
               'Refresh and verify the mapping again.',
             );
-            link.packSize = packSize;
-            delete link.draft;
-            this.record('Set of ' + packSize + ' - ' + p.name, p.id);
+            const options = advertisingOptions(d.syncQuantity, input, link);
+            if (link.draft?.kind !== 'zero' || packSize !== (link.packSize ?? 1)) delete link.draft;
+            Object.assign(link, { packSize, ...options });
+            this.record('Set of ' + packSize + ' - ' + p.name + advertisingSummary(link), p.id);
             this.persist();
             if (d.enabled) await this.pass(true, p.id);
           } else if (action === 'pause') {

@@ -13,6 +13,7 @@ import {
   isVerifiedSale,
 } from '../shared/stock-coverage.js';
 import {
+  billItemKey,
   canFindShipmentBill,
   competingInvoiceMessage,
   fingerprint,
@@ -41,6 +42,7 @@ import {
 } from './tracked-billing.js';
 import type { ScheduledOrderReadBatch } from './scheduled-order-reads.js';
 import type { BillingData, BillingLink } from './storage/billing-records.js';
+import type { CheckPreviousBills } from './storage/tracked-bill-history.js';
 import type { Snapshot } from '../shared/contracts.js';
 import type { Store } from './store.js';
 import { InputError, requireCompany, requireText } from './validation.js';
@@ -100,6 +102,55 @@ function invalidateBillStock(state: Snapshot, link: BillingLink) {
     (i) => i.companyId === link.companyId && i.externalId === link.itemId,
   );
   if (item) invalidateReservationDrafts(state, new Set([item.id]));
+}
+
+/** Saved orders can still be checked against readable books. A different
+ * voucher or shipment assignment invalidates the old match, even when the
+ * replacement also matches the order number and quantity. */
+function previousBillCheck(expanded: ExpandedBillEvidence, accountId: string): CheckPreviousBills {
+  const { orders, ctx } = expanded.evidence;
+  const selected = new Map<string, (typeof orders)[number]>();
+  const otherClaims = new Set<string>();
+  for (const row of orders) {
+    if (row.accountId === accountId) {
+      selected.set(row.order.orderItemId, row);
+      continue;
+    }
+    if (!row.itemId) continue;
+    const item = ctx.items.get(row.itemId);
+    if (!item) continue;
+    if (row.match) otherClaims.add(billItemKey(row.match.bill.id, item.externalId));
+    for (const part of row.result.shipments ?? [])
+      if (part.bill) otherClaims.add(billItemKey(part.bill.id, item.externalId));
+  }
+  return (orderItemId, previous) => {
+    const sale = selected.get(orderItemId);
+    if (!sale?.itemId) return false;
+    const item = ctx.items.get(sale.itemId);
+    if (!item) return false;
+    if (expanded.unreadableBills.has(accountId))
+      return !previous.some(
+        (bill) => bill.billId && otherClaims.has(billItemKey(bill.billId, item.externalId)),
+      );
+    if (sale.result.status !== 'matched' || expanded.uncheckedItems.has(sale.itemId)) return false;
+    const matches = sale.match
+      ? [{ ...sale.match, shipmentId: undefined }]
+      : (sale.result.shipments?.filter((part) => part.bill) ?? []);
+    return (
+      matches.length === previous.length &&
+      previous.every((saved) =>
+        matches.some(
+          ({ bill, method, shipmentId }) =>
+            bill &&
+            saved.billId === bill.id &&
+            saved.number === bill.number &&
+            saved.date === bill.date &&
+            saved.method === method &&
+            saved.shipmentId === shipmentId,
+        ),
+      )
+    );
+  };
 }
 
 function trackedOrders(
@@ -615,6 +666,7 @@ export class BillLookupService {
           accountId,
           trackedBillCheckSignature(expanded.evidence.ctx, expanded.check.from),
           history,
+          expanded.check.complete ? undefined : previousBillCheck(expanded, accountId),
         );
         return path === '/api/billing/tracked-refresh' ? { saved: true } : history;
       }

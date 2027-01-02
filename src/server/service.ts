@@ -8,7 +8,10 @@ import {
   calculatedStockMatchesObservation,
   reservationIssue,
 } from '../shared/contracts.js';
-import { draftStockLimitIssue } from '../shared/marketplace-contracts.js';
+import {
+  draftStockLimitIssue,
+  type MarketplaceAccountRecord,
+} from '../shared/marketplace-contracts.js';
 import type {
   Activity,
   CalculationResult,
@@ -1088,6 +1091,13 @@ export class InventoryService {
     }
   }
 
+  private needsCatalogueRefresh(accountId: string, accounts: MarketplaceAccountRecord[]): boolean {
+    return (
+      this.marketplaces?.catalogVerified(accountId) === false ||
+      accounts.some((row) => row.id === accountId && row.lastRefreshFailed)
+    );
+  }
+
   private saveMapping(input: Record<string, unknown>): string | undefined {
     let newStockSourceCompany: string | undefined;
     this.store.updateMapping(input.listingId, (market, state, baselines) => {
@@ -1287,11 +1297,6 @@ export class InventoryService {
             'Confirm the company stock source and the advertising rule for this location.',
           );
         const size = requireWholeNumber(input.packSize, 'Set of', 1, Number.MAX_SAFE_INTEGER);
-        if (
-          input.packSource === 'packages' &&
-          (!listing.packageAvailable || size !== listing.packageCount)
-        )
-          throw new InputError('Refresh the reported package count before using it.', 409);
         // Reopening and saving an unchanged mapping is not a stock change. A sale
         // on Flipkart may still be waiting to reach Tally.
         const sameConversion =
@@ -1301,6 +1306,19 @@ export class InventoryService {
           listing.packSource === input.packSource &&
           listing.packSize === size &&
           listing.sourceScope === input.sourceScope;
+        // A saved observation is valid only for the conversion it confirmed.
+        // Switching to a custom size also retires it as a future suggestion.
+        if (
+          !sameConversion &&
+          state.mode === 'live' &&
+          this.needsCatalogueRefresh(listing.accountId, market.accounts)
+        )
+          listing.packageAvailable = false;
+        if (
+          input.packSource === 'packages' &&
+          (!listing.packageAvailable || size !== listing.packageCount)
+        )
+          throw new InputError('Refresh the reported package count before using it.', 409);
         const tyreAdvertise100 =
           !billingOnly &&
           (input.tyreAdvertise100 ?? (editing && listing.tyreAdvertise100 === true));
@@ -1385,7 +1403,7 @@ export class InventoryService {
       throw new InputError(
         'Zero-and-verify removal needs a connected publishing integration. Choose explicitly to leave remote stock unchanged.',
       );
-    this.store.update((state) => {
+    this.store.updateMapping(listingId, (market, state) => {
       const listing = requireListings(state, companyId, [listingId])[0];
       if (listingVersion !== undefined && listing.version !== listingVersion)
         throw new InputError(
@@ -1400,6 +1418,9 @@ export class InventoryService {
       listing.syncPendingItemVersion = null;
       listing.tyreAdvertise100 = false;
       if (listing.packSource) {
+        // A saved count belongs to the confirmed mapping until a fresh import.
+        if (state.mode === 'live' && this.needsCatalogueRefresh(listing.accountId, market.accounts))
+          listing.packageAvailable = false;
         listing.packSource = null;
         listing.packSize = null;
         listing.packConfirmedAt = null;

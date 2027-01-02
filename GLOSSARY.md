@@ -146,6 +146,24 @@ Goods sent back after the marketplace buyer received them and requested a return
 **Open return**:
 A customer or courier return that Flipkart still reports as open. It may concern a sale from before the **order tracking start date**. It gives no assurance that the goods are back in the shop or fit for sale.
 
+**Return follow-up**:
+The shop's record for one Flipkart return ID under one seller account. It stays open until the owner records every expected package as received, resolves a cancellation or records an **SPF settlement**. A completed Flipkart return can still have an open follow-up.
+
+**SPF claim**:
+The seller's request for compensation from Flipkart's Seller Protection Fund for a particular return. The original return and a replacement return can have different claims even on the same order.
+
+**Pending claim**:
+An **SPF claim** the seller is still pursuing, even when the **Return follow-up** is closed. It stays pending until payment is confirmed or the seller stops pursuing a rejection.
+
+**SPF settlement**:
+Payment the seller confirms receiving for an **SPF claim**. Approval alone does not establish payment or receipt of any packages.
+
+**Order item selling price**:
+The price the seller listed for the exact item in the order, before any promotional discount.
+
+**Order payout**:
+The amount Flipkart paid the seller for the sale after adjustments. An **SPF settlement** is a separate payment.
+
 **Cancelled return**:
 A withdrawn return request. The original sale remains in place and the seller expects no goods back from that request.
 
@@ -175,10 +193,10 @@ A standing quantity of a Tally stock item that its seller sets aside for other u
 The number of complete packs that can be supplied from the available Tally units before applying a marketplace advertising policy. Available units are the verified Tally balance less the quantity kept back and outstanding Flipkart sales and confirmed Odoo website orders awaiting their Tally deductions, with a lower bound of zero.
 
 **Advertised stock floor**:
-A minimum marketplace quantity applied when at least one complete pack is physically available. For the agreed Flipkart tyre policy the floor is five; zero fulfillable packs still results in zero advertised stock.
+An optional minimum of five advertised packs for a Flipkart pickup or a quantity-enabled Odoo listing with at least one complete pack available. Zero complete packs always gives zero. The floor leaves the **fulfillable pack quantity** unchanged.
 
 **Advertise 100**:
-A seller's option for a Flipkart tyre listing at one pickup location to advertise exactly 100 packs when the **fulfillable pack quantity** is at least five, before any **sales allowance** applies. Below five packs, the listing follows its usual **advertised stock floor** setting, with zero advertised when no complete pack is available.
+A seller's choice to advertise exactly 100 packs when the **fulfillable pack quantity** is at least five. Each Flipkart listing and pickup location or quantity-enabled Odoo listing has its own setting. Below five packs, only the **advertised stock floor** can apply. Flipkart applies any **sales allowance** last.
 
 **Low physical stock**:
 A stock balance at or below a configured threshold in base units. It is determined from physical stock, not the advertised marketplace quantity.
@@ -217,7 +235,7 @@ An attempt to send a proposed stock quantity to a marketplace. A sent request an
 Evidence that a Flipkart order item was billed through the selected Tally company and sales ledger for its mapped item and units. An approved order can already have a Tally bill while it awaits packing or pickup. A ledger entry identifies a possible sales channel. A matching reference or explicit seller confirmation links a qualifying bill to the whole order item or to one verified shipment of that item.
 
 **Previous bill match**:
-An **order-to-bill match** verified on an earlier check and awaiting confirmation from Tally. The bill number, date and matching method identify what was verified then.
+An **order-to-bill match** verified on an earlier check and awaiting another check of the Flipkart order or Tally bill. The bill number, date and matching method identify what was verified then.
 
 **Order cutoff**:
 The latest time through which a marketplace order check covered the participating **seller accounts** for a **Tally company**. Each **Odoo shop** has its own cutoff. A later Tally bill check can change a reservation without changing the order cutoff.

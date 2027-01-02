@@ -2,7 +2,7 @@
 
 **Investigated 2026-11-18/19 (Asia/Calcutta). Individual courier-return histories were verified for 28 original package tracking numbers across six orders. Physical seller receipt and supported app integration remain unverified. This is not an approved architecture or a delivered Stockbridge capability.**
 
-This document records public API evidence, selected authenticated reads, rendered official carrier tracking histories and the questions needed to assess physical return tracking. It does not approve product behavior, marketplace writes, stock adjustments or an implementation. Current delivered integration behavior remains in [Flipkart validation](flipkart-validation.md); established product vocabulary remains in the [glossary](../../GLOSSARY.md).
+This November research covers public API evidence, selected authenticated reads and official carrier tracking histories. The later [return follow-up decision](../adr/0025-separate-return-follow-up.md) uses manual package receipts. Automated carrier tracking remains unverified. See [Flipkart validation](flipkart-validation.md) for the current integration and the [glossary](../../GLOSSARY.md) for terminology.
 
 ## Requirement being investigated
 

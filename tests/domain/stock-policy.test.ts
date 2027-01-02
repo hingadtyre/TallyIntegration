@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   availableForMarketplaces,
-  applyFlipkartTyreFloor,
+  advertisedPacks,
   calculateStock,
   completePacks,
   InvalidStockInput,
@@ -95,9 +95,12 @@ test('zero and negative source stock produce zero for every pack', () => {
 test('pack arithmetic floors incomplete packs; advertising floor is a separate policy', () => {
   assert.equal(completePacks(11, 4), 2);
   assert.equal(completePacks(1.5, 1), 1);
-  assert.equal(applyFlipkartTyreFloor(0), 0);
-  assert.equal(applyFlipkartTyreFloor(3), 5);
-  assert.equal(applyFlipkartTyreFloor(7), 7);
+  assert.equal(advertisedPacks(3, {}), 3);
+  assert.equal(advertisedPacks(0, { tyreFloor: true }), 0);
+  assert.equal(advertisedPacks(3, { tyreFloor: true }), 5);
+  assert.equal(advertisedPacks(7, { tyreFloor: true }), 7);
+  assert.equal(advertisedPacks(4, { tyreFloor: true, tyreAdvertise100: true }), 5);
+  assert.equal(advertisedPacks(5, { tyreAdvertise100: true }), 100);
   assert.deepEqual(calculateStock({ physical: 20, packSize: 2, policy: auto }), {
     completePacks: 10,
     advertised: 10,
@@ -148,7 +151,7 @@ test('invalid observations are rejected even with an exhausted allowance', () =>
     assert.throws(() => completePacks(10, packSize), InvalidStockInput);
   }
   for (const packs of [-1, 0.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
-    assert.throws(() => applyFlipkartTyreFloor(packs), InvalidStockInput);
+    assert.throws(() => advertisedPacks(packs, {}), InvalidStockInput);
   }
   for (const remaining of [null, -1, 0.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(

@@ -14,6 +14,10 @@ import type {
 
 const pageSize = 50;
 const scope = 'company_id = ? AND account_id = ?';
+// Keep the voucher identity in storage for later comparisons. Older history
+// only has the display fields. Neither searches nor pages expose this ID.
+type SavedBill = NonNullable<TrackedBillOrder['previousBills']>[number] & { billId?: string };
+export type CheckPreviousBills = (orderItemId: string, bills: SavedBill[]) => boolean;
 const previousOrderConflictReason =
   'A recorded order changed its identity, quantity or dispatch history. Settle the sale and confirm a new starting date.';
 
@@ -107,8 +111,9 @@ function retainBillHistory(
   order: TrackedBillOrder,
   row: Record<string, unknown> | undefined,
   current: BilledOrderItem[],
-  tallyUnavailable: boolean,
+  sourcesUnavailable: boolean,
   check?: FulfilmentCheck,
+  checkPrevious?: CheckPreviousBills,
 ): TrackedBillOrder {
   if (!row) return order;
   const old: TrackedBillOrder = JSON.parse(String(row.order_result));
@@ -122,8 +127,9 @@ function retainBillHistory(
   const bills: BilledOrderItem[] = JSON.parse(String(row.bills));
   // During a partial invoice outage, one child can be verified again while
   // another still needs the reference retained from an earlier check.
-  const references = [
+  const references: SavedBill[] = [
     ...bills.map(({ bill, shipmentId, method }) => ({
+      billId: bill.id,
       number: bill.number,
       date: bill.date,
       shipmentId,
@@ -154,7 +160,7 @@ function retainBillHistory(
           previousBills.some((bill) => bill.shipmentId === part.shipmentId),
         )));
   const keepInBilled =
-    tallyUnavailable &&
+    sourcesUnavailable &&
     !current.length &&
     order.billMatchContext &&
     !order.canReviewConflict &&
@@ -164,7 +170,8 @@ function retainBillHistory(
       ? sameLegacySale(old, order)
       : old.billMatchContext === order.billMatchContext) &&
     old.manualBillId === order.manualBillId &&
-    previousBills.length === references.length;
+    previousBills.length === references.length &&
+    (!checkPrevious || checkPrevious(order.orderItemId, previousBills));
   return { ...order, previousBills, ...(keepInBilled && { previouslyMatched: true }) };
 }
 
@@ -202,6 +209,7 @@ export function saveTrackedBillHistory(
   accountId: string,
   signature: string,
   history: TrackedBillHistory,
+  checkPrevious?: CheckPreviousBills,
 ): void {
   if (!history.check) return;
   db.exec('BEGIN IMMEDIATE');
@@ -236,14 +244,25 @@ export function saveTrackedBillHistory(
     const previous = db.prepare(
       `SELECT order_result, bills FROM tracked_bill_items WHERE ${scope} AND order_item_id = ?`,
     );
+    const groupsChecked = check.groups.every((group) => group.count !== null && !group.error);
+    const sellerUnavailable =
+      check.groups.length > 0 && check.groups.every((group) => group.count === null);
     function save(order: TrackedBillOrder, bills: BilledOrderItem[]) {
       if (sameSetup && !check.complete && order.billCheckIncomplete) {
         const row = previous.get(companyId, accountId, order.orderItemId);
         const tallyOnly =
-          !!check.billingIssue &&
-          order.reason === check.billingIssue &&
-          check.groups.every((group) => group.count !== null && !group.error);
-        order = retainBillHistory(order, row, bills, tallyOnly, priorCheck);
+          groupsChecked && !!check.billingIssue && order.reason === check.billingIssue;
+        // Without a seller search, only retain a saved sale if its earlier
+        // assignments can also be compared with the available Tally evidence.
+        const savedSale = sellerUnavailable && !!order.savedOnly && !!checkPrevious;
+        order = retainBillHistory(
+          order,
+          row,
+          bills,
+          tallyOnly || savedSale,
+          priorCheck,
+          checkPrevious,
+        );
       }
       saveItem.run(
         companyId,
@@ -397,6 +416,7 @@ export function readTrackedBillPage(
         .iterate(...params, pageSize, (result.page - 1) * pageSize);
       for (const row of rows) {
         const order: TrackedBillOrder = JSON.parse(String(row.order_result));
+        for (const bill of order.previousBills ?? []) delete (bill as SavedBill).billId;
         if (check.billingIssue && order.reason === check.billingIssue) {
           order.billCheckIncomplete = true;
           order.canFindBill = false;

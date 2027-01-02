@@ -29,6 +29,7 @@ const viewerPost = new Set([
   '/api/odoo/orders',
   '/api/hosted/logout',
   '/api/billing/workspace',
+  '/api/returns/saved',
   '/api/billing/pending/saved',
   '/api/billing/tracked-page',
   '/api/quotations/home',
@@ -236,6 +237,7 @@ export class HostedWorkspace {
       (role !== 'viewer' || viewerWrites.has(path)) &&
       service.store.cutoverManifest() &&
       ![
+        '/api/returns/saved',
         '/api/refresh',
         '/api/inventory/refresh',
         '/api/marketplaces/refresh',

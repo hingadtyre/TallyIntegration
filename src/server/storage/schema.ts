@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { addDocumentCreator, createDocumentTables } from './document-schema.js';
 
-export const CURRENT_SCHEMA_VERSION = 31;
+export const CURRENT_SCHEMA_VERSION = 32;
 
 /** Each managed record has an explicit table. Array order is presentation state,
  * so sort_order is retained without making names or positions into identities. */
@@ -33,7 +33,8 @@ export function createSchema(
     | 28
     | 29
     | 30
-    | 31 = CURRENT_SCHEMA_VERSION,
+    | 31
+    | 32 = CURRENT_SCHEMA_VERSION,
 ): void {
   database.exec(`
     CREATE TABLE app_metadata (
@@ -158,6 +159,17 @@ export function createSchema(
   if (version >= 29) createDocumentTables(database);
   if (version >= 30) addQuotationCreator(database);
   if (version >= 31) addDocumentCreator(database);
+  if (version >= 32) createReturnRegisters(database);
+}
+
+export function createReturnRegisters(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE flipkart_return_registers (
+      account_id TEXT PRIMARY KEY REFERENCES marketplace_accounts(account_id),
+      seller_id TEXT CHECK (seller_id <> ''),
+      body TEXT NOT NULL CHECK (json_valid(body) AND json_type(body, '$.items') IS 'array')
+    ) STRICT;
+  `);
 }
 
 export function addQuotationCreator(database: DatabaseSync): void {
