@@ -137,6 +137,15 @@ The number of shipping parcels configured for one listing unit. A parcel may con
 An individually handled parcel in a delivery or return. One sold listing unit can occupy several physical packages, which may arrive separately.
 _Avoid_: Listing quantity, product pack
 
+**Original package count**:
+The number of parcels listed for the order item on its original shipment. A return can involve a different number of parcels.
+
+**Expected packages**:
+The number of physical parcels the shop confirms it expects for one return, including any already received.
+
+**Cancellation before pickup**:
+The shop verified that the order was cancelled before the courier collected it. No return parcel is due.
+
 **Courier return**:
 Goods sent back to the seller because delivery to the marketplace buyer was unsuccessful, also called return to origin (RTO).
 

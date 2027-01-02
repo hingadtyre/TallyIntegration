@@ -370,6 +370,61 @@ test('separate return requests for one order item keep their own package counts 
   assert.deepEqual(updated?.followUp?.packages, packages);
 });
 
+test('a delivered courier cancellation stays separate from receipts and reopens on correction', async (t) => {
+  let record: ReturnObservation = {
+    ...item,
+    type: 'courier_return',
+    status: 'completed',
+    shipmentStatus: 'delivered',
+    originalPackageCount: 2,
+    originalQuantity: 1,
+    fsn: 'VTETEST123456789',
+  };
+  const f = workspace(t, async () => [record]);
+  const { id: accountId } = await f.add();
+  const latest = () => f.service.returnsCommand(refresh, { accountId });
+  const edit = (version: number, followUp: object) =>
+    f.service.returnsCommand(save, {
+      accountId,
+      returnId: item.returnId,
+      checkedAt: now,
+      version,
+      followUp,
+    });
+  const details = {
+    packages: [{ reference: 'label' }, {}],
+    claim: { status: 'raised', id: 'SPF-2' },
+    orderPayoutPaise: 75000,
+  };
+  const resolution = { ...details, beforePickupReason: 'Verified at dispatch' };
+  await latest();
+  await assert.rejects(edit(1, { beforePickupReason: '  ' }), { status: 400 });
+  await assert.rejects(edit(1, { ...resolution, packages: [{ receivedOn: '2026-12-31' }] }), {
+    status: 400,
+  });
+  await edit(1, details);
+  await assert.rejects(edit(2, { ...resolution, packages: [{}, {}] }), /separately/);
+  await assert.rejects(edit(2, { ...resolution, claim: undefined }), /separately/);
+  await edit(2, resolution);
+  const [closed] = (await latest()).items;
+  assert.equal(followUpStatus(closed), 'cancelled');
+  assert.equal(closed.status, 'completed');
+  assert.deepEqual(closed.followUp, resolution);
+  assert.equal(closed.originalPackageCount, 2);
+  await assert.rejects(edit(4, { packages: details.packages }), /separately/);
+  assert.equal(followUpStatus((await edit(4, details)).items[0]), 'open');
+  await edit(5, resolution);
+  record = { ...record, status: 'created', shipmentStatus: 'in_transit' };
+  const [reopened] = (await latest()).items;
+  assert.equal(followUpStatus(reopened), 'open');
+  assert.deepEqual(reopened.followUp, details);
+  await assert.rejects(edit(7, resolution), { status: 400 });
+  record = { ...record, status: 'completed', shipmentStatus: 'delivered' };
+  await latest();
+  await edit(8, { ...details, packages: [{ receivedOn: '2026-12-31' }, {}] });
+  await assert.rejects(edit(9, resolution), /correct any receipts/);
+});
+
 test('a cancelled return needs explicit resolution and reopens if Flipkart reinstates it', async (t) => {
   let status: ReturnObservation['status'] = 'cancelled';
   const f = workspace(t, async () => [{ ...item, type: 'courier_return', status }]);

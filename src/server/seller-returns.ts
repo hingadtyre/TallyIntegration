@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import { saleDay } from '../domain/sale-day.js';
 import {
+  canCloseBeforePickup,
   claimLabels,
+  deliveredCourierReturn,
   followUpStatus,
   historyStart,
   maxReturnPackages,
@@ -79,6 +82,7 @@ export function mergeReturns(
     remaining.delete(record.returnId);
     const followUp = old?.followUp && { ...old.followUp };
     if (followUp && record.status !== 'cancelled') delete followUp.cancellationResolved;
+    if (followUp && !deliveredCourierReturn(record)) delete followUp.beforePickupReason;
     return {
       ...record,
       sku: record.sku ?? old?.sku,
@@ -167,6 +171,7 @@ export function followUpFor(row: SavedReturn, value: unknown, today: string): Re
     'manualSellingPricePaise',
     'orderPayoutPaise',
     'cancellationResolved',
+    'beforePickupReason',
   ]);
   const { packages, claim, settlement, cancellationResolved } = details;
   const created = saleDay(row.createdDate);
@@ -197,6 +202,15 @@ export function followUpFor(row: SavedReturn, value: unknown, today: string): Re
       today,
     );
   } else if (claim !== undefined) next.claim = claimFor(claim, created, today);
+  if (details.beforePickupReason !== undefined) {
+    const reason = reference(details.beforePickupReason);
+    if (!reason) throw new InputError('Explain how you verified cancellation before pickup.');
+    if (!deliveredCourierReturn(row) || next.packages?.some((parcel) => parcel.receivedOn))
+      throw new InputError(
+        'Only a courier return marked delivered with no receipts can be closed before pickup.',
+      );
+    next.beforePickupReason = reason;
+  }
   if (cancellationResolved !== undefined) {
     if (
       typeof cancellationResolved !== 'boolean' ||
@@ -228,6 +242,14 @@ export function saveFollowUp(
     );
   const followUp = followUpFor(row, input.followUp, today);
   const previous = row.followUp?.packages;
+  if (followUp.beforePickupReason !== row.followUp?.beforePickupReason) {
+    if (followUp.beforePickupReason && !canCloseBeforePickup(row))
+      throw new InputError('Review the current return and correct any receipts before closing it.');
+    // Closing or reopening is a separate action. A partial request must not erase saved work.
+    const prior = { ...row.followUp, beforePickupReason: undefined };
+    if (!isDeepStrictEqual(prior, { ...followUp, beforePickupReason: undefined }))
+      throw new InputError('Save package and claim changes separately from the cancellation.');
+  }
   if (
     previous &&
     (!followUp.packages ||
@@ -256,7 +278,13 @@ export function demoReturns(
         orderItemId: 'DEMO-I' + (701 + i),
         quantity: 1,
         status: i === 0 ? 'completed' : i === 2 ? 'cancelled' : 'created',
-        type: i === 3 ? 'courier_return' : 'customer_return',
+        type: old?.type ?? (i === 3 || i === 0 ? 'courier_return' : 'customer_return'),
+        originalQuantity: 1,
+        originalPackageCount: i < 2 ? 4 : 2,
+        updatedDate:
+          old?.updatedDate ??
+          new Date(Date.parse(check.checkedAt) - days * 86_400_000).toISOString(),
+        reason: i === 0 ? 'REJECTED_BY_CUSTOMER' : undefined,
         replacement: i === 1,
         createdDate:
           old?.createdDate ??

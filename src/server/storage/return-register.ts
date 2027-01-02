@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { validPaise, type ReturnRegister } from '../../shared/returns.js';
+import { validFsn, validPaise, type ReturnRegister } from '../../shared/returns.js';
 import { calendarDay, followUpFor, observedSeller } from '../seller-returns.js';
 import { InputError } from '../validation.js';
 import { InvalidStoredState } from './validation.js';
@@ -41,10 +41,22 @@ function checkedRegister(data: ReturnRegister, sellerId: string | null): ReturnR
       !date(item.createdDate) ||
       !date(item.checkedAt) ||
       (item.orderDate !== undefined && !date(item.orderDate)) ||
-      (item.sellingPricePaise !== undefined && !validPaise(item.sellingPricePaise)) ||
-      [item.shipmentStatus, item.trackingId, item.shipmentId, item.courierName, item.sku].some(
-        (value) => value !== undefined && typeof value !== 'string',
+      (item.updatedDate !== undefined && !date(item.updatedDate)) ||
+      (item.expectedDate !== undefined && !date(item.expectedDate)) ||
+      (item.fsn !== undefined && !validFsn(item.fsn)) ||
+      [item.originalPackageCount, item.originalQuantity].some(
+        (value) => value !== undefined && (!Number.isSafeInteger(value) || value < 1),
       ) ||
+      (item.sellingPricePaise !== undefined && !validPaise(item.sellingPricePaise)) ||
+      [
+        item.shipmentStatus,
+        item.trackingId,
+        item.shipmentId,
+        item.courierName,
+        item.sku,
+        item.reason,
+        item.subReason,
+      ].some((value) => value !== undefined && typeof value !== 'string') ||
       (item.replacement !== undefined && typeof item.replacement !== 'boolean') ||
       (item.missing !== undefined && typeof item.missing !== 'boolean')
     )

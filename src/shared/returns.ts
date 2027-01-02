@@ -10,6 +10,13 @@ export interface ReturnObservation {
   quantity: number;
   orderDate?: string;
   shipmentStatus?: string;
+  updatedDate?: string;
+  expectedDate?: string;
+  reason?: string;
+  subReason?: string;
+  fsn?: string;
+  originalPackageCount?: number;
+  originalQuantity?: number;
   trackingId?: string;
   shipmentId?: string;
   courierName?: string;
@@ -44,6 +51,7 @@ export interface ReturnFollowUp {
   manualSellingPricePaise?: number;
   orderPayoutPaise?: number;
   cancellationResolved?: boolean;
+  beforePickupReason?: string;
 }
 
 export interface SavedReturn extends ReturnObservation {
@@ -60,6 +68,27 @@ export interface ReturnRegister {
 
 export const maxReturnPackages = 100;
 export const maxReturnReference = 100;
+
+export function validFsn(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Z0-9]{16}$/u.test(value);
+}
+
+export function deliveredCourierReturn(row: ReturnObservation): boolean {
+  return (
+    row.type === 'courier_return' &&
+    row.status === 'completed' &&
+    row.shipmentStatus === 'delivered'
+  );
+}
+
+export function canCloseBeforePickup(row: SavedReturn): boolean {
+  return (
+    deliveredCourierReturn(row) &&
+    !row.missing &&
+    followUpStatus(row) === 'open' &&
+    !row.followUp?.packages?.some((parcel) => parcel.receivedOn)
+  );
+}
 
 export function rupeesToPaise(value: string): number | undefined {
   if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(value)) return undefined;
@@ -85,6 +114,7 @@ export function followUpStatus(row: SavedReturn): 'open' | 'received' | 'spf' | 
   if (followUp?.packages?.length && followUp.packages.every((pkg) => pkg.receivedOn))
     return 'received';
   if (row.status === 'cancelled' && followUp?.cancellationResolved) return 'cancelled';
+  if (followUp?.beforePickupReason && deliveredCourierReturn(row)) return 'cancelled';
   if (followUp?.claim?.status === 'settled') return 'spf';
   return 'open';
 }

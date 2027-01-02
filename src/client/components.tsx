@@ -26,6 +26,7 @@ export type IconName =
   | 'columns'
   | 'sort'
   | 'external-link'
+  | 'copy'
   | 'lock'
   | 'pause'
   | 'box'
@@ -103,6 +104,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   arrow: <path d="M4 12h16m-6-6 6 6-6 6" />,
   columns: <path d="M3 4h18v16H3zM9 4v16m6-16v16" />,
   sort: <path d="m8 9 4-4 4 4m-8 6 4 4 4-4" />,
+  copy: <path d="M9 9h12v12H9zM5 15H3V3h12v2" />,
   'external-link': (
     <path d="M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5M13 4h7v7m0-7L10 14" />
   ),

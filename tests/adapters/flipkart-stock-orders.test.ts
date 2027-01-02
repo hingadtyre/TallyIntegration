@@ -596,6 +596,62 @@ test('history keeps separate return IDs, even for one item, and uses exact forwa
   assert.equal(s.calls[2].searchParams.get('orderItemIds'), 'item,other');
 });
 
+test('return details use only the matching shipment for packages and product identity', async () => {
+  const row = {
+    ...returning,
+    createdDate: now,
+    updatedDate: '2026-12-25T10:00:00',
+    expectedDate: '2026-12-29',
+    reason: 'ORDER_CANCELLED',
+    subReason: 'mind_changed',
+  };
+  const item = {
+    ...exact(original, 'RETURNED').orderItems[0],
+    fsn: 'VTETEST123456789',
+    packageIds: ['a', 'b', 'c', 'd'],
+  };
+  const sibling = {
+    ...item,
+    orderItemId: 'other',
+    packageIds: ['sibling'],
+    fsn: 'VTEOTHER12345678',
+  };
+  const s = fixture([{ shipmentId: 'box', orderItems: [sibling, item] }], empty, page(row));
+  const [result] = await s.client.readReturnHistory(token, orderDate, now);
+  assert.equal(result.originalPackageCount, 4);
+  assert.equal(result.originalQuantity, 1);
+  assert.equal(result.fsn, item.fsn);
+  assert.equal(result.updatedDate, now);
+  assert.equal(result.expectedDate, '2026-12-29T00:00:00.000Z');
+  assert.equal(result.reason, row.reason);
+  assert.equal(result.subReason, row.subReason);
+  assert.doesNotMatch(JSON.stringify(result), /private details/);
+  assert.equal(s.calls.length, 3);
+  const noSku = fixture(
+    [{ shipmentId: 'box', orderItems: [{ ...item, sku: null }] }],
+    empty,
+    page(row),
+  );
+  const [unlinked] = await noSku.client.readReturnHistory(token, orderDate, now);
+  assert.equal(unlinked.fsn, undefined);
+  assert.equal(unlinked.originalPackageCount, 4);
+  for (const lines of [
+    [{ ...item, packageIds: ['a', 'a'], fsn: 'bad&pid=other' }],
+    [item, { ...item, fsn: sibling.fsn }],
+    [{ ...item, orderId: 'another' }],
+  ]) {
+    const bad = fixture(
+      lines.map((line, i) => ({ shipmentId: String(i), orderItems: [line] })),
+      empty,
+      page({ ...row, expectedDate: 'unknown' }),
+    );
+    const [observed] = await bad.client.readReturnHistory(token, orderDate, now);
+    assert.equal(observed.originalPackageCount, undefined);
+    assert.equal(observed.fsn, undefined);
+    assert.equal(observed.expectedDate, undefined);
+  }
+});
+
 test('return history keeps the exact order-item selling price once across split shipments', async () => {
   const item = {
     ...exact(original, 'RETURNED').orderItems[0],

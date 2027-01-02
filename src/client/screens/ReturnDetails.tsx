@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { saleDay } from '../../domain/sale-day.js';
 import {
+  canCloseBeforePickup,
   followUpStatus,
   maxReturnPackages,
   maxReturnReference,
@@ -15,6 +16,7 @@ interface ReturnDetailsProps {
   today: string;
   readOnly: boolean;
   busy: boolean;
+  repeatedItem?: boolean;
   onSave: (next: ReturnFollowUp) => Promise<boolean>;
   onDirty: (dirty: boolean) => void;
 }
@@ -44,6 +46,9 @@ export function ReturnDetails(props: ReturnDetailsProps) {
       <div className="return-columns">
         <div>
           {row.followUp?.cancellationResolved && <strong>Cancellation resolved</strong>}
+          {row.followUp?.beforePickupReason && (
+            <p>Cancelled before pickup - {row.followUp.beforePickupReason}</p>
+          )}
           <SavedPackages packages={row.followUp?.packages} />
         </div>
         <SavedClaim row={row} />
@@ -60,14 +65,25 @@ function optionalReference(value?: string) {
   return value?.trim() ? { reference: value.trim() } : {};
 }
 
-function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProps) {
+function FollowUpEditor({ row, today, busy, onSave, onDirty, repeatedItem }: ReturnDetailsProps) {
   const saved = row.followUp?.packages ?? [];
   const savedCount = saved.length ? String(saved.length) : '';
   const [count, setCount] = useState(savedCount);
   const [draft, setDraft] = useState(saved);
   const original = claimDraft(row);
   const [claim, setClaim] = useState(original);
-  const resolved = row.followUp?.cancellationResolved;
+  const beforePickup = row.followUp?.beforePickupReason;
+  const resolved = row.followUp?.cancellationResolved || beforePickup;
+  const [reason, setReason] = useState<string>();
+  const canSuggest =
+    !saved.length &&
+    !count &&
+    !row.missing &&
+    !repeatedItem &&
+    row.status !== 'cancelled' &&
+    row.originalQuantity === row.quantity &&
+    row.originalPackageCount &&
+    row.originalPackageCount <= maxReturnPackages;
   const settling = claim.status === 'settled' && original.status !== 'settled';
   const reopening = original.status === 'settled' && claim.status !== 'settled';
   const removing = !!original.status && !claim.status;
@@ -89,6 +105,7 @@ function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProp
     (_, index): Parcel => draft[index] ?? {},
   );
   const dirty =
+    reason !== undefined ||
     (Object.keys(original) as (keyof typeof original)[]).some(
       (key) => original[key] !== claim[key],
     ) ||
@@ -107,9 +124,14 @@ function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProp
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !dirty || countError || !event.currentTarget.checkValidity()) return;
+    if (reason !== undefined) {
+      if (reason.trim()) void onSave({ ...row.followUp, beforePickupReason: reason.trim() });
+      return;
+    }
     if (removing && !window.confirm('Remove this SPF claim and its payment details?')) return;
     const next = claimChanges(claim, row);
-    if (resolved) next.cancellationResolved = true;
+    if (beforePickup) next.beforePickupReason = beforePickup;
+    if (row.followUp?.cancellationResolved) next.cancellationResolved = true;
     if (packages.length) {
       next.packages = packages.map(({ receivedOn, reference }) => ({
         ...(receivedOn && { receivedOn }),
@@ -126,9 +148,27 @@ function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProp
     <form className="return-details" onSubmit={submit}>
       <fieldset className="return-columns" disabled={busy}>
         <div className="return-parcels">
-          {resolved ? (
+          {reason !== undefined ? (
             <>
-              <strong>Cancellation resolved</strong>
+              <strong>Confirm cancellation before pickup</strong>
+              <span>
+                Check Seller Hub and your dispatch records. Only close if the courier never
+                collected this order and no parcel is due.
+              </span>
+              <label className="field">
+                <span>How did you verify the cancellation?</span>
+                <input
+                  required
+                  maxLength={maxReturnReference}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </label>
+            </>
+          ) : resolved ? (
+            <>
+              <strong>{beforePickup ? 'Cancelled before pickup' : 'Cancellation resolved'}</strong>
+              {beforePickup && <span>{beforePickup}</span>}
               <SavedPackages packages={saved} />
               <button
                 type="button"
@@ -137,6 +177,7 @@ function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProp
                 onClick={() => {
                   const next = { ...row.followUp };
                   delete next.cancellationResolved;
+                  delete next.beforePickupReason;
                   void onSave(next);
                 }}
               >
@@ -147,6 +188,18 @@ function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProp
             </>
           ) : (
             <>
+              {canSuggest && (
+                <div className="return-actions">
+                  <button
+                    className="button secondary compact"
+                    type="button"
+                    onClick={() => setCount(String(row.originalPackageCount))}
+                  >
+                    Use original count ({row.originalPackageCount})
+                  </button>
+                  <span>Check how many parcels are coming back before saving.</span>
+                </div>
+              )}
               <div className="return-actions">
                 <label className="field return-count">
                   <span>Expected packages</span>
@@ -246,21 +299,27 @@ function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProp
             </>
           )}
         </div>
-        <ClaimEditor row={row} draft={claim} today={today} onChange={setClaim} />
+        {reason === undefined ? (
+          <ClaimEditor row={row} draft={claim} today={today} onChange={setClaim} />
+        ) : (
+          <SavedClaim row={row} />
+        )}
       </fieldset>
       <div className="return-actions">
         <button
           type="submit"
           className="button primary compact"
-          disabled={busy || !dirty || !!countError}
+          disabled={busy || !dirty || !!countError || (reason !== undefined && !reason.trim())}
         >
-          {removing
-            ? 'Remove claim'
-            : settling
-              ? 'Confirm SPF settlement'
-              : reopening
-                ? 'Reopen claim'
-                : 'Save changes'}
+          {reason !== undefined
+            ? 'Close without receipt'
+            : removing
+              ? 'Remove claim'
+              : settling
+                ? 'Confirm SPF settlement'
+                : reopening
+                  ? 'Reopen claim'
+                  : 'Save changes'}
         </button>
         {dirty ? (
           <button
@@ -269,11 +328,21 @@ function FollowUpEditor({ row, today, busy, onSave, onDirty }: ReturnDetailsProp
             disabled={busy}
             onClick={() => {
               setCount(savedCount);
+              setReason(undefined);
               setDraft(saved);
               setClaim(original);
             }}
           >
             Discard changes
+          </button>
+        ) : canCloseBeforePickup(row) ? (
+          <button
+            type="button"
+            className="button secondary compact"
+            disabled={busy}
+            onClick={() => setReason('')}
+          >
+            Cancelled before pickup
           </button>
         ) : (
           row.status === 'cancelled' &&

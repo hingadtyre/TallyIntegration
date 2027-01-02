@@ -357,10 +357,14 @@ export function CustomerSetup({ onOpenSettings }: { onOpenSettings: () => void }
           to raise a claim on Flipkart.
         </p>
         <p>
-          Expand each return, enter the expected package count and tick packages as they arrive.
-          Save changes after each delivery. Even completed or cancelled returns stay open until you
-          confirm all packages, mark an SPF settlement or resolve a cancellation. You can correct a
-          receipt or reopen a decision. These records leave Flipkart, stock and bills unchanged.
+          Filter by type or Flipkart shipment status. Use the arrow beside the SKU to open the
+          product. Expand each return, check the original shipment count and choose Use original
+          count when it matches, or enter the expected number of parcels. Tick each package as it
+          arrives. Save changes after each delivery. Even completed or cancelled returns stay open
+          until you confirm all packages, mark an SPF settlement or resolve a cancellation. You can
+          correct a receipt or reopen a decision. If a courier return says Delivered but you
+          verified it never left the shop, choose Cancelled before pickup, enter the reason and
+          select Close without receipt. These records leave Flipkart, stock and bills unchanged.
         </p>
         <p>
           File Seller Protection Fund claims on Flipkart. In Returns, expand the return, choose the

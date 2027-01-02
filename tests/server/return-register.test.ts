@@ -233,6 +233,38 @@ test('restore checks the seller from local returns even when the backup has no r
   }
 });
 
+test('a backup restores the original shipment and an owner cancellation with its pending claim', async (t) => {
+  const f = storageFixture(t);
+  const source = f.open('live');
+  seller(source, 'north', 'A');
+  const data = register('A');
+  const row = data.items[0];
+  row.shipmentStatus = 'delivered';
+  row.originalPackageCount = 4;
+  row.originalQuantity = 1;
+  row.sku = 'TYRE';
+  row.fsn = 'VTETEST123456789';
+  row.followUp = {
+    beforePickupReason: 'Checked dispatch log',
+    claim: { status: 'raised', id: 'SPF-124' },
+    packages: [{ reference: 'Label A' }, {}],
+  };
+  source.returns.write('north', 'A', data);
+  const { path } = await createBackup(source);
+  const file = join(f.directory, 'live.sqlite');
+  new Store(file, 'live').close();
+  await restore(f.directory, path);
+  const restored = new Store(file, 'live');
+  try {
+    const saved = restored.returns.read('north', 'A').items[0];
+    assert.deepEqual(saved.followUp, row.followUp);
+    assert.equal(saved.fsn, row.fsn);
+    assert.equal(saved.originalPackageCount, 4);
+  } finally {
+    restored.close();
+  }
+});
+
 test('older SPF settlements load and restore as settled claims without inventing amounts', async (t) => {
   const f = storageFixture(t);
   const source = f.open('live');

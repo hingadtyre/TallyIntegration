@@ -18,6 +18,13 @@ import { Icon } from '../components.js';
 import { formatIndiaDay } from '../format.js';
 import { SellerAccountPicker } from '../MarketplaceSeller.js';
 import { indiaTimestamp, marketplaceStatusLabel } from './MarketplaceOrderLookup.js';
+import {
+  CopyId,
+  PackageSummary,
+  ReturnProduct,
+  ShipmentSummary,
+  shipmentLabel,
+} from './ReturnSummary.js';
 import { ReturnDetails } from './ReturnDetails.js';
 
 interface Props {
@@ -62,6 +69,7 @@ function matches(row: SavedReturn, query: string) {
     row.returnId,
     row.orderItemId,
     row.sku,
+    row.fsn,
     row.shipmentId,
     row.trackingId,
     row.followUp?.claim?.id,
@@ -142,30 +150,6 @@ function ClaimSummary({ row, today }: { row: SavedReturn; today: string }) {
   );
 }
 
-function PackageSummary({ row }: { row: SavedReturn }) {
-  const status = followUpStatus(row);
-  const packages = row.followUp?.packages;
-  return (
-    <>
-      <strong>{status === 'spf' ? 'Closed by SPF' : statusLabel[status]}</strong>
-      {packages && (
-        <small>
-          {packages.filter((p) => p.receivedOn).length} of {packages.length} received
-        </small>
-      )}
-      {status === 'open' && row.status === 'completed' && (
-        <small className="return-alert">Verify receipt</small>
-      )}
-      {status === 'open' && row.status === 'cancelled' && (
-        <small className="return-alert">Review cancellation</small>
-      )}
-      {status === 'open' && !packages && row.status === 'created' && (
-        <small>Count unconfirmed</small>
-      )}
-    </>
-  );
-}
-
 function todayInIndia() {
   return saleDay(new Date().toISOString());
 }
@@ -182,6 +166,8 @@ export default function ReturnsScreen({
   const [feedback, setFeedback] = useState<Feedback>();
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
+  const [kind, setKind] = useState('');
+  const [shipment, setShipment] = useState('');
   const [range, setRange] = useState<Dates>();
   const [selectDates, setSelectDates] = useState(false);
   const [page, setPage] = useState(1);
@@ -282,10 +268,15 @@ export default function ReturnsScreen({
   const { items = [], lastCheck } = register ?? {};
   const counts = { all: items.length, open: 0, overdue: 0, due: 0, pending: 0, closed: 0 };
   const orderCounts = new Map<string, number>();
+  const itemCounts = new Map<string, number>();
+  const shipmentFilters = new Set(items.map(shipmentLabel));
+  // Keep the current filter selectable even if a refresh removes its last match.
+  if (shipment) shipmentFilters.add(shipment);
   const search = query.trim().toLowerCase();
   const visible = items
     .filter((row) => {
       orderCounts.set(row.orderId, (orderCounts.get(row.orderId) ?? 0) + 1);
+      itemCounts.set(row.orderItemId, (itemCounts.get(row.orderItemId) ?? 0) + 1);
       const queues = {
         overdue: isOverdue(row, today),
         due: claimDue(row, today),
@@ -297,6 +288,8 @@ export default function ReturnsScreen({
       const created = saleDay(row.createdDate);
       if (range && (created < range.from || created > range.to)) return false;
       if (search && !matches(row, search)) return false;
+      if (kind === 'replacement' ? !row.replacement : kind && kind !== row.type) return false;
+      if (shipment && shipment !== shipmentLabel(row)) return false;
       const stage = followUpStatus(row) === 'open' ? 'open' : 'closed';
       counts[stage]++;
       if (filter === 'open' || filter === 'closed') return filter === stage;
@@ -345,7 +338,10 @@ export default function ReturnsScreen({
       <div className="page-heading">
         <div>
           <h1>Returns</h1>
-          <p>Open and Closed track packages. Use Pending claims to follow up on SPF payments.</p>
+          <p>
+            Open and Closed track your shop’s package follow-up. Flipkart reports shipment progress
+            separately.
+          </p>
         </div>
         {!!accounts.length && (
           <SellerAccountPicker
@@ -365,7 +361,8 @@ export default function ReturnsScreen({
               <input
                 type="search"
                 aria-label="Search returns"
-                placeholder="Order, return, SKU, tracking or claim ID"
+                placeholder="Search returns"
+                title="Order, return, SKU, FSN, tracking or claim ID"
                 value={query}
                 onChange={(e) => {
                   if (leaveRow()) {
@@ -375,23 +372,55 @@ export default function ReturnsScreen({
                 }}
               />
             </label>
-            {lastCheck && (
-              <span>
-                Checked {indiaTimestamp(lastCheck.checkedAt)}
-                <br />
-                {formatIndiaDay(lastCheck.from)} – {formatIndiaDay(lastCheck.to)}
-              </span>
-            )}
-            {!readOnly && (
-              <button
-                className="button primary"
-                disabled={locked || !!tooWide || selectDates}
-                onClick={() => void update()}
-              >
-                <Icon name="refresh" />
-                {busy === 'refresh' ? 'Checking returns…' : 'Refresh returns'}
-              </button>
-            )}
+            <select
+              aria-label="Return type"
+              value={kind}
+              onChange={(e) => {
+                if (leaveRow()) {
+                  setKind(e.target.value);
+                  setPage(1);
+                }
+              }}
+            >
+              <option value="">All return types</option>
+              <option value="customer_return">Customer</option>
+              <option value="courier_return">Courier</option>
+              <option value="replacement">Replacement</option>
+            </select>
+            <select
+              aria-label="Flipkart shipment status"
+              value={shipment}
+              onChange={(e) => {
+                if (leaveRow()) {
+                  setShipment(e.target.value);
+                  setPage(1);
+                }
+              }}
+            >
+              <option value="">All Flipkart statuses</option>
+              {[...shipmentFilters].sort().map((label) => (
+                <option key={label}>{label}</option>
+              ))}
+            </select>
+            <div className="returns-refresh">
+              {lastCheck && (
+                <span>
+                  Checked {indiaTimestamp(lastCheck.checkedAt)}
+                  <br />
+                  {formatIndiaDay(lastCheck.from)} – {formatIndiaDay(lastCheck.to)}
+                </span>
+              )}
+              {!readOnly && (
+                <button
+                  className="button primary"
+                  disabled={locked || !!tooWide || selectDates}
+                  onClick={() => void update()}
+                >
+                  <Icon name="refresh" />
+                  {busy === 'refresh' ? 'Checking returns…' : 'Refresh returns'}
+                </button>
+              )}
+            </div>
           </div>
           <div className="order-stages" role="group" aria-label="Filter returns">
             {(Object.keys(filters) as Filter[]).map((key) => (
@@ -409,6 +438,8 @@ export default function ReturnsScreen({
                   if (key !== 'open' && key !== 'closed') {
                     setRange(undefined);
                     setQuery('');
+                    setKind('');
+                    setShipment('');
                   }
                 }}
               >
@@ -455,8 +486,8 @@ export default function ReturnsScreen({
           <p className="order-stage-note">
             {readOnly ? 'Saved returns only. ' : ''}
             {range && 'Dates use the return creation date in India. '}
-            {range || search
-              ? 'Open and Closed use your search and dates. Selecting any other count clears both. '
+            {range || search || kind || shipment
+              ? 'Open and Closed use your filters. Selecting any other count clears them. '
               : 'Counts include all saved returns. '}
             {!readOnly &&
               (tooWide
@@ -494,8 +525,8 @@ export default function ReturnsScreen({
                     <th>Return ID</th>
                     <th>Order / SKU</th>
                     <th>Created in India</th>
-                    <th>Flipkart status</th>
-                    <th>Package receipt</th>
+                    <th>Flipkart shipment</th>
+                    <th>Shop follow-up</th>
                     <th>SPF claim</th>
                   </tr>
                 </thead>
@@ -516,21 +547,26 @@ export default function ReturnsScreen({
                           <td>
                             <button
                               className="text-button"
+                              title={row.returnId}
                               aria-label={'Return ' + row.returnId}
                               aria-expanded={open}
                             >
                               <Icon name="chevron" />
-                              {row.returnId}
+                              <span className="return-id">{row.returnId}</span>
                             </button>
+                            <CopyId label="return ID" value={row.returnId} />
                             <small>
                               {row.type === 'customer_return' ? 'Customer' : 'Courier'}
                               {row.replacement && ' · Replacement'}
                             </small>
                           </td>
                           <td>
-                            {row.orderId}
+                            <span className="return-id" title={row.orderId}>
+                              {row.orderId}
+                            </span>
+                            <CopyId label="order ID" value={row.orderId} />
                             {sameOrder > 1 && <small>{sameOrder} returns for this order</small>}
-                            {row.sku && <small>{row.sku}</small>}
+                            <ReturnProduct row={row} />
                           </td>
                           <td>
                             {formatIndiaDay(row.createdDate)}
@@ -541,12 +577,14 @@ export default function ReturnsScreen({
                             )}
                           </td>
                           <td>
-                            {marketplaceStatusLabel(row.status)}
-                            {row.shipmentStatus && row.shipmentStatus !== row.status && (
-                              <small>{marketplaceStatusLabel(row.shipmentStatus)}</small>
-                            )}
-                            {row.missing && (
-                              <small className="return-alert">Missing from latest check</small>
+                            <ShipmentSummary row={row} today={today} />
+                            {row.trackingId && (
+                              <small>
+                                <span className="return-id" title={row.trackingId}>
+                                  {row.trackingId}
+                                </span>
+                                <CopyId label="tracking ID" value={row.trackingId} />
+                              </small>
                             )}
                           </td>
                           <td>
@@ -568,11 +606,30 @@ export default function ReturnsScreen({
                                 )}
                                 {row.shipmentId && <span>Shipment {row.shipmentId}</span>}
                                 {row.courierName && <span>{row.courierName}</span>}
-                                {row.trackingId && <span>Tracking {row.trackingId}</span>}
+                                <span>Flipkart return - {marketplaceStatusLabel(row.status)}</span>
+                                {row.shipmentStatus && (
+                                  <span>
+                                    Shipment - {marketplaceStatusLabel(row.shipmentStatus)}
+                                  </span>
+                                )}
+                                {row.updatedDate && (
+                                  <span>Flipkart updated {indiaTimestamp(row.updatedDate)}</span>
+                                )}
+                                {row.expectedDate && row.status !== 'created' && (
+                                  <span>Expected {formatIndiaDay(saleDay(row.expectedDate))}</span>
+                                )}
+                                {row.reason && (
+                                  <span>Reason - {marketplaceStatusLabel(row.reason)}</span>
+                                )}
+                                {row.subReason && row.subReason !== row.reason && (
+                                  <span>Detail - {marketplaceStatusLabel(row.subReason)}</span>
+                                )}
+                                {row.fsn && <span>FSN {row.fsn}</span>}
                                 <span>Last seen {indiaTimestamp(row.checkedAt)}</span>
                               </div>
                               <ReturnDetails
                                 key={row.version}
+                                repeatedItem={itemCounts.get(row.orderItemId)! > 1}
                                 row={row}
                                 today={today}
                                 busy={locked}

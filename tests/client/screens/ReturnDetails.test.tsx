@@ -50,6 +50,64 @@ function change(input: HTMLElement, value: string) {
   fireEvent.change(input, { target: { value } });
 }
 
+test('using the original count fills an editable draft without confirming receipt', () => {
+  const { saves, showSaved } = show({ ...completed, originalPackageCount: 4, originalQuantity: 4 });
+  click('Use original count (4)');
+  assert.equal(saves.length, 0);
+  assert.equal(screen.getAllByRole('checkbox').length, 4);
+  change(screen.getByLabelText('Expected packages'), '2');
+  click('Save changes');
+  assert.deepEqual(saves, [{ packages: [{}, {}] }]);
+  showSaved();
+  assert.equal(screen.queryByText('Use original count (4)'), null);
+  assert.equal(screen.getByLabelText<HTMLInputElement>('Expected packages').value, '2');
+});
+
+test('a partial return cannot adopt the full shipment count', () => {
+  show({ ...completed, originalPackageCount: 4, originalQuantity: 5 });
+  assert.equal(screen.queryByText('Use original count (4)'), null);
+  assert.equal(screen.getByLabelText<HTMLInputElement>('Expected packages').value, '');
+});
+
+test('closing before pickup requires a reason and reopening preserves the package reference and claim', () => {
+  const followUp: ReturnFollowUp = {
+    packages: [{ reference: 'A' }, {}],
+    claim: { status: 'raised' },
+  };
+  const { saves, showSaved } = show({
+    ...completed,
+    type: 'courier_return',
+    shipmentStatus: 'delivered',
+    followUp,
+  });
+  click('Cancelled before pickup');
+  const reason = screen.getByLabelText('How did you verify the cancellation?');
+  change(reason, '   ');
+  click('Close without receipt');
+  assert.deepEqual(saves, []);
+  change(reason, '  Confirmed with dispatch  ');
+  click('Close without receipt');
+  assert.deepEqual(saves, [{ ...followUp, beforePickupReason: 'Confirmed with dispatch' }]);
+  showSaved();
+  assert.ok(screen.getByText('Confirmed with dispatch'));
+  click('Reopen follow-up');
+  assert.deepEqual(saves[1], followUp);
+});
+
+test('editing a claim keeps a verified pre-pickup cancellation distinct from an API cancellation', () => {
+  const { saves } = show({
+    ...completed,
+    type: 'courier_return',
+    shipmentStatus: 'delivered',
+    followUp: { beforePickupReason: 'Checked dispatch' },
+  });
+  change(screen.getByLabelText('SPF claim status'), 'raised');
+  click('Save changes');
+  assert.deepEqual(saves, [
+    { beforePickupReason: 'Checked dispatch', claim: { status: 'raised' } },
+  ]);
+});
+
 test('a completed return starts without a package count and retains partial edits after a failed save', () => {
   const { saves, dirty } = show(completed, { fail: true });
   const count = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Expected packages' });

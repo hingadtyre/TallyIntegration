@@ -60,6 +60,79 @@ function show(t: TestContext, replies: (ReturnRegister | Response)[], readOnly =
   return calls;
 }
 
+test('shipment filters and product links operate on saved evidence without toggling the row', async (t) => {
+  const first: SavedReturn = {
+    ...older,
+    status: 'created',
+    shipmentStatus: 'start',
+    sku: 'SET_3',
+    fsn: 'VTETEST123456789',
+    trackingId: 'TRACK-A',
+    updatedDate: '2026-12-21T00:00:00Z',
+    originalPackageCount: 4,
+    originalQuantity: 2,
+    followUp: { packages: [{ receivedOn: '2026-12-30' }, {}] },
+  };
+  const calls = show(t, [
+    { ...register, items: [first, { ...newer, sku: 'SET_4', fsn: 'bad', replacement: true }] },
+  ]);
+  const link = await screen.findByRole<HTMLAnchorElement>('link', {
+    name: /View SET_3 on Flipkart/,
+  });
+  assert.equal(link.href, 'https://www.flipkart.com/product/p/itme?pid=VTETEST123456789');
+  assert.equal(link.target, '_blank');
+  assert.equal(screen.queryByRole('link', { name: /View SET_4/ }), null);
+  link.addEventListener('click', (event) => event.preventDefault());
+  fireEvent.click(link);
+  assert.ok(screen.getByText('Last update 11 days ago'));
+  assert.ok(screen.getByText('Original shipment - 4 packages'));
+  assert.ok(screen.getByText(/1 pending/));
+  assert.ok(screen.getByRole('button', { name: 'Copy tracking ID TRACK-A' }));
+  assert.equal(screen.queryByLabelText('Expected packages'), null);
+  fireEvent.change(screen.getByLabelText('Flipkart shipment status'), {
+    target: { value: 'Awaiting pickup' },
+  });
+  assert.equal(screen.queryByRole('button', { name: 'Return R60' }), null);
+  fireEvent.click(screen.getByRole('button', { name: 'All returns 2' }));
+  fireEvent.change(screen.getByLabelText('Return type'), { target: { value: 'replacement' } });
+  assert.ok(screen.getByRole('button', { name: 'Return R60' }));
+  assert.equal(screen.queryByRole('button', { name: 'Return R61' }), null);
+  assert.equal(calls.length, 1);
+});
+
+test('every displayed shipment label can be filtered, even with missing or uncommon statuses', async (t) => {
+  show(t, [{ items: [older, { ...newer, status: 'created', shipmentStatus: 'start' }] }]);
+  await screen.findByRole('button', { name: 'Return R60' });
+  const filter = screen.getByLabelText('Flipkart shipment status');
+  for (const [label, id] of [
+    ['Completed', 'R61'],
+    ['Start', 'R60'],
+  ]) {
+    assert.ok(screen.getByRole('option', { name: label }));
+    fireEvent.change(filter, { target: { value: label } });
+    assert.equal(screen.getAllByRole('button', { name: /^Return R/ }).length, 1);
+    assert.ok(screen.getByRole('button', { name: 'Return ' + id }));
+  }
+});
+
+test('filtering out a repeated return never makes the original count safe to suggest', async (t) => {
+  const first = {
+    ...older,
+    originalQuantity: 2,
+    originalPackageCount: 4,
+    shipmentStatus: 'delivered',
+  };
+  show(t, [{ items: [first, newer] }]);
+  await screen.findByRole('button', { name: 'Return R61' });
+  fireEvent.change(screen.getByLabelText('Flipkart shipment status'), {
+    target: { value: 'Delivered' },
+  });
+  assert.equal(screen.queryByRole('button', { name: 'Return R60' }), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Return R61' }));
+  assert.ok(screen.getByText('Original shipment - 4 packages'));
+  assert.equal(screen.queryByRole('button', { name: /Use original count/ }), null);
+});
+
 test('the first owner check lists two returns on one order and saves only the expanded return', async (t) => {
   const followUp = { packages: [{ receivedOn: '2027-01-01' }] };
   const saved = { ...register, items: [{ ...older, version: 4, followUp }, newer] };

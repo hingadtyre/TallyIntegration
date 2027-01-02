@@ -4,7 +4,7 @@ import {
   type MarketplaceOrderLookup,
   type OpenReturns,
 } from '../shared/billing-contracts.js';
-import { rupeesToPaise, type ReturnObservation } from '../shared/returns.js';
+import { rupeesToPaise, validFsn, type ReturnObservation } from '../shared/returns.js';
 import {
   returnOrderItems,
   readReturns,
@@ -513,6 +513,19 @@ function returnObservation(row: Record<string, unknown>, created: number): Retur
     if (value != null && value !== '') item[key] = identifier(value);
   }
   if (row.orderDate) item.orderDate = new Date(sellerTimestamp(row.orderDate)).toISOString();
+  for (const key of ['updatedDate', 'expectedDate'] as const) {
+    if (!row[key]) continue;
+    try {
+      item[key] = new Date(sellerTimestamp(row[key])).toISOString();
+    } catch {
+      // Optional dates must not block the return history.
+    }
+  }
+  for (const key of ['reason', 'subReason'] as const) {
+    const value = row[key];
+    if (typeof value === 'string' && /^[\w -]{1,120}$/u.test(value) && value.trim())
+      item[key] = value.trim();
+  }
   return item;
 }
 
@@ -555,8 +568,39 @@ function addReturnDetails(
   const [sku] = skus;
   const [replacement] = flags;
   const price = sellingPricePaise(items);
+  const [first] = items;
+  const fsn = first.fsn;
+  // A saved SKU can outlive a failed lookup. Only link a pair verified together.
+  const verifiedProduct =
+    validFsn(fsn) && items.every((item) => item.fsn === fsn && item.sku === sku);
+  const ids = first.packageIds;
+  // A split can repeat the item and its package IDs. Never sum across shipments.
+  const originalCount =
+    items.length === 1 &&
+    Array.isArray(ids) &&
+    ids.length &&
+    ids.every(
+      (id) =>
+        (typeof id === 'string' && id.trim() === id && id.length > 0) ||
+        (Number.isSafeInteger(id) && id >= 0),
+    ) &&
+    new Set(ids.map(String)).size === ids.length
+      ? ids.length
+      : undefined;
   for (const row of matching) {
-    if (typeof sku === 'string' && sku.trim()) row.sku = identifier(sku);
+    if (originalCount) {
+      row.originalPackageCount = originalCount;
+      if (
+        typeof first.quantity === 'number' &&
+        Number.isSafeInteger(first.quantity) &&
+        first.quantity > 0
+      )
+        row.originalQuantity = first.quantity;
+    }
+    if (typeof sku === 'string' && sku.trim()) {
+      row.sku = identifier(sku);
+      if (verifiedProduct) row.fsn = fsn;
+    }
     if (typeof replacement === 'boolean') row.replacement = replacement;
     if (price !== undefined) row.sellingPricePaise = price;
   }
